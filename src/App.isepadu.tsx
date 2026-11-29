@@ -790,8 +790,8 @@ export default function App() {
           </div>
         </header>
 
-        <div className="flex-1 overflow-y-auto p-4 lg:p-8">
-          <div className="max-w-7xl mx-auto">
+        <div className="flex-1 overflow-y-auto p-4 lg:p-6">
+          <div className="w-full max-w-none mx-auto">
              <AnimatePresence mode="wait">
                 <motion.div 
                   key={activeTab + (profile?.role || '')}

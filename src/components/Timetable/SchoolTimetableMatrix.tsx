@@ -20,6 +20,7 @@ import {
 import {
   TeacherDirectoryEntry,
   getDesignatedPemulihanTeacherCode,
+  resolveTeacherNameOnly,
 } from '../../utils/lampiranData';
 import { 
   Users, 
@@ -1008,10 +1009,10 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
                               }}
                             >
                               {row.subjectCode === 'AM' && isAssigned ? (
-                                <div className="flex flex-col gap-1 w-full min-w-[110px]">
+                                <div className="flex flex-col gap-1 w-full min-w-[125px]">
                                   {/* Guru 1 (Guru Utama) */}
                                   <div
-                                    className={`flex items-center gap-1 rounded transition p-0.5 ${
+                                    className={`flex flex-col gap-0.5 rounded transition p-0.5 ${
                                       dragOverCellKey === `${cellKey}_g1` ? 'bg-blue-900/60 ring-2 ring-blue-400' : ''
                                     }`}
                                     onDragOver={(e) => {
@@ -1029,27 +1030,34 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
                                       if (code) handleTeacherChange(row.id, grade, code.trim());
                                     }}
                                   >
-                                    <span className="text-[9px] font-black px-1 py-0.5 rounded bg-blue-500/20 text-blue-300 border border-blue-500/30 shrink-0" title="Guru 1 (Guru Utama)">
-                                      G1
-                                    </span>
-                                    <select
-                                      value={currentTeacher}
-                                      onChange={(e) => handleTeacherChange(row.id, grade, e.target.value)}
-                                      className="w-full py-0.5 px-1 rounded text-[10px] font-bold outline-none bg-blue-950/70 border border-blue-600/40 text-blue-200 cursor-pointer"
-                                      title="Guru 1 (Guru Utama)"
-                                    >
-                                      <option value="">- G1 -</option>
-                                      {dynamicTeacherMapping.list.map((t, idx) => (
-                                        <option key={`${t.code}_${t.id}_g1_${idx}`} value={t.code}>
-                                          {displayMode === 'CODE' ? t.code : String(t.num)} ({t.code})
-                                        </option>
-                                      ))}
-                                    </select>
+                                    <div className="flex items-center gap-1">
+                                      <span className="text-[9px] font-black px-1 py-0.5 rounded bg-blue-500/20 text-blue-300 border border-blue-500/30 shrink-0" title="Guru 1 (Guru Utama)">
+                                        G1
+                                      </span>
+                                      <select
+                                        value={currentTeacher}
+                                        onChange={(e) => handleTeacherChange(row.id, grade, e.target.value)}
+                                        className="w-full py-0.5 px-1 rounded text-[10px] font-bold outline-none bg-blue-950/70 border border-blue-600/40 text-blue-200 cursor-pointer"
+                                        title={resolveTeacherNameOnly(currentTeacher, dynamicTeacherMapping.list) || 'Guru 1 (Guru Utama)'}
+                                      >
+                                        <option value="">- G1 -</option>
+                                        {dynamicTeacherMapping.list.map((t, idx) => (
+                                          <option key={`${t.code}_${t.id}_g1_${idx}`} value={t.code}>
+                                            {displayMode === 'CODE' ? t.code : String(t.num)} — {t.name}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                    {currentTeacher && (
+                                      <div className="text-[9px] font-sans font-bold text-blue-200 leading-tight break-words px-0.5">
+                                        {resolveTeacherNameOnly(currentTeacher, dynamicTeacherMapping.list)}
+                                      </div>
+                                    )}
                                   </div>
 
                                   {/* Guru 2 (Guru Bersama / Co-Teacher) */}
                                   <div
-                                    className={`flex items-center gap-1 rounded transition p-0.5 ${
+                                    className={`flex flex-col gap-0.5 rounded transition p-0.5 ${
                                       dragOverCellKey === `${cellKey}_g2` ? 'bg-purple-900/60 ring-2 ring-purple-400' : ''
                                     }`}
                                     onDragOver={(e) => {
@@ -1067,22 +1075,29 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
                                       if (code) handleSecondaryTeacherChange(row.id, grade, code.trim());
                                     }}
                                   >
-                                    <span className="text-[9px] font-black px-1 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 shrink-0" title="Guru 2 (Guru Bersama / Co-Teacher)">
-                                      G2
-                                    </span>
-                                    <select
-                                      value={row.secondaryTeachers?.[grade] || ''}
-                                      onChange={(e) => handleSecondaryTeacherChange(row.id, grade, e.target.value)}
-                                      className="w-full py-0.5 px-1 rounded text-[10px] font-bold outline-none bg-purple-950/70 border border-purple-600/40 text-purple-200 cursor-pointer"
-                                      title="Guru 2 (Guru Bersama / Co-Teacher)"
-                                    >
-                                      <option value="">- G2 (Co) -</option>
-                                      {dynamicTeacherMapping.list.map((t, idx) => (
-                                        <option key={`${t.code}_${t.id}_g2_${idx}`} value={t.code}>
-                                          {displayMode === 'CODE' ? t.code : String(t.num)} ({t.code})
-                                        </option>
-                                      ))}
-                                    </select>
+                                    <div className="flex items-center gap-1">
+                                      <span className="text-[9px] font-black px-1 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 shrink-0" title="Guru 2 (Guru Bersama / Co-Teacher)">
+                                        G2
+                                      </span>
+                                      <select
+                                        value={row.secondaryTeachers?.[grade] || ''}
+                                        onChange={(e) => handleSecondaryTeacherChange(row.id, grade, e.target.value)}
+                                        className="w-full py-0.5 px-1 rounded text-[10px] font-bold outline-none bg-purple-950/70 border border-purple-600/40 text-purple-200 cursor-pointer"
+                                        title={resolveTeacherNameOnly(row.secondaryTeachers?.[grade], dynamicTeacherMapping.list) || 'Guru 2 (Guru Bersama / Co-Teacher)'}
+                                      >
+                                        <option value="">- G2 (Co) -</option>
+                                        {dynamicTeacherMapping.list.map((t, idx) => (
+                                          <option key={`${t.code}_${t.id}_g2_${idx}`} value={t.code}>
+                                            {displayMode === 'CODE' ? t.code : String(t.num)} — {t.name}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                    {row.secondaryTeachers?.[grade] && (
+                                      <div className="text-[9px] font-sans font-bold text-purple-200 leading-tight break-words px-0.5">
+                                        {resolveTeacherNameOnly(row.secondaryTeachers[grade], dynamicTeacherMapping.list)}
+                                      </div>
+                                    )}
                                   </div>
                                 </div>
                               ) : row.subjectCode.startsWith('PKAR') ? (
@@ -1097,28 +1112,36 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
                                   {grade === 1 && isAssigned ? 'Auto: Sebelum Rehat' : '-'}
                                 </div>
                               ) : (
-                                <select
-                                  value={currentTeacher}
-                                  onChange={(e) => handleTeacherChange(row.id, grade, e.target.value)}
-                                  disabled={!isAssigned}
-                                  className={`w-full py-1 px-1 rounded-lg text-[11px] font-bold outline-none transition cursor-pointer text-center ${
-                                    !isAssigned
-                                      ? 'bg-transparent text-transparent border-transparent cursor-default'
-                                      : currentTeacher
-                                      ? 'bg-blue-950/60 border border-blue-600/40 text-blue-200'
-                                      : 'bg-slate-950 border border-slate-800 text-slate-500'
-                                  }`}
-                                >
-                                  <option value="">-</option>
-                                  {dynamicTeacherMapping.list.map((t, idx) => {
-                                    const cellDisplay = displayMode === 'CODE' ? t.code : String(t.num);
-                                    return (
-                                      <option key={`${t.code}_${t.id}_std_${idx}`} value={t.code}>
-                                        {cellDisplay}
-                                      </option>
-                                    );
-                                  })}
-                                </select>
+                                <div className="flex flex-col items-center gap-0.5 min-w-[96px]">
+                                  <select
+                                    value={currentTeacher}
+                                    onChange={(e) => handleTeacherChange(row.id, grade, e.target.value)}
+                                    disabled={!isAssigned}
+                                    title={resolveTeacherNameOnly(currentTeacher, dynamicTeacherMapping.list) || currentTeacher}
+                                    className={`w-full py-1 px-1 rounded-lg text-[11px] font-bold outline-none transition cursor-pointer text-center ${
+                                      !isAssigned
+                                        ? 'bg-transparent text-transparent border-transparent cursor-default'
+                                        : currentTeacher
+                                        ? 'bg-blue-950/60 border border-blue-600/40 text-blue-200'
+                                        : 'bg-slate-950 border border-slate-800 text-slate-500'
+                                    }`}
+                                  >
+                                    <option value="">-</option>
+                                    {dynamicTeacherMapping.list.map((t, idx) => {
+                                      const cellDisplay = displayMode === 'CODE' ? t.code : String(t.num);
+                                      return (
+                                        <option key={`${t.code}_${t.id}_std_${idx}`} value={t.code}>
+                                          {cellDisplay} — {t.name}
+                                        </option>
+                                      );
+                                    })}
+                                  </select>
+                                  {isAssigned && currentTeacher && (
+                                    <div className="text-[9.5px] font-sans font-bold text-amber-200/95 leading-tight break-words text-center px-0.5">
+                                      {resolveTeacherNameOnly(currentTeacher, dynamicTeacherMapping.list)}
+                                    </div>
+                                  )}
+                                </div>
                               )}
                             </td>
                           </React.Fragment>
@@ -1186,7 +1209,7 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="max-h-96 overflow-y-auto space-y-1.5 pr-1">
+              <div className="max-h-[540px] overflow-y-auto space-y-1.5 pr-1">
                 <table className="w-full text-left text-xs font-mono">
                   <thead className="bg-slate-950 text-slate-400 text-[10px] uppercase font-bold sticky top-0">
                     <tr>
@@ -1230,10 +1253,10 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
                             </span>
                           </td>
                           <td
-                            className="p-2 font-sans truncate max-w-[110px] text-slate-200 text-[11px]"
+                            className="p-2 font-sans text-slate-100 text-[11px] font-semibold break-words leading-snug"
                             title={t.name}
                           >
-                            <div className="truncate">{t.name}</div>
+                            <div className="break-words">{t.name}</div>
                             {t.isGuruPemulihan && (
                               <span className="inline-block mt-0.5 px-1.5 py-0.2 rounded text-[8px] font-black uppercase bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                                 Guru Pemulihan (PBM/PMT)

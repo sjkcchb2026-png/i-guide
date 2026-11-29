@@ -21,6 +21,8 @@ import {
   TeacherDirectoryEntry,
   getDesignatedPemulihanTeacherCode,
   resolveCellPemulihanTeacher,
+  resolveTeacherFullDisplay,
+  resolveTeacherNameOnly,
 } from '../../utils/lampiranData';
 import {
   downloadStandardBellExcelTemplate,
@@ -1437,6 +1439,11 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                       <span className="text-[10px] font-mono font-bold text-blue-300">
                         {getTeacherLabel(card.teacherCode)}
                       </span>
+                      {resolveTeacherNameOnly(card.teacherCode, teacherMapping.list) && (
+                        <span className="text-[10px] font-sans font-semibold text-amber-200/90">
+                          ({resolveTeacherNameOnly(card.teacherCode, teacherMapping.list)})
+                        </span>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -1511,7 +1518,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                   <thead>
                     <tr className="bg-slate-950 text-slate-300 font-black text-[11px] uppercase border-b border-slate-800 text-center">
                       <th className="py-2.5 px-3 text-left w-28">Kelas</th>
-                      <th className="py-2.5 px-3 text-left w-36">Guru Kelas</th>
+                      <th className="py-2.5 px-3 text-left w-48">Guru Kelas</th>
                       {masterSlots.map((slotKey) => {
                         const { title, sub } = getMasterSlotLabel(slotKey, day);
                         const isWedThuW11 =
@@ -1548,7 +1555,10 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                   </thead>
                   <tbody className="divide-y divide-slate-800 font-mono">
                     {[1, 2, 3, 4, 5, 6].map((grade) => {
-                      const classTeacher = classTeachers[grade] || 'Belum Ditetapkan';
+                      const classTeacherFull = resolveTeacherFullDisplay(
+                        classTeachers[grade],
+                        teacherMapping.list
+                      );
                       return (
                         <tr key={grade} className="hover:bg-slate-800/30 transition">
                           <td className="py-2.5 px-3 font-sans font-black text-white bg-slate-950/70 border-r border-slate-800">
@@ -1561,8 +1571,8 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                               </span>
                             </div>
                           </td>
-                          <td className="py-2.5 px-3 font-sans text-xs text-slate-300 border-r border-slate-800 truncate max-w-[140px]" title={classTeacher}>
-                            {classTeacher}
+                          <td className="py-2.5 px-3 font-sans text-xs font-bold text-slate-100 border-r border-slate-800 break-words leading-snug" title={classTeacherFull}>
+                            {classTeacherFull}
                           </td>
 
                           {masterSlots.map((slotKey) => {
@@ -1609,6 +1619,10 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                               );
 
                             const teacherLabel = getTeacherLabel(cell?.teacherCode);
+                            const teacherNameOnly = resolveTeacherNameOnly(
+                              cell?.teacherCode,
+                              teacherMapping.list
+                            );
 
                             return (
                               <td
@@ -1619,6 +1633,8 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                                     ? radar?.clashLabel || radar?.reason
                                     : isConsecutiveFiveFatigue
                                     ? 'Amaran Anti-Kelesuan: Guru mengajar 5 waktu berturut-turut (W1–W5 atau W6–W10)'
+                                    : teacherNameOnly
+                                    ? `${cell?.subjectCode || ''} — ${teacherNameOnly} (${teacherLabel})`
                                     : undefined
                                 }
                                 onDragStart={(e) => {
@@ -1691,10 +1707,17 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                                       )}
                                     </div>
                                     {cell.subjectCode !== 'PN' && (
-                                      <div className={`text-[10px] font-bold leading-tight break-words ${
-                                        cell.isAutoPKAR ? 'text-emerald-300' : isConsecutiveFiveFatigue ? 'text-amber-300' : 'text-blue-300'
-                                      }`}>
-                                        {teacherLabel}
+                                      <div className="space-y-0.2">
+                                        <div className={`text-[10px] font-bold leading-tight break-words ${
+                                          cell.isAutoPKAR ? 'text-emerald-300' : isConsecutiveFiveFatigue ? 'text-amber-300' : 'text-blue-300'
+                                        }`}>
+                                          {teacherLabel}
+                                        </div>
+                                        {teacherNameOnly && (
+                                          <div className="text-[9px] font-sans font-semibold text-slate-200 leading-tight break-words">
+                                            {teacherNameOnly}
+                                          </div>
+                                        )}
                                       </div>
                                     )}
                                     {isConsecutiveFiveFatigue && (
@@ -1852,6 +1875,10 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                         );
 
                       const teacherLabel = getTeacherLabel(cell?.teacherCode);
+                      const teacherNameOnly = resolveTeacherNameOnly(
+                        cell?.teacherCode,
+                        teacherMapping.list
+                      );
 
                       return (
                         <td
@@ -1862,6 +1889,8 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                               ? radar?.clashLabel || radar?.reason
                               : isConsecutiveFiveFatigue
                               ? 'Amaran Anti-Kelesuan: Guru mengajar 5 waktu berturut-turut (W1–W5 atau W6–W10)'
+                              : teacherNameOnly
+                              ? `${cell?.subjectCode || ''} — ${teacherNameOnly} (${teacherLabel})`
                               : undefined
                           }
                           onDragStart={(e) => {
@@ -1932,10 +1961,17 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                                 )}
                               </div>
                               {cell.subjectCode !== 'PN' && (
-                                <div className={`text-[10px] font-bold leading-tight break-words ${
-                                  isConsecutiveFiveFatigue ? 'text-amber-300' : 'text-blue-300'
-                                }`}>
-                                  {teacherLabel}
+                                <div className="space-y-0.2">
+                                  <div className={`text-[10px] font-bold leading-tight break-words ${
+                                    isConsecutiveFiveFatigue ? 'text-amber-300' : 'text-blue-300'
+                                  }`}>
+                                    {teacherLabel}
+                                  </div>
+                                  {teacherNameOnly && (
+                                    <div className="text-[9px] font-sans font-semibold text-slate-200 leading-tight break-words">
+                                      {teacherNameOnly}
+                                    </div>
+                                  )}
                                 </div>
                               )}
                               {isConsecutiveFiveFatigue && (

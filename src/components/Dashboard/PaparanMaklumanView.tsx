@@ -1329,7 +1329,7 @@ export const PaparanMaklumanView: React.FC<PaparanMaklumanViewProps> = ({
   };
 
   return (
-    <div className="flex-1 flex flex-col gap-6 max-w-6xl font-sans">
+    <div className="flex-1 flex flex-col gap-6 w-full max-w-none font-sans">
       {/* Fallback Internal Toast Notification */}
       {internalToast && (
         <div

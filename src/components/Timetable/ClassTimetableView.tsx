@@ -15,6 +15,8 @@ import {
   isKP2027Year1Active,
   parseTeacherCodes,
   resolveCellPemulihanTeacher,
+  resolveTeacherFullDisplay,
+  resolveTeacherNameOnly,
 } from '../../utils/lampiranData';
 import { exportSingleClassToExcel } from '../../utils/timetableExport';
 import { Printer, FileSpreadsheet, Download } from 'lucide-react';
@@ -48,7 +50,9 @@ export const LampiranAPrintableSheet: React.FC<LampiranAPrintableSheetProps> = (
   pageBreakClass = '',
 }) => {
   const isT1Shifted = grade === 1 && isKP2027Year1Active(academicYear);
-  const currentClassTeacher = classTeachers[grade] || 'Belum Ditetapkan';
+  const currentClassTeacher = classTeachers[grade]
+    ? resolveTeacherFullDisplay(classTeachers[grade], teacherMapping.list)
+    : 'Belum Ditetapkan';
   const guruPemulihanCode = useMemo(
     () => getDesignatedPemulihanTeacherCode(teacherMapping.list),
     [teacherMapping.list]
@@ -274,8 +278,13 @@ export const LampiranAPrintableSheet: React.FC<LampiranAPrintableSheetProps> = (
                               )}
                             </div>
                             {cell.subjectCode !== 'PN' && (
-                              <div className="text-[9px] font-bold text-black leading-tight">
-                                {getTeacherDisplay(cell.teacherCode)}
+                              <div className="leading-tight">
+                                <div className="text-[9px] font-bold text-blue-800 leading-tight">
+                                  {getTeacherDisplay(cell.teacherCode)}
+                                </div>
+                                <div className="text-[8px] font-semibold text-black leading-tight break-words">
+                                  {resolveTeacherNameOnly(cell.teacherCode, teacherMapping.list)}
+                                </div>
                               </div>
                             )}
                             {slot.slotId === 'PKAR' && (
@@ -445,7 +454,9 @@ export const ClassTimetableView: React.FC<ClassTimetableViewProps> = ({
   }, [visibleGrades, selectedGrade]);
 
   const isKP = selectedGrade === 1 && isKP2027Year1Active(academicYear);
-  const currentClassTeacher = classTeachers[selectedGrade] || 'Belum Ditetapkan';
+  const currentClassTeacher = classTeachers[selectedGrade]
+    ? resolveTeacherFullDisplay(classTeachers[selectedGrade], teacherMapping.list)
+    : 'Belum Ditetapkan';
 
   const handleDownloadSingleExcel = async () => {
     try {

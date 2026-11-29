@@ -999,7 +999,7 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
           <BilikGuruReliefView
             schedule={schedule}
             academicYear={selectedYear}
-            teacherMapping={teacherMapping}
+            teacherMapping={{ ...teacherMapping, homerooms: classTeachers }}
             displayMode={displayMode}
             schoolCode={activeSchoolCode}
             schoolName={activeSchoolName}

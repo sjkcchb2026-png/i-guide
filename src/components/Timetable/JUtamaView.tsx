@@ -12,6 +12,8 @@ import {
   isKP2027Year1Active,
   parseTeacherCodes,
   resolveCellPemulihanTeacher,
+  resolveTeacherFullDisplay,
+  resolveTeacherNameOnly,
 } from '../../utils/lampiranData';
 import { exportMasterTimetableToExcel } from '../../utils/timetableExport';
 import { Printer, RotateCw, FileSpreadsheet, Download } from 'lucide-react';
@@ -224,7 +226,7 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
                   <thead>
                     <tr style={{ backgroundColor: '#CCFFCC' }}>
                       <th className="p-1.5 w-20 font-black text-black">Kelas</th>
-                      <th className="p-1.5 w-32 font-black text-black text-left">Guru Kelas</th>
+                      <th className="p-1.5 w-48 font-black text-black text-left">Guru Kelas</th>
                       {dayHeaders.map((slot) => {
                         const hdr = getMasterHeaderClock(slot, isFri, isWedThu);
                         return (
@@ -262,7 +264,10 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
                   </thead>
                   <tbody>
                     {[1, 2, 3, 4, 5, 6].map((grade) => {
-                      const classTeacher = classTeachers[grade] || '-';
+                      const classTeacher = resolveTeacherFullDisplay(
+                        classTeachers[grade],
+                        teacherMapping.list
+                      );
 
                       return (
                         <tr key={grade}>
@@ -270,7 +275,7 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
                             Tahun {grade}
                           </td>
                           <td
-                            className="p-1 text-[10px] text-black truncate text-left max-w-[130px]"
+                            className="p-1 text-[9.5px] font-bold text-black text-left leading-tight break-words min-w-[140px]"
                             title={classTeacher}
                           >
                             {classTeacher}
@@ -342,8 +347,13 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
                                       {cell.subjectCode}
                                     </div>
                                     {cell.subjectCode !== 'PN' && (
-                                      <div className="text-[9px] text-blue-800 font-bold leading-tight">
-                                        {getTeacherLabel(cell.teacherCode)}
+                                      <div className="leading-tight">
+                                        <div className="text-[9px] text-blue-800 font-bold leading-tight">
+                                          {getTeacherLabel(cell.teacherCode)}
+                                        </div>
+                                        <div className="text-[7.5px] text-slate-800 font-semibold leading-tight break-words">
+                                          {resolveTeacherNameOnly(cell.teacherCode, teacherMapping.list)}
+                                        </div>
                                       </div>
                                     )}
                                     {cell.isPemulihan && (
@@ -371,6 +381,26 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
             </div>
           );
         })}
+      </div>
+
+      {/* Senarai Rujukan Kod & Nama Penuh Guru */}
+      <div className="mt-5 pt-3 border-t border-slate-300">
+        <div className="text-[10px] font-black uppercase tracking-wider text-slate-800 mb-1.5">
+          SENARAI RUJUKAN KOD & NAMA PENUH GURU ({teacherMapping.list.length} ORANG)
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-1.5 text-[9px]">
+          {teacherMapping.list.map((t) => (
+            <div
+              key={`${t.num}_${t.code}`}
+              className="px-2 py-1 rounded border border-slate-300 bg-slate-50 flex items-center gap-1.5"
+            >
+              <span className="font-black text-blue-800 shrink-0">
+                [{t.num}] {t.code}:
+              </span>
+              <span className="font-bold text-black leading-tight break-words">{t.name}</span>
+            </div>
+          ))}
+        </div>
       </div>
 
       {/* Footer Sign-off */}

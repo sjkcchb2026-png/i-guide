@@ -720,7 +720,7 @@ export const ReliefSchedulingView: React.FC<ReliefSchedulingViewProps> = ({
 
   if (!isAcademicAdmin) {
     return (
-      <div className="flex-1 flex flex-col gap-6 max-w-7xl w-full mx-auto font-sans">
+      <div className="flex-1 flex flex-col gap-6 w-full max-w-none mx-auto font-sans">
         <BilikGuruReliefView
           schedule={scheduleGrid}
           academicYear={activeAcademicYear}
@@ -738,7 +738,7 @@ export const ReliefSchedulingView: React.FC<ReliefSchedulingViewProps> = ({
   }
 
   return (
-    <div className="flex-1 flex flex-col gap-6 max-w-7xl w-full mx-auto font-sans">
+    <div className="flex-1 flex flex-col gap-6 w-full max-w-none mx-auto font-sans">
       {/* ================= TOP PROMINENT LIVE ALERT BANNER ================= */}
       {pendingAlerts.length > 0 && (
         <div className="bg-gradient-to-r from-amber-950/80 via-slate-900 to-amber-950/80 border-2 border-amber-500/50 rounded-3xl p-5 sm:p-6 shadow-2xl relative overflow-hidden print:hidden">

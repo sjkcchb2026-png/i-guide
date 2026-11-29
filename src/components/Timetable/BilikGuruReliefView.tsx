@@ -40,6 +40,8 @@ import {
   isKP2027Year1Active,
   parseTeacherCodes,
   resolveCellPemulihanTeacher,
+  resolveTeacherFullDisplay,
+  resolveTeacherNameOnly,
 } from '../../utils/lampiranData';
 import {
   AbsenceSyncSourceRecord,
@@ -1674,7 +1676,7 @@ export const BilikGuruReliefView: React.FC<BilikGuruReliefViewProps> = ({
                                 key={ac}
                                 className="px-2 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 font-black text-[11px]"
                               >
-                                {ac} ({teacherNameMap.get(ac)?.split(' ')[0] || ac})
+                                {ac} — {teacherNameMap.get(ac) || ac}
                               </span>
                             ))}
                           </div>
@@ -2043,7 +2045,10 @@ export const BilikGuruReliefView: React.FC<BilikGuruReliefViewProps> = ({
           <tbody>
             {[1, 2, 3, 4, 5, 6].map((grade) => {
               const isYear1Row = grade === 1 && isT1Shifted;
-              const homeroomName = teacherMapping.homerooms?.[grade] || '-';
+              const homeroomName = resolveTeacherFullDisplay(
+                teacherMapping.homerooms?.[grade],
+                uniqueTeacherMapping.list
+              );
 
               return (
                 <tr key={grade} className="hover:bg-slate-900/40 transition-colors">
@@ -2055,7 +2060,7 @@ export const BilikGuruReliefView: React.FC<BilikGuruReliefViewProps> = ({
                       </span>
                     </div>
                   </td>
-                  <td className="border border-slate-800 print:border-black p-2.5 text-slate-300 print:text-black font-medium">
+                  <td className="border border-slate-800 print:border-black p-2.5 text-slate-200 print:text-black font-bold text-[11px] leading-tight min-w-[140px]">
                     {homeroomName}
                   </td>
 
@@ -2141,13 +2146,18 @@ export const BilikGuruReliefView: React.FC<BilikGuruReliefViewProps> = ({
                               {cell.subjectCode}
                             </div>
                             <div
-                              className={`text-[10px] font-bold ${
+                              className={`text-[10px] font-bold leading-tight ${
                                 hasAbsentTeacher
                                   ? 'text-rose-300 line-through print:text-black'
                                   : 'text-indigo-300 print:text-black'
                               }`}
                             >
-                              {cell.teacherCode}
+                              <div>{cell.teacherCode}</div>
+                              {cell.subjectCode !== 'PN' && (
+                                <div className="text-[8.5px] font-semibold text-slate-300 print:text-black leading-tight break-words">
+                                  {resolveTeacherNameOnly(cell.teacherCode, uniqueTeacherMapping.list)}
+                                </div>
+                              )}
                             </div>
                             {hasAbsentTeacher && reliefItem && (
                               <div

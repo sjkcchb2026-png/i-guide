@@ -232,6 +232,66 @@ export function parseTeacherCodes(teacherCode?: string | null): string[] {
     .filter(Boolean);
 }
 
+/**
+ * Resolves a teacher code (e.g. "SW" or "SW/JW") or name to the teacher's full name
+ * with code badge, e.g. "STEPHANIE WONG ENG HEE (SW)".
+ */
+export function resolveTeacherFullDisplay(
+  rawCodeOrName: string | undefined | null,
+  teacherList?: TeacherDirectoryEntry[]
+): string {
+  const raw = (rawCodeOrName || '').trim();
+  if (!raw || raw === '-' || raw === 'Belum Ditetapkan') return raw || 'Belum Ditetapkan';
+  if (!Array.isArray(teacherList) || teacherList.length === 0) return raw;
+
+  const parts = parseTeacherCodes(raw);
+  if (parts.length === 0) return raw;
+
+  return parts
+    .map((part) => {
+      const upper = part.toUpperCase();
+      const byCode = teacherList.find((t) => t.code.toUpperCase() === upper);
+      if (byCode) {
+        return `${byCode.name} (${byCode.code})`;
+      }
+      const byName = teacherList.find((t) => t.name.toUpperCase() === upper);
+      if (byName) {
+        return `${byName.name} (${byName.code})`;
+      }
+      return part;
+    })
+    .join(' / ');
+}
+
+/**
+ * Resolves a teacher code (e.g. "SW" or "SW/JW") to the teacher's full name only
+ * (e.g. "STEPHANIE WONG ENG HEE"), for displaying directly inside timetable cells.
+ */
+export function resolveTeacherNameOnly(
+  rawCodeOrName: string | undefined | null,
+  teacherList?: TeacherDirectoryEntry[]
+): string {
+  const raw = (rawCodeOrName || '').trim();
+  if (!raw || raw === '-') return '';
+  if (!Array.isArray(teacherList) || teacherList.length === 0) return '';
+
+  const parts = parseTeacherCodes(raw);
+  if (parts.length === 0) return '';
+
+  const names = parts
+    .map((part) => {
+      const upper = part.toUpperCase();
+      const byCode = teacherList.find((t) => t.code.toUpperCase() === upper);
+      if (byCode) return byCode.name;
+      const byName = teacherList.find((t) => t.name.toUpperCase() === upper);
+      if (byName) return byName.name;
+      return '';
+    })
+    .filter(Boolean);
+
+  return names.join(' / ');
+}
+
 export function getDesignatedPemulihanTeacherCode(
   teacherList?: TeacherDirectoryEntry[]
 ): string {

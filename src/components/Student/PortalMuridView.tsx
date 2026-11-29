@@ -881,7 +881,7 @@ export const PortalMuridView: React.FC<PortalMuridViewProps> = ({
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
       {/* Top Bar */}
       <header className="bg-slate-900/90 border-b border-slate-800 sticky top-0 z-30 backdrop-blur-md">
-        <div className="max-w-5xl mx-auto px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="w-full max-w-none mx-auto px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center space-x-3">
             <SchoolLogo
               className="w-11 h-11 shrink-0"
@@ -915,7 +915,7 @@ export const PortalMuridView: React.FC<PortalMuridViewProps> = ({
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 max-w-5xl w-full mx-auto px-4 py-6 space-y-6">
+      <main className="flex-1 w-full max-w-none mx-auto px-4 sm:px-6 py-6 space-y-6">
         {/* Student Identity Banner Card */}
         <section className="bg-gradient-to-r from-indigo-950/80 via-slate-900 to-blue-950/80 border border-indigo-800/40 rounded-3xl p-5 sm:p-6 shadow-xl">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
