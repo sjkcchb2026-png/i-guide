@@ -43,6 +43,7 @@ import {
   resolveSkasSelection,
 } from '../../data/skasStandards';
 import { AISetiausahaDocument } from './types';
+import { awardCrossModuleSahsiahPoints } from '../../utils/sahsiahEngine';
 
 export type SijilTemplateId =
   | 'T1_KLASIK_DIRAJA'
@@ -78,6 +79,17 @@ interface ModuleSijilProps {
   effectiveSchoolLogo?: string;
   selectedAcademicYear: string;
   principalName: string;
+  prefillData?: {
+    programTitle?: string;
+    programDate?: string;
+    skasCode?: string;
+    makpStudents?: Array<{
+      name: string;
+      ic: string;
+      className: string;
+      achievementTitle: string;
+    }>;
+  } | null;
   onArchiveSuccess?: () => void;
 }
 
@@ -290,6 +302,7 @@ export const ModuleSijil: React.FC<ModuleSijilProps> = ({
   effectiveSchoolLogo,
   selectedAcademicYear,
   principalName,
+  prefillData,
   onArchiveSuccess,
 }) => {
   // -------------------- TOP BAR: TEMPLATE, ORIENTATION & SERIAL NO --------------------
@@ -402,6 +415,45 @@ export const ModuleSijil: React.FC<ModuleSijilProps> = ({
       setPrimarySignerName(principalName);
     }
   }, [principalName]);
+
+  // Apply external prefill from HEM MAKP Sahsiah winners import
+  useEffect(() => {
+    if (!prefillData) return;
+    if (prefillData.programTitle) {
+      setTemaSijil(prefillData.programTitle);
+      setJenisSijil('SIJIL PENGIKTIRAFAN');
+      setBodyCitationText(
+        buildAutoCitationParagraph({
+          jenisSijil: 'SIJIL PENGIKTIRAFAN',
+          kategori: 'MURID',
+          tema: prefillData.programTitle,
+          academicYear: selectedAcademicYear,
+        })
+      );
+    }
+    if (prefillData.programDate) {
+      setTarikhSijil(prefillData.programDate);
+    }
+    if (prefillData.skasCode) {
+      setSkasStandardGroup('Std 3.3');
+      setSkasSubStandardCode(prefillData.skasCode);
+    }
+    if (Array.isArray(prefillData.makpStudents) && prefillData.makpStudents.length > 0) {
+      setKategoriPenerima('MURID');
+      const ids: string[] = [];
+      const awards: Record<string, string> = {};
+      prefillData.makpStudents.forEach((st) => {
+        ids.push(st.ic);
+        awards[st.ic] = st.achievementTitle;
+      });
+      setSelectedStudentIds(ids);
+      setStudentAwardsMap((prev) => ({ ...prev, ...awards }));
+      setStatusNotice({
+        type: 'success',
+        text: `🎓 Telah memuatkan ${prefillData.makpStudents.length} penerima Anugerah Sahsiah MAKP daripada modul HEM!`,
+      });
+    }
+  }, [prefillData, selectedAcademicYear]);
 
   // Update introLine & auto body citation when Jenis Sijil changes
   const handleSelectJenisSijil = (nextJenis: JenisSijilType) => {
@@ -875,6 +927,31 @@ export const ModuleSijil: React.FC<ModuleSijilProps> = ({
         deepSanitizeFirestore(setiausahaDoc),
         { merge: true }
       );
+
+      // Cross-Module Sahsiah Auto-Reward: When student certificates are generated & archived,
+      // automatically award Honor Growth Points & 0.5x Love Coins
+      if (kategoriPenerima === 'MURID' && activeRecipients.length > 0) {
+        const ptsPerCert =
+          jenisSijil === 'SIJIL PENCAPAIAN' || jenisSijil === 'SIJIL PENGIKTIRAFAN' ? 6 : 4;
+        for (const rec of activeRecipients) {
+          await awardCrossModuleSahsiahPoints({
+            schoolCode: effectiveSchoolCode,
+            academicYear: selectedAcademicYear,
+            studentId: rec.id,
+            studentName: rec.name,
+            className: rec.className || 'Tahun 1',
+            sourceModule: 'SIJIL',
+            actionType: 'AUTO_SIJIL',
+            sourceEventId: `SIJIL_${docId}_${rec.id}`,
+            pointsToAward: ptsPerCert,
+            ruleCode: jenisSijil === 'SIJIL PENCAPAIAN' ? 'M-15' : 'M-14',
+            descBm: `Penerima ${jenisSijil}: ${temaSijil}`,
+            descZh: `荣获奖状表扬 (${jenisSijil}: ${temaSijil})`,
+            recordedByUid: currentUser?.uid || 'PENJANA_SIJIL',
+            recordedByName: currentUser?.name || primarySignerName || 'Penjana Sijil',
+          }).catch(() => {});
+        }
+      }
 
       onArchiveSuccess?.();
 

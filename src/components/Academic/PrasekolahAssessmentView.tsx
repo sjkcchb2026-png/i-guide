@@ -51,6 +51,7 @@ import {
   printPrasekolahSlipsA4,
 } from '../../utils/prasekolahAssessmentHelper';
 import { PrasekolahSlipCard } from './PrasekolahSlipCard';
+import { awardCrossModuleSahsiahPoints } from '../../utils/sahsiahEngine';
 import {
   BookOpen,
   Calendar,
@@ -368,6 +369,30 @@ export const PrasekolahAssessmentView: React.FC<PrasekolahAssessmentViewProps> =
         );
       });
       await batch.commit();
+
+      // Cross-Module Sahsiah Auto-Reward for Prasekolah assessment excellence
+      for (const rec of listToSave) {
+        const akPts = computeAkademikPoints(rec.akademik);
+        if (akPts.points >= 20) {
+          await awardCrossModuleSahsiahPoints({
+            schoolCode: activeSchoolCode,
+            academicYear: String(academicYear || '2026'),
+            studentId: rec.studentId,
+            studentName: rec.studentName,
+            className: 'Prasekolah',
+            sourceModule: 'PRASEKOLAH',
+            actionType: 'AUTO_ACADEMIC',
+            sourceEventId: `PRA_${rec.id}_${term}`,
+            pointsToAward: 3,
+            ruleCode: 'M-16',
+            descBm: `Pencapaian Cemerlang Pentaksiran Prasekolah (${term})`,
+            descZh: `学前班评估表现优异奖 (${term})`,
+            recordedByUid: currentUser.uid,
+            recordedByName: currentUser.name || currentUser.email || 'Guru Prasekolah',
+          }).catch(() => {});
+        }
+      }
+
       if (showBanner) {
         setStatusMessage(`Disimpan (${term} • ${academicYear})`);
         setTimeout(() => setStatusMessage(null), 3000);

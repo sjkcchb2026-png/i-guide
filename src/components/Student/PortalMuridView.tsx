@@ -25,6 +25,7 @@ import {
   Medal,
   Star,
   Printer,
+  Volume2,
 } from 'lucide-react';
 import { getRuntimeActiveSchoolCode, belongsToSchool } from '../../utils/schoolTenant';
 import {
@@ -36,6 +37,31 @@ import {
   printPrasekolahSlipsA4,
 } from '../../utils/prasekolahAssessmentHelper';
 import { PrasekolahSlipCard } from '../Academic/PrasekolahSlipCard';
+import {
+  usePetsManifest,
+  PET_INTERACTIONS_5,
+  PetInteractionId,
+  PetInteractionType,
+  Pet3DPedestalShowcase,
+  getPetImageUrl,
+  getPetStage1FallbackUrl,
+  resolveEvolutionStage,
+} from '../../utils/sahsiahRulesAndPetsCatalog';
+import {
+  SahsiahStudentAccount,
+  SahsiahTransaction,
+  executePetInteraction,
+  changeStudentPetSpecies,
+  completeStudentPetHatching,
+  formatSyiling,
+} from '../../utils/sahsiahEngine';
+import {
+  ensureBgmStartedOnInteraction,
+  isPetAudioMuted,
+  togglePetAudioMute,
+  subscribePetAudioMute,
+  playInteractionSfx,
+} from '../../utils/petAudio';
 
 interface PortalMuridViewProps {
   currentUser: UserProfile;
@@ -176,8 +202,21 @@ export const PortalMuridView: React.FC<PortalMuridViewProps> = ({
   schoolSettings,
   onLogout,
 }) => {
+  const petsCatalog = usePetsManifest();
   const [activeTab, setActiveTab] = useState<'AKADEMIK' | 'DISIPLIN' | 'KOKURIKULUM'>('AKADEMIK');
   const [selectedTerm, setSelectedTerm] = useState<1 | 2>(1);
+  const [audioMuted, setAudioMuted] = useState<boolean>(isPetAudioMuted());
+  const [activeInteractionType, setActiveInteractionType] = useState<PetInteractionType | null>(null);
+  const [interactionTriggerKey, setInteractionTriggerKey] = useState<number>(0);
+  const [petSpeechBubble, setPetSpeechBubble] = useState<{ zh: string; bm: string } | null>(null);
+  const [showPetPicker, setShowPetPicker] = useState<boolean>(false);
+  const [submittingPetAction, setSubmittingPetAction] = useState<boolean>(false);
+  const [petStatusNote, setPetStatusNote] = useState<string>('');
+
+  useEffect(() => {
+    const unsub = subscribePetAudioMute((muted) => setAudioMuted(muted));
+    return () => unsub();
+  }, []);
 
   const [studentMasterRecord, setStudentMasterRecord] = useState<any | null>(null);
   const [enrolledRecords, setEnrolledRecords] = useState<any[]>([]);
@@ -188,6 +227,8 @@ export const PortalMuridView: React.FC<PortalMuridViewProps> = ({
   const [kokoCommittees, setKokoCommittees] = useState<any[]>([]);
   const [kokoAttendance, setKokoAttendance] = useState<any[]>([]);
   const [kokoActivities, setKokoActivities] = useState<KokoActivity[]>([]);
+  const [sahsiahAccounts, setSahsiahAccounts] = useState<SahsiahStudentAccount[]>([]);
+  const [sahsiahTransactions, setSahsiahTransactions] = useState<SahsiahTransaction[]>([]);
 
   const cleanedUserIc = useMemo(() => {
     const fromNoKp = cleanIcString(currentUser.noKp || currentUser.icNumber || currentUser.ic);
@@ -398,6 +439,30 @@ export const PortalMuridView: React.FC<PortalMuridViewProps> = ({
       (err) => console.warn('PortalMurid prasekolah_assessments listener:', err)
     );
 
+    const unsubSahsiahAcc = onSnapshot(
+      collection(db, 'sahsiah_student_accounts'),
+      (snap) => {
+        setSahsiahAccounts(
+          snap.docs
+            .map((d) => d.data() as SahsiahStudentAccount)
+            .filter((d) => belongsToSchool(d as any, activeCode))
+        );
+      },
+      () => {}
+    );
+
+    const unsubSahsiahTx = onSnapshot(
+      collection(db, 'sahsiah_transactions'),
+      (snap) => {
+        setSahsiahTransactions(
+          snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as any) } as SahsiahTransaction))
+            .filter((d) => belongsToSchool(d as any, activeCode))
+        );
+      },
+      () => {}
+    );
+
     return () => {
       unsubPbd();
       unsubGroups();
@@ -406,6 +471,8 @@ export const PortalMuridView: React.FC<PortalMuridViewProps> = ({
       unsubAtt();
       unsubAct();
       unsubPrasekolah();
+      unsubSahsiahAcc();
+      unsubSahsiahTx();
     };
   }, [currentUser.schoolCode]);
 
@@ -1084,23 +1151,321 @@ export const PortalMuridView: React.FC<PortalMuridViewProps> = ({
           </section>
         )}
 
-        {/* TAB 2: DISIPLIN DAN SAHSIAH MURID */}
+        {/* TAB 2: DISIPLIN DAN SAHSIAH MURID (SAHSIAH BERSEPADU & TAMAN HAIWAN KELAS) */}
         {activeTab === 'DISIPLIN' && (
-          <section className="bg-slate-900 border border-slate-800 rounded-3xl p-8 sm:p-12 text-center shadow-xl">
-            <div className="max-w-lg mx-auto space-y-4">
-              <div className="w-16 h-16 rounded-2xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center mx-auto">
-                <ShieldAlert className="w-8 h-8" />
-              </div>
-              <span className="inline-block px-3 py-1 rounded-lg bg-amber-950/60 border border-amber-800/50 text-amber-300 text-xs font-semibold">
-                Status Modul HEM / SSDM
-              </span>
-              <h3 className="text-lg sm:text-xl font-bold text-white">
-                Modul Disiplin dan Sahsiah Murid Belum Diaktifkan
-              </h3>
-              <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
-                Paparan rekod sahsiah terpuji, amalan baik, dan disiplin murid sedang dalam fasa penyelarasan oleh Unit Hal Ehwal Murid (HEM) sekolah. Sila rujuk Guru Kelas atau GPK HEM sekiranya memerlukan maklumat lanjut.
-              </p>
-            </div>
+          <section
+            onClick={() => ensureBgmStartedOnInteraction()}
+            className="space-y-6"
+          >
+            {(() => {
+              const activeSchoolCode = currentUser.schoolCode || getRuntimeActiveSchoolCode();
+              const { candidateIds, targetNameNorm, displayName, displayClass, academicYear } =
+                resolvedStudentInfo;
+              const myAcc: SahsiahStudentAccount =
+                sahsiahAccounts.find(
+                  (a) =>
+                    candidateIds.has(String(a.studentId)) ||
+                    (targetNameNorm && normalizeName(a.studentName) === targetNameNorm)
+                ) || {
+                  id: `sahsiah_${academicYear}_${String(currentUser.studentId || 'MURID')}`,
+                  schoolCode: activeSchoolCode,
+                  academicYear,
+                  studentId: String(currentUser.studentId || 'MURID'),
+                  studentName: displayName,
+                  className: displayClass,
+                  skorEvolusi: 80,
+                  syilingInteraksi: 2,
+                  petSpeciesId: 'pet_01',
+                  isHatched: false,
+                  totalMeritPoints: 0,
+                  totalDemeritPoints: 0,
+                  ringanCount: 0,
+                  sederhanaCount: 0,
+                  beratCount: 0,
+                  spiEscalationAlert: false,
+                  updatedAt: new Date().toISOString(),
+                };
+              const stageInfo = resolveEvolutionStage(myAcc.skorEvolusi);
+              const petSpecies =
+                petsCatalog.find((p) => p.id === myAcc.petSpeciesId) || petsCatalog[0];
+              const myTxs = sahsiahTransactions
+                .filter(
+                  (t) =>
+                    candidateIds.has(String(t.studentId)) ||
+                    (targetNameNorm && normalizeName(t.studentName) === targetNameNorm)
+                )
+                .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+                .slice(0, 20);
+
+              return (
+                <>
+                  <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-xl relative">
+                    {/* Top row with BGM Toggle & Dual-Track Score */}
+                    <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-800">
+                      <div>
+                        <span className="px-2.5 py-0.5 rounded-md bg-amber-500/20 text-amber-300 border border-amber-500/30 text-xs font-black">
+                          SPI Bil. 7/2003 · Sesi {academicYear}
+                        </span>
+                        <h3 className="text-xl font-black text-white mt-1.5 flex items-center gap-2">
+                          <img
+                            src={getPetImageUrl(petSpecies, stageInfo.stage)}
+                            alt={petSpecies.nameZh}
+                            onError={(e) => {
+                              e.currentTarget.src = getPetStage1FallbackUrl(petSpecies);
+                            }}
+                            className="w-7 h-7 object-contain"
+                          />
+                          <span>
+                            {petSpecies.nameZh} ({petSpecies.nameBm})
+                          </span>
+                        </h3>
+                        <p className="text-xs text-emerald-400 font-bold mt-0.5">
+                          Tahap Evolusi {stageInfo.stage}/10: {stageInfo.titleZh} ({stageInfo.titleBm})
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            togglePetAudioMute();
+                          }}
+                          className={`px-3.5 py-2.5 rounded-xl font-black text-xs border transition-all ${
+                            !audioMuted
+                              ? 'bg-amber-500/20 border-amber-400 text-amber-300'
+                              : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {!audioMuted ? '🔊 音乐开' : '🔇 静音'}
+                        </button>
+
+                        <div className="p-3.5 rounded-2xl bg-slate-950 border border-emerald-500/40 text-center min-w-[125px]">
+                          <div className="text-[11px] font-bold text-slate-400">
+                            Skor Pertumbuhan (不扣减)
+                          </div>
+                          <div className="text-2xl font-black text-emerald-400 mt-0.5">
+                            ⭐ {myAcc.skorEvolusi}
+                          </div>
+                        </div>
+                        <div className="p-3.5 rounded-2xl bg-slate-950 border border-amber-500/40 text-center min-w-[125px]">
+                          <div className="text-[11px] font-bold text-amber-300">
+                            Syiling Kasih (爱心币)
+                          </div>
+                          <div className="text-2xl font-black text-amber-300 mt-0.5">
+                            🪙 {formatSyiling(myAcc.syilingInteraksi)}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Cozy Home Living Room Stage & 3-Tap Egg Hatching Ritual */}
+                    <div className="my-5 flex flex-col items-center justify-center">
+                      {petStatusNote && (
+                        <div className="mb-3 px-4 py-2 rounded-xl bg-amber-500/20 border border-amber-400 text-amber-200 text-xs font-bold">
+                          {petStatusNote}
+                        </div>
+                      )}
+
+                      <Pet3DPedestalShowcase
+                        pet={petSpecies}
+                        skorEvolusi={myAcc.skorEvolusi}
+                        isHatched={myAcc.isHatched === true}
+                        onHatchComplete={async () => {
+                          setPetSpeechBubble({
+                            zh: `🎉 破壳孵化成功！你好呀，我是你的专属萌宠「${petSpecies.nameZh}」，让我们一起“点燃梦想，共创辉煌”！`,
+                            bm: `🎉 Berjaya menetas! Hai, saya ${petSpecies.nameBm}, mari kita mengamalkan sahsiah terpuji bersama-sama!`,
+                          });
+                          await completeStudentPetHatching({
+                            schoolCode: activeSchoolCode,
+                            academicYear,
+                            studentId: myAcc.studentId,
+                            accountId: myAcc.id,
+                          });
+                        }}
+                        activeInteractionType={activeInteractionType}
+                        interactionTriggerKey={interactionTriggerKey}
+                        onSpeechUpdate={(msg) => setPetSpeechBubble(msg)}
+                      />
+                    </div>
+
+                    {/* 63-Pet Switcher & 5 Interactive Buttons */}
+                    <div>
+                      <div className="flex items-center justify-between mb-2.5">
+                        <span className="text-xs font-bold text-slate-400">
+                          {myAcc.isHatched !== true
+                            ? '👆 请连续点击上方 3D 神秘宠物蛋 3 次完成破壳孵化，或点击右侧更换萌宠：'
+                            : '👆 点击 3D 萌宠或下方按钮互动（仅消耗爱心币，绝不扣减成长分）：'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowPetPicker(!showPetPicker)}
+                          className="text-xs font-bold text-amber-400 hover:underline"
+                        >
+                          {showPetPicker ? '收起63种萌宠图鉴' : '🔄 更换63种萌宠伙伴'}
+                        </button>
+                      </div>
+
+                      {showPetPicker ? (
+                        <div className="max-h-64 overflow-y-auto grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 gap-2.5 p-3 rounded-2xl bg-slate-950 border border-slate-800">
+                          {petsCatalog.map((pet) => (
+                            <button
+                              key={pet.id}
+                              type="button"
+                              onClick={async () => {
+                                ensureBgmStartedOnInteraction();
+                                await changeStudentPetSpecies({
+                                  schoolCode: activeSchoolCode,
+                                  academicYear,
+                                  studentId: myAcc.studentId,
+                                  petSpeciesId: pet.id,
+                                });
+                                setPetSpeechBubble(null);
+                                setShowPetPicker(false);
+                                setPetStatusNote(
+                                  '🥚 已领养新萌宠蛋！请连续点击蛋壳 3 次孵化你的专属萌宠！'
+                                );
+                                setTimeout(() => setPetStatusNote(''), 4000);
+                              }}
+                              className={`p-2.5 rounded-xl border text-center transition-all flex flex-col items-center ${
+                                pet.id === myAcc.petSpeciesId
+                                  ? 'bg-amber-500/20 border-amber-400 text-amber-300 font-black shadow-md'
+                                  : 'bg-slate-900 border-slate-800 hover:border-amber-400/50 text-slate-300'
+                              }`}
+                            >
+                              <img
+                                src={getPetImageUrl(pet, stageInfo.stage)}
+                                alt={pet.nameZh}
+                                onError={(e) => {
+                                  e.currentTarget.src = getPetStage1FallbackUrl(pet);
+                                }}
+                                className="w-12 h-12 object-contain drop-shadow"
+                              />
+                              <div className="text-xs font-bold truncate w-full mt-1">
+                                {pet.nameZh}
+                              </div>
+                              <div className="text-[10px] text-slate-400 truncate w-full">
+                                {pet.nameBm}
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      ) : stageInfo.isLowEnergy ? (
+                        <div className="p-4 rounded-2xl bg-rose-950/50 border border-rose-500/40 text-center">
+                          <p className="font-black text-rose-300 text-sm">
+                            ⚡ 能量不足，请努力赚分唤醒（当前 &lt; 80 分，暂停互动）
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-5 gap-2.5">
+                          {PET_INTERACTIONS_5.map((inter) => {
+                            const isHatchedNow = myAcc.isHatched === true;
+                            const canAfford =
+                              isHatchedNow && myAcc.syilingInteraksi >= inter.coinCost;
+                            return (
+                              <button
+                                key={inter.id}
+                                type="button"
+                                disabled={!canAfford || submittingPetAction}
+                                onClick={async () => {
+                                  ensureBgmStartedOnInteraction();
+                                  setSubmittingPetAction(true);
+                                  try {
+                                    const res = await executePetInteraction({
+                                      account: myAcc,
+                                      schoolCode: activeSchoolCode,
+                                      academicYear,
+                                      studentId: myAcc.studentId,
+                                      interactionId: inter.id as PetInteractionId,
+                                    });
+                                    playInteractionSfx(inter.id);
+                                    setActiveInteractionType(inter.id);
+                                    setInteractionTriggerKey((k) => k + 1);
+                                    setPetSpeechBubble({ bm: res.speechBm, zh: res.speechZh });
+                                  } catch (err: any) {
+                                    setPetStatusNote(err?.message || '互动失败');
+                                    setTimeout(() => setPetStatusNote(''), 4000);
+                                  } finally {
+                                    setSubmittingPetAction(false);
+                                  }
+                                }}
+                                className={`p-3 rounded-2xl border flex flex-col items-center justify-center gap-1 transition-all ${
+                                  canAfford
+                                    ? 'bg-slate-800 hover:bg-amber-500/20 border-slate-700 hover:border-amber-400 text-white active:scale-95'
+                                    : 'bg-slate-900/40 border-slate-800/60 text-slate-600 cursor-not-allowed'
+                                }`}
+                              >
+                                <span className="text-2xl">{inter.emoji}</span>
+                                <span className="font-black text-xs">{inter.labelZh}</span>
+                                <span className="text-[10px] text-slate-400">{inter.labelBm}</span>
+                                <span
+                                  className={`mt-1 px-2 py-0.5 rounded text-[11px] font-black ${
+                                    canAfford
+                                      ? 'bg-amber-500/20 text-amber-300'
+                                      : 'bg-slate-800 text-slate-500'
+                                  }`}
+                                >
+                                  🪙 {inter.coinCost} 币
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-xl">
+                    <h4 className="text-base font-black text-white mb-4">
+                      Rekod Amalan Baik &amp; Sahsiah Terkini ({myTxs.length})
+                    </h4>
+                    {myTxs.length === 0 ? (
+                      <p className="text-xs text-slate-400 py-8 text-center">
+                        Rekod asas permulaan tahun: 80 Markah Pertumbuhan &amp; 2 Syiling Kasih.
+                      </p>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {myTxs.map((tx) => (
+                          <div
+                            key={tx.id}
+                            className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 flex items-center justify-between text-xs"
+                          >
+                            <div>
+                              <div className="font-bold text-white">
+                                [{tx.ruleCode}] {tx.ruleDescBm}
+                              </div>
+                              <div className="text-slate-400 mt-0.5">{tx.ruleDescZh}</div>
+                              <div className="text-[11px] text-slate-500 mt-0.5">
+                                Direkod oleh: {tx.recordedByName} · Modul: {tx.sourceModule}
+                              </div>
+                            </div>
+                            <div className="text-right font-black">
+                              {tx.pointsDelta !== 0 && (
+                                <div
+                                  className={
+                                    tx.pointsDelta > 0 ? 'text-emerald-400' : 'text-rose-400'
+                                  }
+                                >
+                                  {tx.pointsDelta > 0 ? `+${tx.pointsDelta}` : tx.pointsDelta} Markah
+                                </div>
+                              )}
+                              {tx.coinsDelta !== 0 && (
+                                <div className="text-amber-300">
+                                  {tx.coinsDelta > 0
+                                    ? `+${formatSyiling(tx.coinsDelta)}`
+                                    : formatSyiling(tx.coinsDelta)}{' '}
+                                  🪙
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </>
+              );
+            })()}
           </section>
         )}
 

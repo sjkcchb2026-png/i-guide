@@ -99,7 +99,7 @@ export interface AISetiausahaDocument {
 }
 
 export interface SetiausahaExternalPrefill {
-  targetTab: 'MEMO' | 'MINIT' | 'OPR';
+  targetTab: 'MEMO' | 'MINIT' | 'OPR' | 'SURAT_LANTIKAN' | 'SIJIL';
   taskItem: any;
 }
 

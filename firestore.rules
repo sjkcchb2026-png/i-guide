@@ -569,5 +569,73 @@ service cloud.firestore {
     match /school_sop_templates/{sopId} {
       allow read, write: if false;
     }
+
+    // =========================================================================
+    // HEM: SAHSIAH BERSEPADU & TAMAN HAIWAN KELAS (SPI BIL. 7/2003)
+    // =========================================================================
+    function isGuruBesarOrPkHem() {
+      return isAdmin() || (
+        userExists() &&
+        !isMurid() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.active == true && (
+          (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.keys().hasAny(['leadershipRole']) &&
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.leadershipRole in ['GURU_BESAR', 'PK_HEM']) ||
+          (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.keys().hasAny(['position']) &&
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.position.matches('.*(GURU BESAR|PK HEM|GPK HEM|HAL EHWAL MURID).*'))
+        )
+      );
+    }
+
+    match /merit_demerit_rules/{ruleId} {
+      allow get: if isSignedIn() && belongsToCallerSchool(resource.data);
+      allow list: if isSignedIn();
+      allow create: if isNotMurid() && belongsToCallerSchool(request.resource.data);
+      allow update: if isNotMurid() && belongsToCallerSchool(resource.data) && belongsToCallerSchool(request.resource.data);
+      allow delete: if isAdmin() && belongsToCallerSchool(resource.data);
+    }
+
+    match /sahsiah_config/{configId} {
+      allow get: if isSignedIn() && belongsToCallerSchool(resource.data);
+      allow list: if isSignedIn();
+      allow create: if isNotMurid() && belongsToCallerSchool(request.resource.data);
+      allow update: if isNotMurid() && belongsToCallerSchool(resource.data) && belongsToCallerSchool(request.resource.data);
+      allow delete: if isAdmin() && belongsToCallerSchool(resource.data);
+    }
+
+    // Student Dual-Track Accounts (Readable by staff, murid, and Portal Kelas TV; writable by staff & Portal Kelas TV for pet interactions)
+    match /sahsiah_student_accounts/{accountId} {
+      allow get: if isSignedIn() && belongsToCallerSchool(resource.data);
+      allow list: if isSignedIn();
+      allow create: if isNotMurid() && belongsToCallerSchool(request.resource.data);
+      allow update: if isNotMurid() && belongsToCallerSchool(resource.data) && belongsToCallerSchool(request.resource.data);
+      allow delete: if isAdmin() && belongsToCallerSchool(resource.data);
+    }
+
+    // Real-time Merit/Demerit & Pet Interaction Transactions
+    match /sahsiah_transactions/{txId} {
+      allow get: if isSignedIn() && belongsToCallerSchool(resource.data);
+      allow list: if isSignedIn();
+      allow create: if isNotMurid() && belongsToCallerSchool(request.resource.data);
+      allow update: if isNotMurid() && belongsToCallerSchool(resource.data) && belongsToCallerSchool(request.resource.data);
+      allow delete: if isAdmin() && belongsToCallerSchool(resource.data);
+    }
+
+    // Rekod Sulit Hukuman Rotan — STRICTLY restricted to Guru Besar & PK HEM ONLY; male students only (gender == 'L'), max 3 strokes
+    match /sahsiah_rotan_records/{rotanId} {
+      allow get: if isGuruBesarOrPkHem() && belongsToCallerSchool(resource.data);
+      allow list: if isGuruBesarOrPkHem();
+      allow create: if isGuruBesarOrPkHem() &&
+        belongsToCallerSchool(request.resource.data) &&
+        request.resource.data.gender == 'L' &&
+        request.resource.data.strokesCount >= 1 &&
+        request.resource.data.strokesCount <= 3 &&
+        request.resource.data.bodyPart in ['TAPAK_TANGAN', 'PUNGGUNG_BERLAPIK_PAKAIAN'];
+      allow update: if isGuruBesarOrPkHem() &&
+        belongsToCallerSchool(resource.data) &&
+        belongsToCallerSchool(request.resource.data) &&
+        request.resource.data.gender == 'L' &&
+        request.resource.data.strokesCount <= 3;
+      allow delete: if isAdmin() && belongsToCallerSchool(resource.data);
+    }
   }
 }

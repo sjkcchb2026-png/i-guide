@@ -44,6 +44,7 @@ import { resolveSkasSelection } from '../../data/skasStandards';
 import { deepSanitizeFirestore } from '../../utils/sanitizeFirestore';
 import { buildPrintableHtmlDocument } from '../../utils/oprPrintHelper';
 import { syncDocumentToSchoolDrive } from '../../utils/schoolDriveArchive';
+import { awardCrossModuleSahsiahPoints } from '../../utils/sahsiahEngine';
 
 const DEFAULT_SCHOOL_TEACHERS = [
   'BONG CHEN',
@@ -1210,6 +1211,31 @@ export default function KokoMeetingReportManager({
         }),
         { merge: true }
       );
+
+      // Cross-Module Sahsiah Auto-Reward: Present students in Kokurikulum weekly meeting
+      // automatically earn +2 Honor Growth Points & +1 Love Coin (idempotent per meeting report)
+      const presentMembers = unitStudents.filter((st) =>
+        presentStudentIds.includes(st.student_id)
+      );
+      for (const st of presentMembers) {
+        const clsText = String(st.class || '4');
+        await awardCrossModuleSahsiahPoints({
+          schoolCode: activeSchoolCode,
+          academicYear: '2026',
+          studentId: st.student_id,
+          studentName: st.name,
+          className: clsText.toLowerCase().includes('tahun') ? clsText : `Tahun ${clsText}`,
+          sourceModule: 'KOKURIKULUM',
+          actionType: 'AUTO_KOKO',
+          sourceEventId: `KOKO_${reportDocId}_${st.student_id}`,
+          pointsToAward: 2,
+          ruleCode: 'M-11',
+          descBm: `Kehadiran Perjumpaan Kokurikulum Bil. ${selectedMeetingNumber} (${currentGroup.name})`,
+          descZh: `出席第 ${selectedMeetingNumber} 次课外活动集会 (${currentGroup.name})`,
+          recordedByUid: profile.uid,
+          recordedByName: profile.name,
+        }).catch(() => {});
+      }
 
       // 2. Archive A4 1:1 Form HTML to Google Drive via Webhook (`docKind: "LAPORAN_PERJUMPAAN"`)
       const singleFormHtmlBody = buildSingleMeetingOfficialFormHtml(currentDraftReport, false);

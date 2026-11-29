@@ -2098,14 +2098,15 @@ export const AISetiausahaHub: React.FC<Props> = ({
   }, [principalName, memoDocId, minitDocId, minitSourceMemoId]);
 
   // -------------------- TAB 4: SURAT LANTIKAN MYSG STATE --------------------
-  const [lantikanMode, setLantikanMode] = useState<'INDIVIDU_BERSEPADU' | 'IKUT_PORTFOLIO'>(
-    'INDIVIDU_BERSEPADU'
-  );
+  const [lantikanMode, setLantikanMode] = useState<
+    'INDIVIDU_BERSEPADU' | 'IKUT_PORTFOLIO' | 'KUASA_MEROTAN_LAMPIRAN_A'
+  >('INDIVIDU_BERSEPADU');
   const [lantikanTeacherKey, setLantikanTeacherKey] = useState<string>('');
   const [lantikanTarikhSurat, setLantikanTarikhSurat] = useState<string>(
     new Date().toISOString().slice(0, 10)
   );
   const [lantikanRujKami, setLantikanRujKami] = useState<string>('YCC3404/500-MYSG/2026(01)');
+  const [sijilExternalPrefill, setSijilExternalPrefill] = useState<any>(null);
 
   // Use ONLY real teachers loaded from Firestore `personnel` when non-empty
   const teacherRoster = useMemo(() => {
@@ -2790,6 +2791,20 @@ export const AISetiausahaHub: React.FC<Props> = ({
       handleImportMemoIntoMinit(syntheticMemo);
     } else if (externalPrefill.targetTab === 'MEMO') {
       handleLoadSavedMemo(syntheticMemo);
+    } else if (externalPrefill.targetTab === 'SURAT_LANTIKAN') {
+      setLantikanMode('KUASA_MEROTAN_LAMPIRAN_A');
+      setLantikanRujKami(`${effectiveSchoolCode}/700-HEM/ROTAN/${resolved.primaryYear}(01)`);
+      if (task.recipientName) {
+        setLantikanTeacherKey(String(task.recipientName).toUpperCase());
+      }
+      setActiveTab('LANTIKAN');
+      setBannerMsg({
+        type: 'info',
+        text: `Mod Surat Penurunan Kuasa Merotan (Lampiran A — SPI Bil. 7/2003) telah disediakan untuk pengesahan Guru Besar.`,
+      });
+    } else if (externalPrefill.targetTab === 'SIJIL') {
+      setSijilExternalPrefill(task);
+      setActiveTab('SIJIL');
     } else {
       // Prefill Smart OPR fields from Kawalan Program / Makluman
       const resolvedSkas = resolveSkasSelection(
@@ -4762,6 +4777,7 @@ export const AISetiausahaHub: React.FC<Props> = ({
           effectiveSchoolLogo={effectiveSchoolLogo}
           selectedAcademicYear={selectedAcademicYear}
           principalName={principalName}
+          prefillData={sijilExternalPrefill}
           onArchiveSuccess={() => {
             void loadHubData();
           }}
@@ -7046,9 +7062,25 @@ export const AISetiausahaHub: React.FC<Props> = ({
                   <Award className="w-3.5 h-3.5" />
                   <span>Lantikan Jawatankuasa Semasa ({selectedPortfolio.kodMySG})</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLantikanMode('KUASA_MEROTAN_LAMPIRAN_A');
+                    setLantikanRujKami(`${effectiveSchoolCode}/700-HEM/ROTAN/${selectedAcademicYear}(01)`);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 cursor-pointer transition ${
+                    lantikanMode === 'KUASA_MEROTAN_LAMPIRAN_A'
+                      ? 'bg-rose-600 text-white'
+                      : 'text-rose-300 hover:text-white'
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Surat Penurunan Kuasa Merotan (Lampiran A — SPI Bil. 7/2003)</span>
+                </button>
               </div>
 
-              {lantikanMode === 'INDIVIDU_BERSEPADU' && (
+              {(lantikanMode === 'INDIVIDU_BERSEPADU' ||
+                lantikanMode === 'KUASA_MEROTAN_LAMPIRAN_A') && (
                 <select
                   value={lantikanTeacherKey}
                   onChange={(e) => setLantikanTeacherKey(e.target.value)}
@@ -7221,168 +7253,200 @@ export const AISetiausahaHub: React.FC<Props> = ({
 
             <div>Tuan / Puan,</div>
 
-            <div className="font-black underline uppercase text-xs">
-              PELANTIKAN RASMI JAWATANKUASA PENGURUSAN SEKOLAH (MYSG &amp; SKPM KUALITI@SEKOLAH) BAGI SESI PERSEKOLAHAN {selectedAcademicYear}
-            </div>
-
-            <p>Dengan segala hormatnya perkara di atas adalah dirujuk.</p>
-
-            <p>
-              2. Sukacita dimaklumkan bahawa pihak pengurusan <strong>{effectiveSchoolName}</strong> dengan kuasa yang diberikan melantik tuan/puan secara rasmi untuk menjalankan tugas dalam Jawatankuasa Pengurusan Sekolah bagi <strong>Sesi Persekolahan {selectedAcademicYear}</strong> seperti perincian berikut:
-            </p>
-
-            {lantikanMode === 'INDIVIDU_BERSEPADU' ? (
+            {lantikanMode === 'KUASA_MEROTAN_LAMPIRAN_A' ? (
               <div className="space-y-3">
-                {/* Table A: Penyelaras Utama */}
-                <div>
-                  <div className="font-black uppercase bg-slate-100 border border-black px-2.5 py-1 text-[11px] flex items-center justify-between">
-                    <span>
-                      A. LANTIKAN PENYELARAS / SETIAUSAHA / KETUA PANITIA ({selectedTeacherLantikanSummary.penyelarasMata} MATA)
-                    </span>
-                    <span>
-                      JUMLAH KESELURUHAN (PENYELARAS + AJK): {selectedTeacherLantikanSummary.totalMata} MATA
-                    </span>
-                  </div>
-                  {selectedTeacherLantikanSummary.penyelarasRoles.length > 0 ? (
-                    <table className="w-full border-collapse border border-black text-[11px]">
-                      <thead>
-                        <tr className="bg-slate-50">
-                          <th className="border border-black px-2 py-1 w-8 text-center">Bil</th>
-                          <th className="border border-black px-2 py-1 text-left w-36">Kod MySG</th>
-                          <th className="border border-black px-2 py-1 text-left">
-                            Jawatankuasa &amp; Jawatan Rasmi
-                          </th>
-                          <th className="border border-black px-2 py-1 text-left">
-                            Perincian Tugas MySG &amp; Standard SKPM
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {selectedTeacherLantikanSummary.penyelarasRoles.map((r, i) => (
-                          <tr key={`${r.kodMySG}_${i}`}>
-                            <td className="border border-black px-2 py-1 text-center">{i + 1}</td>
-                            <td className="border border-black px-2 py-1 font-mono font-bold">
-                              {r.kodMySG}
-                            </td>
-                            <td className="border border-black px-2 py-1">
-                              <div className="font-bold">{r.jawatanRasmi}</div>
-                              <div>{r.jawatankuasaInduk}</div>
-                            </td>
-                            <td className="border border-black px-2 py-1">
-                              <div>{r.perincianTugas}</div>
-                              <div className="text-[10px] font-bold text-slate-600">
-                                {r.skpmCodeDisplay} ({r.tahapBeban} &bull; {r.mataBeban}m)
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  ) : (
-                    <div className="border border-black px-3 py-1.5 italic">
-                      Tiada lantikan Penyelaras Utama direkodkan dalam Master Data bagi Sesi {selectedAcademicYear}.
-                    </div>
-                  )}
+                <div className="font-black underline uppercase text-xs">
+                  SURAT PENURUNAN KUASA MEROTAN MURID (LAMPIRAN A — SURAT PEKELILING IKHTISAS BIL. 7/2003: KUASA GURU MEROTAN MURID) BAGI SESI PERSEKOLAHAN {selectedAcademicYear}
                 </div>
-
-                {/* Table B: Ahli Jawatankuasa (AJK) */}
-                <div>
-                  <div className="font-black uppercase bg-slate-100 border border-black px-2.5 py-1 text-[11px]">
-                    B. LANTIKAN AHLI JAWATANKUASA (AJK) ({selectedTeacherLantikanSummary.ahliRoles.length} JAWATANKUASA &bull; 1 MATA / AJK = {selectedTeacherLantikanSummary.ahliMata} MATA BEBAN)
+                <p>Dengan segala hormatnya perkara di atas adalah dirujuk.</p>
+                <p>
+                  2. Merujuk kepada <strong>Peraturan 5, Peraturan-Peraturan Pelajaran (Disiplin Sekolah) 1959</strong> di bawah Ordinan Pelajaran 1957 serta <strong>Surat Pekeliling Ikhtisas Bil. 7/2003 (Kuasa Guru Merotan Murid)</strong>, saya selaku Guru Besar <strong>{effectiveSchoolName}</strong> dengan ini menurunkan kuasa secara rasmi kepada tuan/puan,{' '}
+                  <strong>{selectedTeacherLantikanSummary.teacherName}</strong>, untuk melaksanakan hukuman rotan ke atas murid lelaki yang melakukan kesalahan berat bagi Sesi Persekolahan {selectedAcademicYear}.
+                </p>
+                <div className="border-2 border-black p-3 bg-slate-50 space-y-1.5 text-[11px]">
+                  <div className="font-black uppercase underline">
+                    SYARAT-SYARAT MANDATORI PELAKSANAAN HUKUMAN ROTAN (SPI BIL. 7/2003):
                   </div>
-                  {selectedTeacherLantikanSummary.ahliRoles.length > 0 ? (
-                    <table className="w-full border-collapse border border-black text-[11px]">
-                      <thead>
-                        <tr className="bg-slate-50">
-                          <th className="border border-black px-2 py-1 w-8 text-center">Bil</th>
-                          <th className="border border-black px-2 py-1 text-left w-36">Kod MySG</th>
-                          <th className="border border-black px-2 py-1 text-left">
-                            Jawatankuasa Induk
-                          </th>
-                          <th className="border border-black px-2 py-1 text-left">
-                            Peranan &amp; Rujukan SKPM
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {selectedTeacherLantikanSummary.ahliRoles.map((r, i) => (
-                          <tr key={`ajk_${r.kodMySG}_${i}`}>
-                            <td className="border border-black px-2 py-1 text-center">{i + 1}</td>
-                            <td className="border border-black px-2 py-1 font-mono font-bold">
-                              {r.kodMySG}
-                            </td>
-                            <td className="border border-black px-2 py-1 font-bold">
-                              {r.jawatankuasaInduk}
-                            </td>
-                            <td className="border border-black px-2 py-1">
-                              Ahli Jawatankuasa (AJK &bull; 1m) &bull; {r.skpmCodeDisplay}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  ) : (
-                    <div className="border border-black px-3 py-1.5 italic">
-                      Tiada keahlian Ahli Jawatankuasa (AJK) tambahan direkodkan bagi Sesi {selectedAcademicYear}.
-                    </div>
-                  )}
+                  <div>
+                    1. Hukuman rotan adalah <strong>DILARANG SAMA SEKALI</strong> dikenakan ke atas <strong>MURID PEREMPUAN</strong>.
+                  </div>
+                  <div>
+                    2. Hukuman rotan ke atas murid lelaki hendaklah dilaksanakan secara tertutup (bukan di khalayak ramai / perhimpunan) dengan <strong>disaksikan oleh sekurang-kurangnya seorang guru lain (Saksi)</strong>.
+                  </div>
+                  <div>
+                    3. Sebatan rotan yang ringan hanya dibenarkan pada bahagian <strong>Tapak Tangan</strong> atau <strong>Punggung yang Berlapik Pakaian</strong> dengan had maksimum <strong>3 kali sebatan</strong> sahaja.
+                  </div>
+                  <div>
+                    4. Setiap pelaksanaan hukuman rotan wajib direkodkan dengan serta-merta di dalam <strong>Buku / Rekod Sulit Hukuman Rotan (SKAS 3.3.2.1)</strong> dengan menyatakan tarikh, jenis kesalahan, bilangan sebatan, nama pelaksana dan tandatangan saksi.
+                  </div>
                 </div>
               </div>
             ) : (
-              <table className="w-full border-collapse border border-black text-xs">
-                <tbody>
-                  <tr>
-                    <td className="border border-black px-3 py-1.5 font-bold bg-slate-50 w-44">
-                      Kod Portfolio MySG
-                    </td>
-                    <td className="border border-black px-3 py-1.5 font-mono font-bold">
-                      {selectedPortfolio.kodMySG}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="border border-black px-3 py-1.5 font-bold bg-slate-50">
-                      Jawatankuasa Induk
-                    </td>
-                    <td className="border border-black px-3 py-1.5 font-bold">
-                      {selectedPortfolio.jawatankuasaInduk}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="border border-black px-3 py-1.5 font-bold bg-slate-50">
-                      Jawatan Rasmi
-                    </td>
-                    <td className="border border-black px-3 py-1.5 font-bold">
-                      {selectedPortfolio.jawatanRasmi} ({selectedPortfolio.tahapBeban} &bull; {selectedPortfolio.mataBeban} Mata)
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="border border-black px-3 py-1.5 font-bold bg-slate-50">
-                      Rujukan Standard SKPM
-                    </td>
-                    <td className="border border-black px-3 py-1.5">
-                      {selectedPortfolio.skpmCodeDisplay} — {selectedPortfolio.skpmAspekTitle}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="border border-black px-3 py-1.5 font-bold bg-slate-50">
-                      Perincian Tugas MySG
-                    </td>
-                    <td className="border border-black px-3 py-1.5">
-                      {selectedPortfolio.perincianTugas}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="border border-black px-3 py-1.5 font-bold bg-slate-50">
-                      Senarai Ahli Jawatankuasa
-                    </td>
-                    <td className="border border-black px-3 py-1.5">
-                      {(selectedPortfolio.ahliList || []).length > 0
-                        ? (selectedPortfolio.ahliList || []).map((a) => a.teacherName).join(', ')
-                        : 'Tiada AJK tambahan direkodkan'}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+              <>
+                <div className="font-black underline uppercase text-xs">
+                  PELANTIKAN RASMI JAWATANKUASA PENGURUSAN SEKOLAH (MYSG &amp; SKPM KUALITI@SEKOLAH) BAGI SESI PERSEKOLAHAN {selectedAcademicYear}
+                </div>
+
+                <p>Dengan segala hormatnya perkara di atas adalah dirujuk.</p>
+
+                <p>
+                  2. Sukacita dimaklumkan bahawa pihak pengurusan <strong>{effectiveSchoolName}</strong> dengan kuasa yang diberikan melantik tuan/puan secara rasmi untuk menjalankan tugas dalam Jawatankuasa Pengurusan Sekolah bagi <strong>Sesi Persekolahan {selectedAcademicYear}</strong> seperti perincian berikut:
+                </p>
+
+                {lantikanMode === 'INDIVIDU_BERSEPADU' ? (
+                  <div className="space-y-3">
+                    {/* Table A: Penyelaras Utama */}
+                    <div>
+                      <div className="font-black uppercase bg-slate-100 border border-black px-2.5 py-1 text-[11px] flex items-center justify-between">
+                        <span>
+                          A. LANTIKAN PENYELARAS / SETIAUSAHA / KETUA PANITIA ({selectedTeacherLantikanSummary.penyelarasMata} MATA)
+                        </span>
+                        <span>
+                          JUMLAH KESELURUHAN (PENYELARAS + AJK): {selectedTeacherLantikanSummary.totalMata} MATA
+                        </span>
+                      </div>
+                      {selectedTeacherLantikanSummary.penyelarasRoles.length > 0 ? (
+                        <table className="w-full border-collapse border border-black text-[11px]">
+                          <thead>
+                            <tr className="bg-slate-50">
+                              <th className="border border-black px-2 py-1 w-8 text-center">Bil</th>
+                              <th className="border border-black px-2 py-1 text-left w-36">Kod MySG</th>
+                              <th className="border border-black px-2 py-1 text-left">
+                                Jawatankuasa &amp; Jawatan Rasmi
+                              </th>
+                              <th className="border border-black px-2 py-1 text-left">
+                                Perincian Tugas MySG &amp; Standard SKPM
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {selectedTeacherLantikanSummary.penyelarasRoles.map((r, i) => (
+                              <tr key={`${r.kodMySG}_${i}`}>
+                                <td className="border border-black px-2 py-1 text-center">{i + 1}</td>
+                                <td className="border border-black px-2 py-1 font-mono font-bold">
+                                  {r.kodMySG}
+                                </td>
+                                <td className="border border-black px-2 py-1">
+                                  <div className="font-bold">{r.jawatanRasmi}</div>
+                                  <div>{r.jawatankuasaInduk}</div>
+                                </td>
+                                <td className="border border-black px-2 py-1">
+                                  <div>{r.perincianTugas}</div>
+                                  <div className="text-[10px] font-bold text-slate-600">
+                                    {r.skpmCodeDisplay} ({r.tahapBeban} &bull; {r.mataBeban}m)
+                                  </div>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      ) : (
+                        <div className="border border-black px-3 py-1.5 italic">
+                          Tiada lantikan Penyelaras Utama direkodkan dalam Master Data bagi Sesi {selectedAcademicYear}.
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Table B: Ahli Jawatankuasa (AJK) */}
+                    <div>
+                      <div className="font-black uppercase bg-slate-100 border border-black px-2.5 py-1 text-[11px]">
+                        B. LANTIKAN AHLI JAWATANKUASA (AJK) ({selectedTeacherLantikanSummary.ahliRoles.length} JAWATANKUASA &bull; 1 MATA / AJK = {selectedTeacherLantikanSummary.ahliMata} MATA BEBAN)
+                      </div>
+                      {selectedTeacherLantikanSummary.ahliRoles.length > 0 ? (
+                        <table className="w-full border-collapse border border-black text-[11px]">
+                          <thead>
+                            <tr className="bg-slate-50">
+                              <th className="border border-black px-2 py-1 w-8 text-center">Bil</th>
+                              <th className="border border-black px-2 py-1 text-left w-36">Kod MySG</th>
+                              <th className="border border-black px-2 py-1 text-left">
+                                Jawatankuasa Induk
+                              </th>
+                              <th className="border border-black px-2 py-1 text-left">
+                                Peranan &amp; Rujukan SKPM
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {selectedTeacherLantikanSummary.ahliRoles.map((r, i) => (
+                              <tr key={`ajk_${r.kodMySG}_${i}`}>
+                                <td className="border border-black px-2 py-1 text-center">{i + 1}</td>
+                                <td className="border border-black px-2 py-1 font-mono font-bold">
+                                  {r.kodMySG}
+                                </td>
+                                <td className="border border-black px-2 py-1 font-bold">
+                                  {r.jawatankuasaInduk}
+                                </td>
+                                <td className="border border-black px-2 py-1">
+                                  Ahli Jawatankuasa (AJK &bull; 1m) &bull; {r.skpmCodeDisplay}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      ) : (
+                        <div className="border border-black px-3 py-1.5 italic">
+                          Tiada keahlian Ahli Jawatankuasa (AJK) tambahan direkodkan bagi Sesi {selectedAcademicYear}.
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <table className="w-full border-collapse border border-black text-xs">
+                    <tbody>
+                      <tr>
+                        <td className="border border-black px-3 py-1.5 font-bold bg-slate-50 w-44">
+                          Kod Portfolio MySG
+                        </td>
+                        <td className="border border-black px-3 py-1.5 font-mono font-bold">
+                          {selectedPortfolio.kodMySG}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="border border-black px-3 py-1.5 font-bold bg-slate-50">
+                          Jawatankuasa Induk
+                        </td>
+                        <td className="border border-black px-3 py-1.5 font-bold">
+                          {selectedPortfolio.jawatankuasaInduk}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="border border-black px-3 py-1.5 font-bold bg-slate-50">
+                          Jawatan Rasmi
+                        </td>
+                        <td className="border border-black px-3 py-1.5 font-bold">
+                          {selectedPortfolio.jawatanRasmi} ({selectedPortfolio.tahapBeban} &bull; {selectedPortfolio.mataBeban} Mata)
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="border border-black px-3 py-1.5 font-bold bg-slate-50">
+                          Rujukan Standard SKPM
+                        </td>
+                        <td className="border border-black px-3 py-1.5">
+                          {selectedPortfolio.skpmCodeDisplay} — {selectedPortfolio.skpmAspekTitle}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="border border-black px-3 py-1.5 font-bold bg-slate-50">
+                          Perincian Tugas MySG
+                        </td>
+                        <td className="border border-black px-3 py-1.5">
+                          {selectedPortfolio.perincianTugas}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="border border-black px-3 py-1.5 font-bold bg-slate-50">
+                          Senarai Ahli Jawatankuasa
+                        </td>
+                        <td className="border border-black px-3 py-1.5">
+                          {(selectedPortfolio.ahliList || []).length > 0
+                            ? (selectedPortfolio.ahliList || []).map((a) => a.teacherName).join(', ')
+                            : 'Tiada AJK tambahan direkodkan'}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                )}
+              </>
             )}
 
             <p>

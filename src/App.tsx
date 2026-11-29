@@ -14,6 +14,7 @@ import { LoginView } from './components/LoginView';
 import { SchoolOnboardingView } from './components/SchoolOnboardingView';
 import { ISEPADUShell } from './components/Shell/ISEPADUShell';
 import { PortalMuridView } from './components/Student/PortalMuridView';
+import { PortalKelasTVView } from './components/HEM/PortalKelasTVView';
 import { SchoolTenantProvider } from './contexts/SchoolTenantContext';
 import {
   DEFAULT_SCHOOL_CODE,
@@ -163,10 +164,11 @@ export default function App() {
       try {
         const userEmail = (user.email || '').toLowerCase().trim();
         const isStudentAuthEmail = userEmail.endsWith('@murid.sjkcchb.edu.my');
+        const isTvKelasAuthEmail = userEmail.endsWith('@tvkelas.sjkcchb.edu.my');
         const isDesignatedAdmin = userEmail === 'sjkcchb2026@gmail.com' || userEmail === 'sean3919531@gmail.com';
         const adminDocRef = doc(db, 'admins', user.uid);
-        const adminSnap = isStudentAuthEmail ? null : await getDoc(adminDocRef).catch(() => null);
-        const isLegacySuperAdmin = !isStudentAuthEmail && ((adminSnap && adminSnap.exists()) || isDesignatedAdmin);
+        const adminSnap = isStudentAuthEmail || isTvKelasAuthEmail ? null : await getDoc(adminDocRef).catch(() => null);
+        const isLegacySuperAdmin = !isStudentAuthEmail && !isTvKelasAuthEmail && ((adminSnap && adminSnap.exists()) || isDesignatedAdmin);
 
         if (isDesignatedAdmin && (!adminSnap || !adminSnap.exists())) {
           await setDoc(adminDocRef, {
@@ -601,6 +603,27 @@ export default function App() {
           />
         </main>
       </div>
+    );
+  }
+
+  // Classroom TV Portal (📺 Portal Kelas / TV Kelas) when logged in as role === 'portal_kelas'
+  if ((currentUserProfile.role as string) === 'portal_kelas') {
+    return (
+      <SchoolTenantProvider
+        schoolCode={activeSchoolCode}
+        schoolSettings={schoolSettings}
+        schoolProfile={schoolProfile}
+      >
+        <PortalKelasTVView
+          schoolCode={activeSchoolCode || DEFAULT_SCHOOL_CODE}
+          initialClassName={
+            (currentUserProfile as any).className ||
+            (currentUserProfile as any).class_assigned ||
+            'Tahun 1'
+          }
+          onLogout={handleLogout}
+        />
+      </SchoolTenantProvider>
     );
   }
 

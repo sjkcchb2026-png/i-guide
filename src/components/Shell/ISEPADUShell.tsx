@@ -36,7 +36,8 @@ import {
   CheckSquare,
   Square,
   FileText,
-  Lock
+  Lock,
+  HeartHandshake
 } from 'lucide-react';
 
 import SchoolLogo from '../SchoolLogo';
@@ -65,8 +66,9 @@ import {
   evaluateProgramSLA,
 } from '../../utils/kawalanProgramHelper';
 import { useAcademicAccessControl } from '../../utils/academicAccessControl';
+import { SahsiahTamanHaiwanView } from '../HEM/SahsiahTamanHaiwanView';
 
-export type Workspace = 'dashboard' | 'kawalan-program' | 'makluman' | 'surat-masuk' | 'ai-setiausaha' | 'academic' | 'kokurikulum' | 'attendance' | 'master-data';
+export type Workspace = 'dashboard' | 'kawalan-program' | 'makluman' | 'surat-masuk' | 'ai-setiausaha' | 'academic' | 'hem' | 'kokurikulum' | 'attendance' | 'master-data';
 export type AcademicTab = 'pbd' | 'uasa' | 'prasekolah' | 'analysis' | 'timetable' | 'relief' | 'opr';
 
 interface ISEPADUShellProps {
@@ -124,6 +126,28 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
   const displaySlogan = schoolSettings?.slogan || DEFAULT_SCHOOL_SLOGAN;
   const displayLogo = schoolSettings?.schoolLogo || schoolSettings?.logoUrl || '';
   const academicAccess = useAcademicAccessControl(currentUser, '2026', displaySchoolCode);
+
+  // Detect Guru Besar & 3 PK roles for HEM Sahsiah Dual-Mode & Rotan Confidential RBAC
+  const isPkHem =
+    userPosUpper.includes('PK HEM') ||
+    userPosUpper.includes('GPK HEM') ||
+    userPosUpper.includes('HAL EHWAL MURID') ||
+    (currentUser as any).leadershipRole === 'PK_HEM';
+  const isPkPentadbiran =
+    userPosUpper.includes('PK PENTADBIRAN') ||
+    userPosUpper.includes('PK 1') ||
+    userPosUpper.includes('GPK 1') ||
+    userPosUpper.includes('KURIKULUM') ||
+    (currentUser as any).leadershipRole === 'PK_PENTADBIRAN';
+  const isPkKoko =
+    userPosUpper.includes('PK KOKO') ||
+    userPosUpper.includes('GPK KOKO') ||
+    userPosUpper.includes('KOKURIKULUM') ||
+    (currentUser as any).leadershipRole === 'PK_KOKURIKULUM';
+  const isGuruBesarOrPK =
+    isPrincipal || isPkHem || isPkPentadbiran || isPkKoko || academicAccess.isAcademicAdmin;
+  // Rekod Sulit Hukuman Rotan is strictly unlocked ONLY for Guru Besar & PK HEM
+  const canAccessRotanConfidential = isPrincipal || isPkHem;
 
   // OPPM & PDCA module is currently closed to all users per administrator instruction
   const isOppmPdcaOpen = false;
@@ -379,6 +403,19 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
                 </button>
               )}
 
+              {/* HEM — Hal Ehwal Murid (Sahsiah Bersepadu & Taman Haiwan Kelas) */}
+              <button
+                onClick={() => setActiveWorkspace('hem')}
+                className={`flex items-center space-x-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all shrink-0 ${
+                  activeWorkspace === 'hem'
+                    ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/30'
+                    : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+                }`}
+              >
+                <HeartHandshake className="w-4 h-4 text-emerald-400" />
+                <span>HEM</span>
+              </button>
+
               {/* Kokurikulum (Guru & Principal) */}
               {isGuru && !isAkp && (
                 <button
@@ -521,6 +558,15 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
                 Akademik
               </button>
             )}
+            <button
+              onClick={() => setActiveWorkspace('hem')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 flex items-center gap-1 ${
+                activeWorkspace === 'hem' ? 'bg-emerald-600 text-white' : 'text-slate-400'
+              }`}
+            >
+              <HeartHandshake className="w-3.5 h-3.5" />
+              <span>HEM</span>
+            </button>
             {isGuru && !isAkp && (
               <button
                 onClick={() => setActiveWorkspace('kokurikulum')}
@@ -968,6 +1014,33 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
                 </div>
               ) : null}
 
+              {/* HEM (Hal Ehwal Murid) — Sahsiah Bersepadu & Taman Haiwan Kelas Card */}
+              <div 
+                onClick={() => setActiveWorkspace('hem')}
+                className="bg-slate-900/90 border border-emerald-500/40 hover:border-emerald-400/80 rounded-3xl p-6 transition-all cursor-pointer group shadow-lg flex flex-col justify-between"
+              >
+                <div>
+                  <div className="flex items-center justify-between mb-4">
+                    <div className="w-12 h-12 rounded-2xl bg-emerald-600/20 text-emerald-400 flex items-center justify-center group-hover:scale-110 transition-transform">
+                      <HeartHandshake className="w-6 h-6" />
+                    </div>
+                    <span className="px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                      SKAS 3.3.2.1 · Std 5.3
+                    </span>
+                  </div>
+                  <h3 className="text-lg font-bold text-white group-hover:text-emerald-400 transition-colors">
+                    HEM — Sahsiah Bersepadu &amp; Taman Haiwan Kelas
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-2 leading-relaxed">
+                    Sistem Merit-Demerit SPI Bil. 7/2003 (80 markah asas + Syiling Kasih 0.5x), 45 spesies haiwan 10 tahap evolusi, Segerak TV Kelas &lt;1s &amp; Rekod Sulit Rotan.
+                  </p>
+                </div>
+                <div className="pt-4 mt-4 border-t border-slate-800/80 flex items-center justify-between text-xs font-bold text-emerald-400">
+                  <span>Buka Modul HEM (Sahsiah &amp; Taman Haiwan)</span>
+                  <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
+                </div>
+              </div>
+
               {/* Kokurikulum Card */}
               {isGuru && !isAkp ? (
                 <div 
@@ -1359,6 +1432,43 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
                 />
               </div>
             )}
+          </div>
+        )}
+
+        {/* ---------------- HEM (HAL EHWAL MURID — SAHSIAH BERSEPADU & TAMAN HAIWAN KELAS) WORKSPACE ---------------- */}
+        {activeWorkspace === 'hem' && (
+          <div className="animate-fade-in">
+            <SahsiahTamanHaiwanView
+              schoolCode={displaySchoolCode}
+              currentUserUid={currentUser.uid}
+              currentUserName={currentUser.name}
+              currentUserRole={currentUser.role}
+              isGuruBesarOrPK={isGuruBesarOrPK}
+              canAccessRotanConfidential={canAccessRotanConfidential}
+              taughtClasses={
+                (currentUser as any).class_assigned
+                  ? [String((currentUser as any).class_assigned)]
+                  : []
+              }
+              onNavigateToAISetiausaha={(prefill) => {
+                setSetiausahaPrefill({
+                  targetTab: prefill.targetTab === 'SURAT' ? 'MEMO' : prefill.targetTab,
+                  taskItem: {
+                    title: prefill.programTitle,
+                    programTitle: prefill.programTitle,
+                    dueDate: prefill.programDate,
+                    programDate: prefill.programDate,
+                    pillar: 'HEM',
+                    standardGroup: 'Std 3.3',
+                    subStandardCode: prefill.skasCode || '3.3.2.1',
+                    recipientName: prefill.recipientName,
+                    recipientRole: prefill.recipientRole,
+                    makpStudents: prefill.makpStudents,
+                  },
+                });
+                setActiveWorkspace('ai-setiausaha');
+              }}
+            />
           </div>
         )}
 

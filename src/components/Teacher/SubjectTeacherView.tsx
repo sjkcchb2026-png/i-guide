@@ -35,6 +35,7 @@ import { useAcademicAccessControl } from '../../utils/academicAccessControl';
 import { isPrasekolahStudentRecord } from '../../utils/prasekolahAssessmentHelper';
 import SchoolLogo from '../SchoolLogo';
 import { StudentProfileModal } from '../Student/StudentProfileModal';
+import { awardCrossModuleSahsiahPoints } from '../../utils/sahsiahEngine';
 import { Save, Search, Table as TableIcon, FileEdit, CheckCircle, AlertTriangle, Users, BarChart3, PieChart as PieChartIcon, TrendingUp, BookOpen, ShieldCheck, Lock } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend, LineChart, Line, LabelList } from 'recharts';
@@ -374,7 +375,38 @@ export default function SubjectTeacherView({ profile, initialAssessmentType = 'P
       }
 
       await setDoc(docRef, payload, { merge: true });
-      
+
+      // Cross-Module Sahsiah Auto-Reward: High achievement or improvement in PBD / UASA
+      const targetStudent = students.find(
+        (s) => s.student_id === studentId || s.id === studentId
+      );
+      if (targetStudent) {
+        const isHighUasa =
+          assessmentType === 'UASA' &&
+          (payload.grade === 'A' || payload.grade === 'B' || Number(payload.marks) >= 70);
+        const currentTpNum = Number(payload.tp || payload.ar2 || payload.ar1 || 0);
+        const isHighPbd = assessmentType === 'PBD' && currentTpNum >= 5;
+        if (isHighUasa || isHighPbd) {
+          const pts = isHighUasa && payload.grade === 'A' ? 5 : currentTpNum === 6 ? 5 : 3;
+          await awardCrossModuleSahsiahPoints({
+            schoolCode: activeSchoolCode,
+            academicYear: String(academicYear || '2026'),
+            studentId,
+            studentName: targetStudent.name,
+            className: `Tahun ${selectedYear}`,
+            sourceModule: 'AKADEMIK',
+            actionType: 'AUTO_ACADEMIC',
+            sourceEventId: `AKAD_${resultId}_${assessmentType}_${payload.grade || currentTpNum}`,
+            pointsToAward: pts,
+            ruleCode: 'M-16',
+            descBm: `Pencapaian Cemerlang ${assessmentType} (${selectedSubject})`,
+            descZh: `${assessmentType} 学业表现优异/进步奖 (${selectedSubject})`,
+            recordedByUid: profile.uid,
+            recordedByName: profile.name,
+          }).catch(() => {});
+        }
+      }
+
       // Update local state with the deterministic ID and payload
       setResults(prev => ({
         ...prev,

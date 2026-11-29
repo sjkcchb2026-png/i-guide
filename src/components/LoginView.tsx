@@ -26,7 +26,8 @@ import {
   Smartphone,
   GraduationCap,
   CreditCard,
-  Users
+  Users,
+  Tv
 } from 'lucide-react';
 import { InstallAppModal } from './InstallAppModal';
 import { SchoolLogo } from './SchoolLogo';
@@ -42,7 +43,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
   schoolSettings,
   onLoginSuccess,
 }) => {
-  const [loginRoleTab, setLoginRoleTab] = useState<'STAFF' | 'MURID'>('STAFF');
+  const [loginRoleTab, setLoginRoleTab] = useState<'STAFF' | 'MURID' | 'TV_KELAS'>('STAFF');
   const [isSetupMode, setIsSetupMode] = useState(false);
   const [isRegisterAccountMode, setIsRegisterAccountMode] = useState(false);
   const [fullName, setFullName] = useState('');
@@ -50,6 +51,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [password, setPassword] = useState('');
   const [studentIcInput, setStudentIcInput] = useState('');
   const [studentPassword, setStudentPassword] = useState('12345678');
+  const [tvClassSelection, setTvClassSelection] = useState<string>('Tahun 1');
+  const [tvPassword, setTvPassword] = useState<string>('12345678');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -233,6 +236,69 @@ export const LoginView: React.FC<LoginViewProps> = ({
       } else {
         setErrorMsg('No. MyKid tidak dijumpai dalam rekod sekolah');
       }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Handle Classroom TV Account Login (📺 Portal Kelas / TV Kelas — Password fixed to 12345678)
+  const handlePortalKelasTVLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setResetStatus(null);
+
+    if (tvPassword.trim() !== '12345678') {
+      setErrorMsg('Kata laluan Portal Kelas (TV Kelas) tidak sah. Sila gunakan kata laluan rasmi sekolah: 12345678');
+      return;
+    }
+
+    const activeCode = (schoolSettings?.schoolCode || DEFAULT_SCHOOL_CODE).toLowerCase();
+    const cleanClassSlug = tvClassSelection.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const mappedTvEmail = `tv.${cleanClassSlug}.${activeCode}@tvkelas.sjkcchb.edu.my`;
+
+    const provisionTvProfile = async (uid: string) => {
+      const userDocRef = doc(db, 'users', uid);
+      const tvPayload = deepSanitizeFirestore({
+        uid,
+        email: mappedTvEmail,
+        role: 'portal_kelas',
+        name: `TV Kelas — ${tvClassSelection}`,
+        className: tvClassSelection,
+        class_assigned: tvClassSelection,
+        schoolCode: schoolSettings?.schoolCode || DEFAULT_SCHOOL_CODE,
+        active: true,
+        isPreRegistered: false,
+        updatedAt: serverTimestamp(),
+      });
+      await setDoc(userDocRef, tvPayload, { merge: true });
+    };
+
+    try {
+      setLoading(true);
+      try {
+        const signInCred = await signInWithEmailAndPassword(auth, mappedTvEmail, '12345678');
+        await provisionTvProfile(signInCred.user.uid);
+        onLoginSuccess();
+        return;
+      } catch (signInErr: any) {
+        const isStorageQuotaError =
+          signInErr?.code === 'auth/internal-error' ||
+          String(signInErr?.message || '').toLowerCase().includes('transaction was aborted') ||
+          String(signInErr?.message || '').toLowerCase().includes('file_error_no_space') ||
+          String(signInErr?.message || '').toLowerCase().includes('indexeddb');
+
+        if (isStorageQuotaError) {
+          await setPersistence(auth, inMemoryPersistence);
+        }
+
+        const createCred = await createUserWithEmailAndPassword(auth, mappedTvEmail, '12345678');
+        await provisionTvProfile(createCred.user.uid);
+        onLoginSuccess();
+        return;
+      }
+    } catch (err: any) {
+      console.error('TV Kelas sign in error:', err);
+      setErrorMsg('Gagal membuka Portal Kelas (TV Kelas). Sila cuba lagi.');
     } finally {
       setLoading(false);
     }
@@ -454,8 +520,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
         {/* Main Form Container */}
         <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-6 sm:p-8 shadow-2xl backdrop-blur-md">
           
-          {/* Top-Level Portal Switcher: Log Masuk Staf / Guru vs Log Masuk Murid */}
-          <div className="grid grid-cols-2 bg-slate-950 p-1.5 rounded-2xl mb-5 border border-slate-800 text-xs font-semibold gap-1.5">
+          {/* Top-Level Portal Switcher: Staf/Guru vs Murid vs 📺 Portal Kelas (TV Kelas) */}
+          <div className="grid grid-cols-3 bg-slate-950 p-1.5 rounded-2xl mb-5 border border-slate-800 text-[11px] font-bold gap-1.5">
             <button
               type="button"
               onClick={() => {
@@ -463,14 +529,14 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 setErrorMsg(null);
                 setResetStatus(null);
               }}
-              className={`py-2.5 px-3 rounded-xl transition flex items-center justify-center space-x-2 ${
+              className={`py-2.5 px-2 rounded-xl transition flex items-center justify-center space-x-1.5 ${
                 loginRoleTab === 'STAFF'
                   ? 'bg-blue-600 text-white shadow-lg shadow-blue-900/40'
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              <Users className="w-4 h-4 shrink-0" />
-              <span>Log Masuk Staf / Guru</span>
+              <Users className="w-3.5 h-3.5 shrink-0" />
+              <span>Staf / Guru</span>
             </button>
             <button
               type="button"
@@ -481,14 +547,32 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 setErrorMsg(null);
                 setResetStatus(null);
               }}
-              className={`py-2.5 px-3 rounded-xl transition flex items-center justify-center space-x-2 ${
+              className={`py-2.5 px-2 rounded-xl transition flex items-center justify-center space-x-1.5 ${
                 loginRoleTab === 'MURID'
                   ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-900/40'
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              <GraduationCap className="w-4 h-4 shrink-0" />
-              <span>Log Masuk Murid</span>
+              <GraduationCap className="w-3.5 h-3.5 shrink-0" />
+              <span>Portal Murid</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLoginRoleTab('TV_KELAS');
+                setIsSetupMode(false);
+                setIsRegisterAccountMode(false);
+                setErrorMsg(null);
+                setResetStatus(null);
+              }}
+              className={`py-2.5 px-2 rounded-xl transition flex items-center justify-center space-x-1.5 ${
+                loginRoleTab === 'TV_KELAS'
+                  ? 'bg-amber-500 text-slate-950 shadow-lg shadow-amber-900/40 font-black'
+                  : 'text-amber-300/80 hover:text-amber-300'
+              }`}
+            >
+              <Tv className="w-3.5 h-3.5 shrink-0" />
+              <span>📺 TV Kelas</span>
             </button>
           </div>
 
@@ -540,7 +624,74 @@ export const LoginView: React.FC<LoginViewProps> = ({
             </div>
           )}
 
-          {loginRoleTab === 'MURID' ? (
+          {loginRoleTab === 'TV_KELAS' ? (
+            /* --- 📺 Portal Kelas (TV Kelas) Full-Screen Pet Garden Login Form --- */
+            <form onSubmit={handlePortalKelasTVLogin} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5 flex items-center justify-between">
+                  <span>Pilih Kelas (Paparan TV Kelas)</span>
+                  <span className="text-[11px] text-amber-400 font-bold">Taman Haiwan Sahsiah</span>
+                </label>
+                <select
+                  value={tvClassSelection}
+                  onChange={(e) => setTvClassSelection(e.target.value)}
+                  className="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white text-sm font-bold focus:outline-none focus:ring-2 focus:ring-amber-500"
+                >
+                  {['Prasekolah', 'Tahun 1', 'Tahun 2', 'Tahun 3', 'Tahun 4', 'Tahun 5', 'Tahun 6'].map((cls) => (
+                    <option key={cls} value={cls}>
+                      🏫 {cls} — Taman Haiwan Kelas
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5 flex items-center justify-between">
+                  <span>Kata Laluan TV Kelas</span>
+                  <span className="text-[11px] text-slate-500 font-normal">Kata laluan piawai: 12345678</span>
+                </label>
+                <div className="relative">
+                  <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-500">
+                    <Lock className="w-4 h-4" />
+                  </div>
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    value={tvPassword}
+                    onChange={(e) => setTvPassword(e.target.value)}
+                    placeholder="12345678"
+                    required
+                    className="w-full pl-10 pr-10 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white placeholder-slate-500 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 transition"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-500 hover:text-slate-300"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-3 bg-slate-950/80 rounded-xl border border-amber-500/30 text-[11px] text-slate-300 space-y-1">
+                <div className="flex items-center text-amber-300 font-bold space-x-1.5">
+                  <Tv className="w-3.5 h-3.5 shrink-0" />
+                  <span>📺 Mod Paparan TV Kelas (Privasi Penuh)</span>
+                </div>
+                <p>
+                  Paparan skrin penuh Taman Haiwan Kelas. Semua bar navigasi pentadbiran, markah peperiksaan dan rekod kesalahan disembunyikan sepenuhnya.
+                </p>
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full py-3 px-4 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black text-sm rounded-xl shadow-lg shadow-amber-900/30 transition disabled:opacity-50 flex items-center justify-center space-x-2"
+              >
+                <Tv className="w-4 h-4" />
+                <span>{loading ? 'Membuka TV Kelas...' : `Buka Portal TV Kelas (${tvClassSelection})`}</span>
+              </button>
+            </form>
+          ) : loginRoleTab === 'MURID' ? (
             /* --- Student Portal Login Form (IC + Fixed Default Password 12345678, No Password Change/Forgot Links) --- */
             <form onSubmit={handleStudentLogin} className="space-y-4">
               <div>
