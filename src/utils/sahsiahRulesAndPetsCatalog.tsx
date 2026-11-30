@@ -890,6 +890,8 @@ export const Pet3DPedestalShowcase: React.FC<{
   petId?: string;
   skorEvolusi: number;
   isHatched?: boolean;
+  hatchClicks?: number;
+  onEggTap?: (nextClicks: number) => void;
   onHatchComplete?: () => void;
   activeInteractionType?: PetInteractionType | null;
   interactionTriggerKey?: number;
@@ -900,6 +902,8 @@ export const Pet3DPedestalShowcase: React.FC<{
   petId,
   skorEvolusi,
   isHatched = true,
+  hatchClicks = 0,
+  onEggTap,
   onHatchComplete,
   activeInteractionType = null,
   interactionTriggerKey = 0,
@@ -914,8 +918,10 @@ export const Pet3DPedestalShowcase: React.FC<{
   const imgUrl = getPetImageUrl(resolvedPet, stageMeta.stage);
   const fallbackUrl = getPetStage1FallbackUrl(resolvedPet);
 
-  // 3-Tap Egg Hatching State
-  const [eggTapCount, setEggTapCount] = React.useState<number>(0);
+  // 3-Tap Egg Hatching State (synced with Firestore hatchClicks)
+  const [eggTapCount, setEggTapCount] = React.useState<number>(
+    isHatched ? 3 : Math.min(3, Math.max(0, Number(hatchClicks || 0)))
+  );
   const [isEggShaking, setIsEggShaking] = React.useState<boolean>(false);
   const [showHatchFlash, setShowHatchFlash] = React.useState<boolean>(false);
 
@@ -944,14 +950,16 @@ export const Pet3DPedestalShowcase: React.FC<{
     Array<{ id: number; glyph: string; dx: number; dy: number }>
   >([]);
 
-  // Reset egg taps when switching to an unhatched pet
+  // Sync egg taps with Firestore hatchClicks or reset when switching to an unhatched pet
   React.useEffect(() => {
     if (!isHatched) {
-      setEggTapCount(0);
+      setEggTapCount(Math.min(3, Math.max(0, Number(hatchClicks || 0))));
       setFeedBitesLeft(0);
       setCurrentPropMode(null);
+    } else {
+      setEggTapCount(3);
     }
-  }, [isHatched, resolvedPet.id]);
+  }, [isHatched, hatchClicks, resolvedPet.id]);
 
   const spawnParticles = React.useCallback(
     (mode: PetInteractionType | 'TAP' | 'HATCH' | 'BITE') => {
@@ -1121,10 +1129,13 @@ export const Pet3DPedestalShowcase: React.FC<{
   const handleEggTap = () => {
     ensureBgmStartedOnInteraction();
     if (showHatchFlash) return;
-    const nextTap = eggTapCount + 1;
+    const nextTap = Math.min(3, eggTapCount + 1);
     setEggTapCount(nextTap);
     setIsEggShaking(true);
     setTimeout(() => setIsEggShaking(false), 460);
+
+    // Immediately persist tap 1, 2, or 3 to Firestore
+    onEggTap?.(nextTap);
 
     if (nextTap < 3) {
       playEggTapSfx(nextTap);
@@ -1136,9 +1147,9 @@ export const Pet3DPedestalShowcase: React.FC<{
       }, 140);
       setShowHatchFlash(true);
       spawnParticles('HATCH');
+      onHatchComplete?.();
       setTimeout(() => {
         setShowHatchFlash(false);
-        onHatchComplete?.();
       }, 950);
     }
   };

@@ -48,13 +48,17 @@ export const ModuleSuratLantikan: React.FC<Props> = ({
       try {
         const resolvedSchoolCode = (schoolCode || 'YCC3404').trim() || 'YCC3404';
         const aySlug = (academicYear || '2026').replace(/\//g, '-');
+        const mysgPrimaryId = `${resolvedSchoolCode}_${aySlug}`;
         const catalogDocId = `mysg_catalog_${resolvedSchoolCode}_${aySlug}`;
         const govDocId = scopedDocId(resolvedSchoolCode, `mysg_jawatankuasa_${aySlug}`);
-        const [configSnap, govSnap] = await Promise.all([
+        const [primarySnap, configSnap, govSnap] = await Promise.all([
+          getDoc(doc(db, 'mysg_catalog', mysgPrimaryId)).catch(() => null),
           getDoc(doc(db, 'school_config', catalogDocId)).catch(() => null),
           getDoc(doc(db, 'school_governance', govDocId)).catch(() => null),
         ]);
-        if (configSnap?.exists() && Array.isArray(configSnap.data()?.items)) {
+        if (primarySnap?.exists() && Array.isArray(primarySnap.data()?.items)) {
+          setItems(mergeMySGCatalogWithSaved(primarySnap.data().items));
+        } else if (configSnap?.exists() && Array.isArray(configSnap.data()?.items)) {
           setItems(mergeMySGCatalogWithSaved(configSnap.data().items));
         } else if (govSnap?.exists() && Array.isArray(govSnap.data()?.items)) {
           setItems(mergeMySGCatalogWithSaved(govSnap.data().items));

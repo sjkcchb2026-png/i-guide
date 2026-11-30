@@ -1,6 +1,11 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { collection, query, where, onSnapshot, orderBy, limit } from 'firebase/firestore';
-import { db } from '../../firebase';
+import {
+  signInAnonymously,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+} from 'firebase/auth';
+import { auth, db } from '../../firebase';
 import {
   PET_CATALOG_63,
   usePetsManifest,
@@ -24,6 +29,7 @@ import {
   executePetInteraction,
   triggerWholeClassCelebration,
   changeStudentPetSpecies,
+  recordStudentEggTap,
   completeStudentPetHatching,
   formatSyiling,
   getCurrentAcademicYear,
@@ -88,6 +94,29 @@ export const PortalKelasTVView: React.FC<PortalKelasTVViewProps> = ({
 
   // Web Audio BGM Mute State
   const [audioMuted, setAudioMuted] = useState<boolean>(isPetAudioMuted());
+  const [firestoreErrorBanner, setFirestoreErrorBanner] = useState<string | null>(null);
+
+  // Ensure Portal Kelas (TV Kelas) always has an active restricted anonymous Firebase Auth session for Firestore read/write
+  useEffect(() => {
+    if (embeddedMode) return;
+    let cancelled = false;
+    const ensureTvAuthSession = async () => {
+      if (auth.currentUser) return;
+      try {
+        await signInAnonymously(auth);
+      } catch (finalErr: any) {
+        if (!cancelled) {
+          setFirestoreErrorBanner(
+            `Firebase Auth 匿名终端会话初始化失败: ${finalErr?.message || '请重新从 Portal Kelas 登录'}`
+          );
+        }
+      }
+    };
+    ensureTvAuthSession();
+    return () => {
+      cancelled = true;
+    };
+  }, [schoolCode, embeddedMode]);
 
   useEffect(() => {
     const unsubMute = subscribePetAudioMute((muted) => setAudioMuted(muted));
@@ -194,19 +223,20 @@ export const PortalKelasTVView: React.FC<PortalKelasTVViewProps> = ({
 
   const [allSchoolAccounts, setAllSchoolAccounts] = useState<SahsiahStudentAccount[]>([]);
 
-  // Real-time Unified Roster Subscriber (identical to Akademik & Kokurikulum student roster)
+  // Real-time Unified Roster Subscriber (in restricted TV Kelas mode, never touches student_master, personnel, uasa_results, or mysg_catalog)
   useEffect(() => {
     setLoading(true);
     const unsub = subscribeUnifiedSahsiahRoster({
       schoolCode,
       academicYear,
+      restrictedTvMode: !embeddedMode,
       onUpdate: (mergedList) => {
         setAllSchoolAccounts(mergedList);
         setLoading(false);
       },
     });
     return () => unsub();
-  }, [schoolCode, academicYear]);
+  }, [schoolCode, academicYear, embeddedMode]);
 
   // Filter accounts for the selected class
   useEffect(() => {
@@ -335,9 +365,12 @@ export const PortalKelasTVView: React.FC<PortalKelasTVViewProps> = ({
       });
       // Immediately re-lock after submission as required
       setIsTeacherUnlocked(false);
+      setFirestoreErrorBanner(null);
       showToast(`🎉 全班 ${count} 位同学每人已获赠 +0.5 枚爱心币！面板已自动重新上锁`);
     } catch (err: any) {
-      showToast(err?.message || '全班奖励发送失败');
+      const msg = err?.message || '全班奖励发送失败';
+      setFirestoreErrorBanner(`Firestore 写入错误 (全班庆祝): ${msg}`);
+      showToast(msg);
     } finally {
       setSubmittingAction(false);
     }
@@ -376,9 +409,12 @@ export const PortalKelasTVView: React.FC<PortalKelasTVViewProps> = ({
       setShowTeacherMeritModal(false);
       // Immediately lock after submit per security spec
       setIsTeacherUnlocked(false);
+      setFirestoreErrorBanner(null);
       showToast(`✅ 已为 ${targets.length} 位学生加分并派发爱心币！面板已自动重新上锁`);
     } catch (err: any) {
-      showToast(err?.message || '加分提交失败');
+      const msg = err?.message || '加分提交失败';
+      setFirestoreErrorBanner(`Firestore 写入错误 (老师加分): ${msg}`);
+      showToast(msg);
     } finally {
       setSubmittingAction(false);
     }
@@ -419,10 +455,37 @@ export const PortalKelasTVView: React.FC<PortalKelasTVViewProps> = ({
       if (newStage > prevStage) {
         setTimeout(() => playEvolutionLevelUpSfx(), 300);
       }
+      setFirestoreErrorBanner(null);
     } catch (err: any) {
-      showToast(err?.message || '互动失败');
+      const msg = err?.message || '互动失败';
+      setFirestoreErrorBanner(`Firestore 写入错误 (萌宠互动): ${msg}`);
+      showToast(msg);
     } finally {
       setSubmittingAction(false);
+    }
+  };
+
+  // Real-time persistence for each tap (1..3) on the egg
+  const handleEggTapPersist = async (nextClicks: number) => {
+    if (!activeStudentAccount) return;
+    const isNowHatched = nextClicks >= 3;
+    setActiveStudentAccount((prev) =>
+      prev ? { ...prev, hatchClicks: nextClicks, isHatched: isNowHatched } : null
+    );
+    try {
+      await recordStudentEggTap({
+        schoolCode: schoolCode || 'YCC3404',
+        academicYear,
+        studentId: activeStudentAccount.studentId,
+        accountId: activeStudentAccount.id,
+        hatchClicks: nextClicks,
+        accountSnapshot: activeStudentAccount,
+      });
+      setFirestoreErrorBanner(null);
+    } catch (err: any) {
+      const msg = err?.message || '破壳进度保存失败';
+      setFirestoreErrorBanner(`Firestore 写入错误 (破壳点击 ${nextClicks}/3): ${msg}`);
+      showToast(msg);
     }
   };
 
@@ -431,7 +494,9 @@ export const PortalKelasTVView: React.FC<PortalKelasTVViewProps> = ({
     if (!activeStudentAccount) return;
     const petSpecies =
       petsCatalog.find((p) => p.id === activeStudentAccount.petSpeciesId) || petsCatalog[0];
-    setActiveStudentAccount((prev) => (prev ? { ...prev, isHatched: true } : null));
+    setActiveStudentAccount((prev) =>
+      prev ? { ...prev, hatchClicks: 3, isHatched: true } : null
+    );
     setSpeechBubble({
       zh: `🎉 破壳孵化成功！你好呀，我是你的专属萌宠「${petSpecies.nameZh}」，让我们一起“点燃梦想，共创辉煌”！`,
       bm: `🎉 Berjaya menetas! Hai, saya ${petSpecies.nameBm}, mari kita mengamalkan sahsiah terpuji bersama-sama!`,
@@ -439,13 +504,17 @@ export const PortalKelasTVView: React.FC<PortalKelasTVViewProps> = ({
     showToast(`✨ 恭喜！${activeStudentAccount.studentName} 的专属萌宠「${petSpecies.nameZh}」已破壳诞生！`);
     try {
       await completeStudentPetHatching({
-        schoolCode,
+        schoolCode: schoolCode || 'YCC3404',
         academicYear,
         studentId: activeStudentAccount.studentId,
         accountId: activeStudentAccount.id,
+        accountSnapshot: activeStudentAccount,
       });
-    } catch {
-      // handled optimistically
+      setFirestoreErrorBanner(null);
+    } catch (err: any) {
+      const msg = err?.message || '破壳状态写入云端失败';
+      setFirestoreErrorBanner(`Firestore 写入错误 (破壳完成): ${msg}`);
+      showToast(msg);
     }
   };
 
@@ -455,19 +524,23 @@ export const PortalKelasTVView: React.FC<PortalKelasTVViewProps> = ({
     ensureBgmStartedOnInteraction();
     try {
       await changeStudentPetSpecies({
-        schoolCode,
+        schoolCode: schoolCode || 'YCC3404',
         academicYear,
         studentId: activeStudentAccount.studentId,
         petSpeciesId: petId,
+        accountSnapshot: activeStudentAccount,
       });
       setActiveStudentAccount((prev) =>
-        prev ? { ...prev, petSpeciesId: petId, isHatched: false } : null
+        prev ? { ...prev, petSpeciesId: petId, hatchClicks: 0, isHatched: false } : null
       );
       setSpeechBubble(null);
       setShowPetPicker(false);
+      setFirestoreErrorBanner(null);
       showToast('🥚 已领养新萌宠蛋！请连续点击蛋壳 3 次孵化你的专属萌宠！');
     } catch (err: any) {
-      showToast(err?.message || '切换萌宠失败');
+      const msg = err?.message || '切换萌宠失败';
+      setFirestoreErrorBanner(`Firestore 写入错误 (更换萌宠): ${msg}`);
+      showToast(msg);
     }
   };
 
@@ -636,6 +709,22 @@ export const PortalKelasTVView: React.FC<PortalKelasTVViewProps> = ({
           )}
         </div>
       </header>
+
+      {/* Prominent Top Red Error Banner for Firestore Write Diagnostics */}
+      {firestoreErrorBanner && (
+        <div className="mx-6 mt-4 p-4 rounded-2xl bg-rose-600 border-2 border-rose-300 text-white shadow-2xl flex items-center justify-between z-50">
+          <div className="font-black text-sm">
+            🚨 {firestoreErrorBanner}
+          </div>
+          <button
+            type="button"
+            onClick={() => setFirestoreErrorBanner(null)}
+            className="px-3 py-1 rounded-lg bg-rose-900/70 hover:bg-rose-900 text-xs font-bold"
+          >
+            关闭
+          </button>
+        </div>
+      )}
 
       {/* Real-time Live Celebration Overlay Banner (<1s after phone/TV reward) */}
       {liveBanner && (
@@ -869,6 +958,8 @@ export const PortalKelasTVView: React.FC<PortalKelasTVViewProps> = ({
                       pet={petSpecies}
                       skorEvolusi={activeStudentAccount.skorEvolusi}
                       isHatched={activeStudentAccount.isHatched === true}
+                      hatchClicks={activeStudentAccount.hatchClicks || 0}
+                      onEggTap={handleEggTapPersist}
                       onHatchComplete={handleHatchComplete}
                       activeInteractionType={activeInteractionType}
                       interactionTriggerKey={interactionTriggerKey}

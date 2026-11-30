@@ -2354,23 +2354,26 @@ export const AISetiausahaHub: React.FC<Props> = ({
     return list;
   }, [selectedPortfolio]);
 
-  // Load all data from Firestore (`academic_years`, `personnel`, `school_config`, `ai_setiausaha_documents`, `makluman_tasks`)
+  // Load all data from Firestore (`academic_years`, `personnel`, `mysg_catalog`, `ai_setiausaha_documents`, `makluman_tasks`)
   const loadHubData = async () => {
     setLoadingData(true);
     try {
       const resolvedSchool = (effectiveSchoolCode || 'YCC3404').trim() || 'YCC3404';
       const aySlug = (selectedAcademicYear || '2026').replace(/\//g, '-');
+      const mysgPrimaryId = `${resolvedSchool}_${aySlug}`;
       const catalogDocId = `mysg_catalog_${resolvedSchool}_${aySlug}`;
       const govDocId = scopedDocId(resolvedSchool, `mysg_jawatankuasa_${aySlug}`);
 
-      const [yrSnap, pSnap, assignSnap, govSnap, docsSnap, maklumanSnap] = await Promise.all([
-        getDocs(collection(db, 'academic_years')).catch(() => null),
-        getDocs(collection(db, 'personnel')).catch(() => null),
-        getDoc(doc(db, 'school_config', catalogDocId)).catch(() => null),
-        getDoc(doc(db, 'school_governance', govDocId)).catch(() => null),
-        getDocs(collection(db, 'ai_setiausaha_documents')).catch(() => null),
-        getDocs(collection(db, 'makluman_tasks')).catch(() => null),
-      ]);
+      const [yrSnap, pSnap, primarySnap, assignSnap, govSnap, docsSnap, maklumanSnap] =
+        await Promise.all([
+          getDocs(collection(db, 'academic_years')).catch(() => null),
+          getDocs(collection(db, 'personnel')).catch(() => null),
+          getDoc(doc(db, 'mysg_catalog', mysgPrimaryId)).catch(() => null),
+          getDoc(doc(db, 'school_config', catalogDocId)).catch(() => null),
+          getDoc(doc(db, 'school_governance', govDocId)).catch(() => null),
+          getDocs(collection(db, 'ai_setiausaha_documents')).catch(() => null),
+          getDocs(collection(db, 'makluman_tasks')).catch(() => null),
+        ]);
 
       if (yrSnap) {
         const yrList = yrSnap.docs
@@ -2394,6 +2397,12 @@ export const AISetiausahaHub: React.FC<Props> = ({
       }
 
       if (
+        primarySnap?.exists() &&
+        Array.isArray(primarySnap.data()?.items) &&
+        primarySnap.data().items.length > 0
+      ) {
+        setPortfolios(hydrate79PortfoliosWithSaved(primarySnap.data().items));
+      } else if (
         assignSnap?.exists() &&
         Array.isArray(assignSnap.data()?.items) &&
         assignSnap.data().items.length > 0

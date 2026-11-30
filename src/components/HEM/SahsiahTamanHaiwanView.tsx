@@ -33,6 +33,7 @@ import {
   applySahsiahMeritDemerit,
   executePetInteraction,
   changeStudentPetSpecies,
+  recordStudentEggTap,
   completeStudentPetHatching,
   triggerWholeClassCelebration,
   applyThreeWeekZeroViolationRehab,
@@ -696,19 +697,19 @@ export const SahsiahTamanHaiwanView: React.FC<SahsiahTamanHaiwanViewProps> = ({
         </div>
       </div>
 
-      {/* Status Notification Toast */}
+      {/* Status Notification Toast / Prominent Top Red Error Banner */}
       {statusBanner && (
         <div
-          className={`p-4 rounded-2xl border font-bold text-sm flex items-center justify-between ${
+          className={`p-4 rounded-2xl border-2 font-black text-sm flex items-center justify-between shadow-xl ${
             statusBanner.type === 'success'
-              ? 'bg-emerald-950/80 border-emerald-500/50 text-emerald-200'
-              : 'bg-rose-950/80 border-rose-500/50 text-rose-200'
+              ? 'bg-emerald-950/90 border-emerald-500/60 text-emerald-200'
+              : 'bg-rose-600 border-rose-300 text-white'
           }`}
         >
-          <span>{statusBanner.text}</span>
+          <span>{statusBanner.type === 'error' ? `🚨 ${statusBanner.text}` : statusBanner.text}</span>
           <button
             onClick={() => setStatusBanner(null)}
-            className="text-xs underline ml-4 opacity-80"
+            className="text-xs underline ml-4 opacity-90"
           >
             关闭
           </button>
@@ -1804,17 +1805,37 @@ export const SahsiahTamanHaiwanView: React.FC<SahsiahTamanHaiwanViewProps> = ({
                       pet={petSpecies}
                       skorEvolusi={activePetModalAccount.skorEvolusi}
                       isHatched={activePetModalAccount.isHatched === true}
+                      hatchClicks={activePetModalAccount.hatchClicks || 0}
+                      onEggTap={async (nextClicks) => {
+                        try {
+                          await recordStudentEggTap({
+                            schoolCode: schoolCode || 'YCC3404',
+                            academicYear,
+                            studentId: activePetModalAccount.studentId,
+                            accountId: activePetModalAccount.id,
+                            hatchClicks: nextClicks,
+                            accountSnapshot: activePetModalAccount,
+                          });
+                        } catch (err: any) {
+                          notify('error', `Firestore 写入错误 (破壳点击 ${nextClicks}/3): ${err?.message || '保存失败'}`);
+                        }
+                      }}
                       onHatchComplete={async () => {
                         setPetSpeechBubble({
                           zh: `🎉 破壳孵化成功！你好呀，我是你的专属萌宠「${petSpecies.nameZh}」，让我们一起“点燃梦想，共创辉煌”！`,
                           bm: `🎉 Berjaya menetas! Hai, saya ${petSpecies.nameBm}, mari kita mengamalkan sahsiah terpuji bersama-sama!`,
                         });
-                        await completeStudentPetHatching({
-                          schoolCode,
-                          academicYear,
-                          studentId: activePetModalAccount.studentId,
-                          accountId: activePetModalAccount.id,
-                        });
+                        try {
+                          await completeStudentPetHatching({
+                            schoolCode: schoolCode || 'YCC3404',
+                            academicYear,
+                            studentId: activePetModalAccount.studentId,
+                            accountId: activePetModalAccount.id,
+                            accountSnapshot: activePetModalAccount,
+                          });
+                        } catch (err: any) {
+                          notify('error', `Firestore 写入错误 (破壳完成): ${err?.message || '保存失败'}`);
+                        }
                       }}
                       activeInteractionType={activeInteractionType}
                       interactionTriggerKey={interactionTriggerKey}
@@ -1866,18 +1887,23 @@ export const SahsiahTamanHaiwanView: React.FC<SahsiahTamanHaiwanViewProps> = ({
                             type="button"
                             onClick={async () => {
                               ensureBgmStartedOnInteraction();
-                              await changeStudentPetSpecies({
-                                schoolCode,
-                                academicYear,
-                                studentId: activePetModalAccount.studentId,
-                                petSpeciesId: pet.id,
-                              });
-                              setPetSpeechBubble(null);
-                              setShowPetPickerModal(false);
-                              notify(
-                                'success',
-                                '🥚 已领养新萌宠蛋！请连续点击蛋壳 3 次孵化你的专属萌宠！'
-                              );
+                              try {
+                                await changeStudentPetSpecies({
+                                  schoolCode: schoolCode || 'YCC3404',
+                                  academicYear,
+                                  studentId: activePetModalAccount.studentId,
+                                  petSpeciesId: pet.id,
+                                  accountSnapshot: activePetModalAccount,
+                                });
+                                setPetSpeechBubble(null);
+                                setShowPetPickerModal(false);
+                                notify(
+                                  'success',
+                                  '🥚 已领养新萌宠蛋！请连续点击蛋壳 3 次孵化你的专属萌宠！'
+                                );
+                              } catch (err: any) {
+                                notify('error', `Firestore 写入错误 (更换萌宠): ${err?.message || '切换失败'}`);
+                              }
                             }}
                             className={`p-2.5 rounded-xl border text-center transition-all flex flex-col items-center ${
                               pet.id === activePetModalAccount.petSpeciesId

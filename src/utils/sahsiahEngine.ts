@@ -9,7 +9,7 @@ import {
   setDoc,
   where,
 } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { auth, db } from '../lib/firebase';
 import { belongsToSchool, scopedDocId } from './schoolTenant';
 import { isPrasekolahStudentRecord } from './prasekolahAssessmentHelper';
 import { deepSanitizeFirestore } from './sanitizeFirestore';
@@ -46,6 +46,7 @@ export interface SahsiahStudentAccount {
   className: string;
   gender?: 'L' | 'P' | string;
   petSpeciesId: string;
+  hatchClicks?: number; // 0..3 persisted in real time to Firestore on every tap
   isHatched?: boolean; // False until 3-tap egg hatching ritual is completed; reset to false when switching pets
   skorEvolusi: number; // Initial 80 (Lv.1), cumulative across academicYear, never deducted by pet interaction
   syilingInteraksi: number; // Initial 2, +0.5 per +1 merit point, supports decimals (e.g. 0.5, 1.5)
@@ -64,6 +65,36 @@ export interface SahsiahStudentAccount {
   lastInteractionBubbleMs?: string;
   lastInteractionAt?: string;
   updatedAt: string;
+}
+
+/**
+ * Extracts the raw studentId (matching students / student_master) without any legacy or schoolCode prefix.
+ */
+export function extractRawStudentId(schoolCode: string, rawId: string): string {
+  const sc = String(schoolCode || 'YCC3404').trim().toUpperCase() || 'YCC3404';
+  let clean = String(rawId || 'MURID').trim();
+  const legacyScopedPrefix = new RegExp(`^${sc}__sahsiah_\\d{4}_`, 'i');
+  const legacyPrefix = /^sahsiah_\d{4}_/i;
+  const canonicalPrefix = new RegExp(`^${sc}_`, 'i');
+
+  if (legacyScopedPrefix.test(clean)) {
+    clean = clean.replace(legacyScopedPrefix, '');
+  } else if (legacyPrefix.test(clean)) {
+    clean = clean.replace(legacyPrefix, '');
+  } else if (canonicalPrefix.test(clean)) {
+    clean = clean.replace(canonicalPrefix, '');
+  }
+  return clean.replace(/[^a-zA-Z0-9_-]/g, '_') || 'MURID';
+}
+
+/**
+ * Canonical Firestore document ID for sahsiah_student_accounts across HEM, Portal Kelas, and Portal Murid:
+ * Always returns `YCC3404_${studentId}` (or `${schoolCode}_${studentId}`).
+ */
+export function getCanonicalSahsiahDocId(schoolCode: string, studentId: string): string {
+  const sc = String(schoolCode || 'YCC3404').trim().toUpperCase() || 'YCC3404';
+  const rawSid = extractRawStudentId(sc, studentId);
+  return `${sc}_${rawSid}`;
 }
 
 export interface SahsiahTransaction {
@@ -175,18 +206,16 @@ export function buildDefaultStudentAccount(params: {
   gender?: string;
   seedIndex?: number;
 }): SahsiahStudentAccount {
-  const cleanStudentId = String(params.studentId || params.noKp || params.studentName).replace(
-    /[^a-zA-Z0-9_-]/g,
-    '_'
+  const sc = String(params.schoolCode || 'YCC3404').trim().toUpperCase() || 'YCC3404';
+  const rawStudentId = extractRawStudentId(
+    sc,
+    String(params.studentId || params.noKp || params.studentName)
   );
-  const docId = scopedDocId(
-    params.schoolCode,
-    `sahsiah_${params.academicYear}_${cleanStudentId}`
-  );
+  const docId = getCanonicalSahsiahDocId(sc, rawStudentId);
   const pet =
     typeof params.seedIndex === 'number'
       ? PET_CATALOG_45[Math.abs(params.seedIndex) % PET_CATALOG_45.length]
-      : getPetSpeciesById(null, params.studentId || params.studentName);
+      : getPetSpeciesById(null, rawStudentId || params.studentName);
   const rawGender = String(params.gender || '').trim().toUpperCase();
   const normGender =
     rawGender.startsWith('P') ||
@@ -203,15 +232,16 @@ export function buildDefaultStudentAccount(params: {
 
   return {
     id: docId,
-    schoolCode: params.schoolCode,
-    academicYear: params.academicYear,
-    studentId: String(params.studentId || params.noKp || params.studentName),
+    schoolCode: sc,
+    academicYear: params.academicYear || '2026',
+    studentId: rawStudentId,
     studentName: String(params.studentName || 'MURID').toUpperCase(),
     studentNameZh: params.studentNameZh || '',
     noKp: params.noKp || '',
     className: params.className || 'Tahun 1',
     gender: normGender,
     petSpeciesId: pet.id,
+    hatchClicks: 0,
     isHatched: false, // Requires 3-tap egg hatching ritual on first visit
     skorEvolusi: 80, // Initial 80 points (Lv.1)
     syilingInteraksi: 2, // Initial 2 welcome coins
@@ -237,20 +267,24 @@ export async function ensureStudentSahsiahAccount(params: {
   gender?: string;
   seedIndex?: number;
 }): Promise<SahsiahStudentAccount> {
-  const cleanStudentId = String(params.studentId || params.noKp || params.studentName).replace(
-    /[^a-zA-Z0-9_-]/g,
-    '_'
+  const sc = String(params.schoolCode || 'YCC3404').trim().toUpperCase() || 'YCC3404';
+  const rawStudentId = extractRawStudentId(
+    sc,
+    String(params.studentId || params.noKp || params.studentName)
   );
-  const accountDocId = scopedDocId(
-    params.schoolCode,
-    `sahsiah_${params.academicYear}_${cleanStudentId}`
-  );
+  const accountDocId = getCanonicalSahsiahDocId(sc, rawStudentId);
   try {
     const snap = await getDoc(doc(db, 'sahsiah_student_accounts', accountDocId));
     if (snap.exists()) {
       const existing = snap.data() as SahsiahStudentAccount;
       if (params.studentNameZh && !existing.studentNameZh) {
-        const merged = { ...existing, studentNameZh: params.studentNameZh };
+        const merged = {
+          ...existing,
+          id: accountDocId,
+          schoolCode: sc,
+          studentId: rawStudentId,
+          studentNameZh: params.studentNameZh,
+        };
         await setDoc(
           doc(db, 'sahsiah_student_accounts', accountDocId),
           deepSanitizeFirestore(merged),
@@ -258,13 +292,22 @@ export async function ensureStudentSahsiahAccount(params: {
         );
         return merged;
       }
-      return existing;
+      return {
+        ...existing,
+        id: accountDocId,
+        schoolCode: sc,
+        studentId: rawStudentId,
+      };
     }
   } catch {
     // create default if not found
   }
 
-  const created = buildDefaultStudentAccount(params);
+  const created = buildDefaultStudentAccount({
+    ...params,
+    schoolCode: sc,
+    studentId: rawStudentId,
+  });
   await setDoc(
     doc(db, 'sahsiah_student_accounts', accountDocId),
     deepSanitizeFirestore(created),
@@ -323,21 +366,29 @@ function isStudentRecordInactive(st: Record<string, any>): boolean {
 /**
  * Real-time Unified Roster Subscriber:
  * Synchronizes the exact same student list used by Akademik (students, student_master, prasekolah_assessments)
- * and Kokurikulum (students, koko_memberships) with sahsiah_student_accounts using belongsToSchool()
- * so legacy YCC3404 documents without an explicit schoolCode field are 100% included.
+ * and Kokurikulum (students, koko_memberships) with sahsiah_student_accounts using canonical document ID `YCC3404_${studentId}`.
  */
 export function subscribeUnifiedSahsiahRoster(params: {
   schoolCode: string;
   academicYear: string;
+  restrictedTvMode?: boolean;
   onUpdate: (accounts: SahsiahStudentAccount[]) => void;
 }): () => void {
-  const { schoolCode, academicYear, onUpdate } = params;
+  const sc = String(params.schoolCode || 'YCC3404').trim().toUpperCase() || 'YCC3404';
+  const { academicYear, onUpdate } = params;
+  const isRestrictedTvSession = Boolean(
+    params.restrictedTvMode ||
+      auth.currentUser?.isAnonymous ||
+      (typeof window !== 'undefined' &&
+        sessionStorage.getItem('isepadu_tv_kelas_active') === '1')
+  );
 
   let studentsDocs: Array<{ id: string; data: Record<string, any> }> = [];
   let masterDocs: Array<{ id: string; data: Record<string, any> }> = [];
   let prasekolahDocs: Array<{ id: string; data: Record<string, any> }> = [];
   let kokoMemberDocs: Array<{ id: string; data: Record<string, any> }> = [];
   let sahsiahAccountDocs: Array<{ id: string; data: SahsiahStudentAccount }> = [];
+  let sahsiahAccountsLoaded = false;
   const persistedDocKeys = new Set<string>();
 
   const recomputeAndEmit = () => {
@@ -345,6 +396,7 @@ export function subscribeUnifiedSahsiahRoster(params: {
       string,
       {
         studentId: string;
+        candidateIds: Set<string>;
         studentName: string;
         studentNameZh: string;
         noKp: string;
@@ -360,18 +412,35 @@ export function subscribeUnifiedSahsiahRoster(params: {
         .trim()
         .toUpperCase();
 
-    // 1. student_master (Master Data / APDM)
+    const addCandidateIds = (set: Set<string>, ...vals: unknown[]) => {
+      for (const v of vals) {
+        if (!v) continue;
+        const s = String(v).trim();
+        if (!s) continue;
+        set.add(s);
+        set.add(extractRawStudentId(sc, s));
+      }
+    };
+
+    // 1. student_master (Master Data / APDM — only populated in real-name staff/student sessions)
     for (const d of masterDocs) {
       const data = d.data;
-      if (!belongsToSchool(data, schoolCode) || isStudentRecordInactive(data)) continue;
+      if (!belongsToSchool(data, sc) || isStudentRecordInactive(data)) continue;
       const name = normalizeNameKey(data.name || data.studentName || data.nama);
       if (!name) continue;
-      const sid = String(data.student_id || data.apdmId || data.icNumber || d.id).trim();
+      const rawSid = extractRawStudentId(
+        sc,
+        String(data.student_id || data.studentId || d.id).trim()
+      );
+      const noKpVal = String(data.noKp || data.icNumber || data.ic || data.myKid || '').trim();
+      const cands = new Set<string>();
+      addCandidateIds(cands, rawSid, d.id, data.student_id, data.studentId, data.apdmId, noKpVal);
       rosterByNormName.set(name, {
-        studentId: sid,
+        studentId: rawSid,
+        candidateIds: cands,
         studentName: name,
         studentNameZh: String(data.nameZh || data.chineseName || '').trim(),
-        noKp: String(data.noKp || data.icNumber || data.ic || data.myKid || '').trim(),
+        noKp: noKpVal,
         className: normalizeSahsiahClassName(data),
         gender: String(data.gender || data.jantina || 'L').trim(),
       });
@@ -380,15 +449,22 @@ export function subscribeUnifiedSahsiahRoster(params: {
     // 2. koko_memberships (Kokurikulum unit roster fallback)
     for (const d of kokoMemberDocs) {
       const data = d.data;
-      if (!belongsToSchool(data, schoolCode)) continue;
+      if (!belongsToSchool(data, sc)) continue;
       const name = normalizeNameKey(data.name || data.studentName);
       if (!name || rosterByNormName.has(name)) continue;
-      const sid = String(data.student_id || d.id).trim();
+      const rawSid = extractRawStudentId(
+        sc,
+        String(data.student_id || data.studentId || d.id).trim()
+      );
+      const noKpVal = String(data.noKp || data.icNumber || '').trim();
+      const cands = new Set<string>();
+      addCandidateIds(cands, rawSid, d.id, data.student_id, data.studentId, noKpVal);
       rosterByNormName.set(name, {
-        studentId: sid,
+        studentId: rawSid,
+        candidateIds: cands,
         studentName: name,
         studentNameZh: String(data.nameZh || data.chineseName || '').trim(),
-        noKp: String(data.noKp || data.icNumber || '').trim(),
+        noKp: noKpVal,
         className: normalizeSahsiahClassName(data),
         gender: String(data.gender || data.jantina || 'L').trim(),
       });
@@ -397,18 +473,25 @@ export function subscribeUnifiedSahsiahRoster(params: {
     // 3. prasekolah_assessments (Prasekolah Inspirasi academic roster)
     for (const d of prasekolahDocs) {
       const data = d.data;
-      if (!belongsToSchool(data, schoolCode)) continue;
+      if (!belongsToSchool(data, sc)) continue;
       const docYr = String(data.academicYear || data.academic_year || academicYear).trim();
       if (docYr && docYr !== academicYear) continue;
       const name = normalizeNameKey(data.studentName || data.name);
       if (!name) continue;
       const existing = rosterByNormName.get(name);
-      const sid = String(data.studentId || data.student_id || existing?.studentId || d.id).trim();
+      const rawSid = extractRawStudentId(
+        sc,
+        String(existing?.studentId || data.studentId || data.student_id || d.id).trim()
+      );
+      const noKpVal = String(data.noKp || data.icNumber || existing?.noKp || '').trim();
+      const cands = existing?.candidateIds || new Set<string>();
+      addCandidateIds(cands, rawSid, d.id, data.studentId, data.student_id, noKpVal);
       rosterByNormName.set(name, {
-        studentId: sid,
+        studentId: rawSid,
+        candidateIds: cands,
         studentName: name,
         studentNameZh: String(data.nameZh || existing?.studentNameZh || '').trim(),
-        noKp: String(data.noKp || data.icNumber || existing?.noKp || '').trim(),
+        noKp: noKpVal,
         className: 'Prasekolah',
         gender: String(data.gender || existing?.gender || 'L').trim(),
         hasTargetYearMatch: true,
@@ -416,20 +499,18 @@ export function subscribeUnifiedSahsiahRoster(params: {
     }
 
     // 4. students (Primary collection used by Akademik SubjectTeacherView & Kokurikulum KokoMeetingReportManager)
-    // Check if there are docs matching current academicYear
     const hasCurrentYearStudents = studentsDocs.some(
       (d) =>
-        belongsToSchool(d.data, schoolCode) &&
+        belongsToSchool(d.data, sc) &&
         !isStudentRecordInactive(d.data) &&
         String(d.data.academic_year || d.data.academicYear || '') === academicYear
     );
 
     for (const d of studentsDocs) {
       const data = d.data;
-      if (!belongsToSchool(data, schoolCode) || isStudentRecordInactive(data)) continue;
+      if (!belongsToSchool(data, sc) || isStudentRecordInactive(data)) continue;
       const docYr = String(data.academic_year || data.academicYear || '').trim();
       if (hasCurrentYearStudents && docYr && docYr !== academicYear) {
-        // Only use older academic_year record if student isn't already present for current year
         const checkName = normalizeNameKey(data.name || data.studentName || data.nama);
         if (rosterByNormName.get(checkName)?.hasTargetYearMatch) continue;
       }
@@ -440,86 +521,202 @@ export function subscribeUnifiedSahsiahRoster(params: {
       const isTargetYr = !docYr || docYr === academicYear;
       if (existing?.hasTargetYearMatch && !isTargetYr) continue;
 
-      const sid = String(data.student_id || d.id || existing?.studentId || name).trim();
+      // Prefer student_id or existing student_master studentId so students and student_master share the exact same ID
+      const rawSid = extractRawStudentId(
+        sc,
+        String(data.student_id || data.studentId || existing?.studentId || d.id || name).trim()
+      );
+      const noKpVal = String(
+        data.icNumber || data.noKp || data.ic || data.myKid || existing?.noKp || ''
+      ).trim();
+      const cands = existing?.candidateIds || new Set<string>();
+      addCandidateIds(cands, rawSid, d.id, data.student_id, data.studentId, data.apdmId, noKpVal);
+
       rosterByNormName.set(name, {
-        studentId: sid,
+        studentId: rawSid,
+        candidateIds: cands,
         studentName: name,
         studentNameZh: String(
           data.nameZh || data.chineseName || existing?.studentNameZh || ''
         ).trim(),
-        noKp: String(
-          data.icNumber || data.noKp || data.ic || data.myKid || existing?.noKp || ''
-        ).trim(),
+        noKp: noKpVal,
         className: normalizeSahsiahClassName(data),
         gender: String(data.gender || data.jantina || existing?.gender || 'L').trim(),
         hasTargetYearMatch: isTargetYr,
       });
     }
 
-    // Index existing sahsiah_student_accounts by studentId and normalized name
-    const existingById = new Map<string, SahsiahStudentAccount>();
-    const existingByName = new Map<string, SahsiahStudentAccount>();
+    // Index existing sahsiah_student_accounts by doc.id, studentId, and normalized name.
+    // Wait until sahsiah_student_accounts snapshot has loaded before persisting any new default docs!
+    const existingByDocId = new Map<string, SahsiahStudentAccount>();
+    const existingByStudentId = new Map<string, SahsiahStudentAccount[]>();
+    const existingByName = new Map<string, SahsiahStudentAccount[]>();
 
     for (const d of sahsiahAccountDocs) {
       const acc = d.data;
-      if (!belongsToSchool(acc, schoolCode)) continue;
+      if (!belongsToSchool(acc, sc)) continue;
       if (acc.academicYear && String(acc.academicYear) !== academicYear) continue;
-      if (acc.studentId) existingById.set(String(acc.studentId), acc);
-      if (acc.id) existingById.set(String(acc.id), acc);
+
+      existingByDocId.set(d.id, acc);
+      if (acc.id) existingByDocId.set(String(acc.id), acc);
+
+      const rawAccSid = extractRawStudentId(sc, String(acc.studentId || d.id));
+      const sidList = existingByStudentId.get(rawAccSid) || [];
+      sidList.push(acc);
+      existingByStudentId.set(rawAccSid, sidList);
+
+      if (acc.studentId) {
+        const directList = existingByStudentId.get(String(acc.studentId)) || [];
+        if (!directList.includes(acc)) {
+          directList.push(acc);
+          existingByStudentId.set(String(acc.studentId), directList);
+        }
+      }
+
       const nKey = normalizeNameKey(acc.studentName);
-      if (nKey) existingByName.set(nKey, acc);
+      if (nKey) {
+        const nameList = existingByName.get(nKey) || [];
+        nameList.push(acc);
+        existingByName.set(nKey, nameList);
+      }
     }
 
+    // Helper to pick or merge the best existing account when migrating legacy docs to canonical YCC3404_${studentId}
+    const resolveBestExistingAccount = (
+      canonicalDocId: string,
+      candidateIds: Set<string>,
+      normName: string
+    ): SahsiahStudentAccount | undefined => {
+      const pool: SahsiahStudentAccount[] = [];
+      const addUnique = (a?: SahsiahStudentAccount) => {
+        if (a && !pool.includes(a)) pool.push(a);
+      };
+
+      // 1. Canonical doc YCC3404_${studentId}
+      addUnique(existingByDocId.get(canonicalDocId));
+
+      // 2. Any canonical or legacy doc matching candidateIds
+      for (const cid of candidateIds) {
+        addUnique(existingByDocId.get(getCanonicalSahsiahDocId(sc, cid)));
+        addUnique(existingByDocId.get(scopedDocId(sc, `sahsiah_${academicYear}_${cid}`)));
+        addUnique(existingByDocId.get(`sahsiah_${academicYear}_${cid}`));
+        const bySid = existingByStudentId.get(cid) || [];
+        bySid.forEach(addUnique);
+      }
+
+      // 3. By normalized name
+      const byName = existingByName.get(normName) || [];
+      byName.forEach(addUnique);
+
+      if (pool.length === 0) return undefined;
+      const canonicalDoc = existingByDocId.get(canonicalDocId);
+      if (pool.length === 1) return pool[0];
+
+      // Sort pool by most recently updated, preferring docs with actual progress if canonical was an older auto-seed
+      const sorted = [...pool].sort((a, b) =>
+        String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
+      );
+      const primary = canonicalDoc || sorted[0];
+
+      // If canonicalDoc hasn't been hatched yet (isHatched !== true && !hatchClicks) and has default score/coins,
+      // check if a legacy doc in pool was already hatched or had points/coins so no progress is lost during migration
+      const hatchedFallback = pool.find((p) => p.isHatched === true || (p.hatchClicks || 0) > 0);
+      const scoredFallback = pool.find(
+        (p) =>
+          (typeof p.skorEvolusi === 'number' && p.skorEvolusi !== 80) ||
+          (typeof p.syilingInteraksi === 'number' && p.syilingInteraksi !== 2) ||
+          (p.totalMeritPoints || 0) > 0 ||
+          (p.totalDemeritPoints || 0) > 0
+      );
+
+      const useHatched =
+        primary.isHatched === true
+          ? true
+          : canonicalDoc
+          ? Boolean(canonicalDoc.isHatched)
+          : Boolean(hatchedFallback?.isHatched);
+      const useHatchClicks =
+        typeof primary.hatchClicks === 'number'
+          ? primary.hatchClicks
+          : useHatched
+          ? 3
+          : hatchedFallback?.hatchClicks || 0;
+
+      return {
+        ...(scoredFallback || primary),
+        ...primary,
+        petSpeciesId:
+          primary.petSpeciesId || hatchedFallback?.petSpeciesId || 'pet_01',
+        isHatched: useHatched || useHatchClicks >= 3,
+        hatchClicks: useHatched ? 3 : useHatchClicks,
+        skorEvolusi:
+          primary.skorEvolusi !== 80
+            ? primary.skorEvolusi
+            : scoredFallback?.skorEvolusi ?? primary.skorEvolusi ?? 80,
+        syilingInteraksi:
+          primary.syilingInteraksi !== 2
+            ? primary.syilingInteraksi
+            : scoredFallback?.syilingInteraksi ?? primary.syilingInteraksi ?? 2,
+      };
+    };
+
     const mergedAccounts: SahsiahStudentAccount[] = [];
-    const matchedAccountIds = new Set<string>();
+    const matchedNormNames = new Set<string>();
+    const matchedCanonicalIds = new Set<string>();
     let seedIdx = 0;
 
     for (const [normName, st] of rosterByNormName.entries()) {
-      const cleanStudentId = String(st.studentId || st.noKp || st.studentName).replace(
-        /[^a-zA-Z0-9_-]/g,
-        '_'
-      );
-      const deterministicDocId = scopedDocId(
-        schoolCode,
-        `sahsiah_${academicYear}_${cleanStudentId}`
-      );
-      const existing =
-        existingById.get(st.studentId) ||
-        existingById.get(deterministicDocId) ||
-        existingByName.get(normName);
+      const canonicalDocId = getCanonicalSahsiahDocId(sc, st.studentId);
+      const existing = resolveBestExistingAccount(canonicalDocId, st.candidateIds, normName);
+
+      matchedNormNames.add(normName);
+      matchedCanonicalIds.add(canonicalDocId);
 
       if (existing) {
-        matchedAccountIds.add(existing.id || existing.studentId);
         const canonicalClass = st.className || normalizeSahsiahClassName(existing);
+        const isHatchedVal =
+          existing.isHatched === true || Number(existing.hatchClicks || 0) >= 3;
+        const hatchClicksVal = isHatchedVal
+          ? 3
+          : Math.min(3, Math.max(0, Number(existing.hatchClicks || 0)));
+
         const merged: SahsiahStudentAccount = {
           ...existing,
-          id: existing.id || deterministicDocId,
-          schoolCode,
+          id: canonicalDocId,
+          schoolCode: sc,
           academicYear,
-          studentId: existing.studentId || st.studentId,
+          studentId: st.studentId,
           studentName: st.studentName,
           studentNameZh: existing.studentNameZh || st.studentNameZh || '',
           noKp: existing.noKp || st.noKp || '',
           className: canonicalClass,
           gender: existing.gender || st.gender || 'L',
+          isHatched: isHatchedVal,
+          hatchClicks: hatchClicksVal,
         };
         mergedAccounts.push(merged);
 
-        // If className in Firestore wasn't normalized (e.g. "1M" instead of "Tahun 1"), sync it once
-        if (
-          (existing.className !== canonicalClass || existing.schoolCode !== schoolCode) &&
-          !persistedDocKeys.has(merged.id)
-        ) {
-          persistedDocKeys.add(merged.id);
+        // Migrate / sync to canonical YCC3404_${studentId} once sahsiah_student_accounts has loaded
+        const existingCanonical = existingByDocId.get(canonicalDocId);
+        const needsCanonicalSync =
+          sahsiahAccountsLoaded &&
+          (!existingCanonical ||
+            existingCanonical.className !== canonicalClass ||
+            existingCanonical.schoolCode !== sc ||
+            existingCanonical.studentId !== st.studentId ||
+            (isHatchedVal && existingCanonical.isHatched !== true));
+
+        if (needsCanonicalSync && !persistedDocKeys.has(canonicalDocId)) {
+          persistedDocKeys.add(canonicalDocId);
           setDoc(
-            doc(db, 'sahsiah_student_accounts', merged.id),
+            doc(db, 'sahsiah_student_accounts', canonicalDocId),
             deepSanitizeFirestore(merged),
             { merge: true }
           ).catch(() => {});
         }
       } else {
         const created = buildDefaultStudentAccount({
-          schoolCode,
+          schoolCode: sc,
           academicYear,
           studentId: st.studentId,
           studentName: st.studentName,
@@ -531,28 +728,43 @@ export function subscribeUnifiedSahsiahRoster(params: {
         });
         mergedAccounts.push(created);
 
-        if (!persistedDocKeys.has(created.id)) {
+        // CRITICAL: Only persist default account AFTER sahsiah_student_accounts snapshot has loaded,
+        // and verify via getDoc that we never overwrite an existing document in Firestore!
+        if (sahsiahAccountsLoaded && !persistedDocKeys.has(created.id)) {
           persistedDocKeys.add(created.id);
-          setDoc(
-            doc(db, 'sahsiah_student_accounts', created.id),
-            deepSanitizeFirestore(created),
-            { merge: true }
-          ).catch(() => {});
+          const targetRef = doc(db, 'sahsiah_student_accounts', created.id);
+          getDoc(targetRef)
+            .then((snap) => {
+              if (!snap.exists()) {
+                return setDoc(targetRef, deepSanitizeFirestore(created), { merge: true });
+              }
+            })
+            .catch(() => {});
         }
       }
       seedIdx += 1;
     }
 
     // Also include any sahsiah_student_accounts not yet in rosterByNormName
+    const seenExtraNames = new Set<string>();
     for (const d of sahsiahAccountDocs) {
       const acc = d.data;
-      if (!belongsToSchool(acc, schoolCode)) continue;
+      if (!belongsToSchool(acc, sc)) continue;
       if (acc.academicYear && String(acc.academicYear) !== academicYear) continue;
-      const key = acc.id || acc.studentId;
+      const rawSid = extractRawStudentId(sc, String(acc.studentId || d.id));
+      const canonicalDocId = getCanonicalSahsiahDocId(sc, rawSid);
       const nKey = normalizeNameKey(acc.studentName);
-      if (!matchedAccountIds.has(key) && !rosterByNormName.has(nKey)) {
+      if (
+        !matchedCanonicalIds.has(canonicalDocId) &&
+        !matchedNormNames.has(nKey) &&
+        !seenExtraNames.has(nKey || canonicalDocId)
+      ) {
+        seenExtraNames.add(nKey || canonicalDocId);
         mergedAccounts.push({
           ...acc,
+          id: canonicalDocId,
+          schoolCode: sc,
+          studentId: rawSid,
           className: normalizeSahsiahClassName(acc),
         });
       }
@@ -583,47 +795,50 @@ export function subscribeUnifiedSahsiahRoster(params: {
     )
   );
 
-  unsubs.push(
-    onSnapshot(
-      collection(db, 'student_master'),
-      (snap) => {
-        masterDocs = snap.docs.map((d) => ({
-          id: d.id,
-          data: d.data() as Record<string, any>,
-        }));
-        recomputeAndEmit();
-      },
-      () => {}
-    )
-  );
+  // NEVER query student_master, prasekolah_assessments, or koko_memberships in Portal Kelas anonymous mode
+  if (!isRestrictedTvSession) {
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'student_master'),
+        (snap) => {
+          masterDocs = snap.docs.map((d) => ({
+            id: d.id,
+            data: d.data() as Record<string, any>,
+          }));
+          recomputeAndEmit();
+        },
+        () => {}
+      )
+    );
 
-  unsubs.push(
-    onSnapshot(
-      collection(db, 'prasekolah_assessments'),
-      (snap) => {
-        prasekolahDocs = snap.docs.map((d) => ({
-          id: d.id,
-          data: d.data() as Record<string, any>,
-        }));
-        recomputeAndEmit();
-      },
-      () => {}
-    )
-  );
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'prasekolah_assessments'),
+        (snap) => {
+          prasekolahDocs = snap.docs.map((d) => ({
+            id: d.id,
+            data: d.data() as Record<string, any>,
+          }));
+          recomputeAndEmit();
+        },
+        () => {}
+      )
+    );
 
-  unsubs.push(
-    onSnapshot(
-      collection(db, 'koko_memberships'),
-      (snap) => {
-        kokoMemberDocs = snap.docs.map((d) => ({
-          id: d.id,
-          data: d.data() as Record<string, any>,
-        }));
-        recomputeAndEmit();
-      },
-      () => {}
-    )
-  );
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'koko_memberships'),
+        (snap) => {
+          kokoMemberDocs = snap.docs.map((d) => ({
+            id: d.id,
+            data: d.data() as Record<string, any>,
+          }));
+          recomputeAndEmit();
+        },
+        () => {}
+      )
+    );
+  }
 
   unsubs.push(
     onSnapshot(
@@ -633,9 +848,12 @@ export function subscribeUnifiedSahsiahRoster(params: {
           id: d.id,
           data: { id: d.id, ...(d.data() as any) } as SahsiahStudentAccount,
         }));
+        sahsiahAccountsLoaded = true;
         recomputeAndEmit();
       },
-      () => {}
+      () => {
+        sahsiahAccountsLoaded = true;
+      }
     )
   );
 
@@ -662,20 +880,25 @@ export async function applySahsiahMeritDemerit(params: {
   actionTypeOverride?: string;
 }): Promise<{ account: SahsiahStudentAccount; escalatedFromRingan: boolean }> {
   const nowIso = new Date().toISOString();
-  const cleanStudentId = String(params.studentId || params.noKp || params.studentName).replace(
-    /[^a-zA-Z0-9_-]/g,
-    '_'
+  const sc = String(params.schoolCode || 'YCC3404').trim().toUpperCase() || 'YCC3404';
+  const rawStudentId = extractRawStudentId(
+    sc,
+    String(params.studentId || params.noKp || params.studentName)
   );
-  const accountDocId = scopedDocId(
-    params.schoolCode,
-    `sahsiah_${params.academicYear}_${cleanStudentId}`
-  );
+  const accountDocId = getCanonicalSahsiahDocId(sc, rawStudentId);
 
   let currentAcc: SahsiahStudentAccount | undefined;
   try {
     const snap = await getDoc(doc(db, 'sahsiah_student_accounts', accountDocId));
     if (snap.exists()) {
       currentAcc = snap.data() as SahsiahStudentAccount;
+    } else {
+      // Fallback check for legacy doc ID before migration
+      const legacyId = scopedDocId(sc, `sahsiah_${params.academicYear}_${rawStudentId}`);
+      const legacySnap = await getDoc(doc(db, 'sahsiah_student_accounts', legacyId));
+      if (legacySnap.exists()) {
+        currentAcc = legacySnap.data() as SahsiahStudentAccount;
+      }
     }
   } catch {
     // fallback to default
@@ -684,9 +907,9 @@ export async function applySahsiahMeritDemerit(params: {
   const baseAcc =
     currentAcc ||
     buildDefaultStudentAccount({
-      schoolCode: params.schoolCode,
+      schoolCode: sc,
       academicYear: params.academicYear,
-      studentId: params.studentId,
+      studentId: rawStudentId,
       studentName: params.studentName,
       studentNameZh: params.studentNameZh,
       noKp: params.noKp,
@@ -728,9 +951,9 @@ export async function applySahsiahMeritDemerit(params: {
   const updatedAccount: SahsiahStudentAccount = {
     ...baseAcc,
     id: accountDocId,
-    schoolCode: params.schoolCode,
+    schoolCode: sc,
     academicYear: params.academicYear,
-    studentId: params.studentId,
+    studentId: rawStudentId,
     studentName: params.studentName.toUpperCase(),
     studentNameZh: params.studentNameZh || baseAcc.studentNameZh || '',
     className: params.className || baseAcc.className,
@@ -754,10 +977,10 @@ export async function applySahsiahMeritDemerit(params: {
   };
 
   const txDocId = params.sourceEventId
-    ? scopedDocId(params.schoolCode, params.sourceEventId)
+    ? scopedDocId(sc, params.sourceEventId)
     : scopedDocId(
-        params.schoolCode,
-        `stx_${params.academicYear}_${cleanStudentId}_${Date.now()}_${Math.random()
+        sc,
+        `stx_${params.academicYear}_${rawStudentId}_${Date.now()}_${Math.random()
           .toString(36)
           .slice(2, 6)}`
       );
@@ -771,9 +994,9 @@ export async function applySahsiahMeritDemerit(params: {
 
   const txRecord: SahsiahTransaction = {
     id: txDocId,
-    schoolCode: params.schoolCode,
+    schoolCode: sc,
     academicYear: params.academicYear,
-    studentId: params.studentId,
+    studentId: rawStudentId,
     studentName: params.studentName.toUpperCase(),
     className: params.className || baseAcc.className,
     txType: isMerit
@@ -825,21 +1048,59 @@ export async function changeStudentPetSpecies(params: {
   academicYear: string;
   studentId: string;
   petSpeciesId: string;
+  accountSnapshot?: Partial<SahsiahStudentAccount>;
 }): Promise<void> {
-  const cleanStudentId = String(params.studentId).replace(/[^a-zA-Z0-9_-]/g, '_');
-  const accountDocId = scopedDocId(
-    params.schoolCode,
-    `sahsiah_${params.academicYear}_${cleanStudentId}`
-  );
-  await setDoc(
-    doc(db, 'sahsiah_student_accounts', accountDocId),
-    deepSanitizeFirestore({
-      petSpeciesId: params.petSpeciesId,
-      isHatched: false, // Reset to false so newly adopted pet starts with 3-tap egg hatching ritual
-      updatedAt: new Date().toISOString(),
-    }),
-    { merge: true }
-  );
+  const sc = String(params.schoolCode || 'YCC3404').trim().toUpperCase() || 'YCC3404';
+  const rawStudentId = extractRawStudentId(sc, params.studentId);
+  const accountDocId = getCanonicalSahsiahDocId(sc, rawStudentId);
+  const nowIso = new Date().toISOString();
+
+  const payload = deepSanitizeFirestore({
+    ...(params.accountSnapshot || {}),
+    id: accountDocId,
+    schoolCode: sc,
+    academicYear: params.academicYear || '2026',
+    studentId: rawStudentId,
+    petSpeciesId: params.petSpeciesId,
+    hatchClicks: 0,
+    isHatched: false, // Reset to false so newly adopted pet starts with 3-tap egg hatching ritual
+    updatedAt: nowIso,
+  });
+
+  await setDoc(doc(db, 'sahsiah_student_accounts', accountDocId), payload, { merge: true });
+}
+
+/**
+ * Real-time persistence for each tap on the pet egg (hatchClicks: 1..3) and hatching completion (isHatched: true).
+ * Immediately writes to sahsiah_student_accounts/YCC3404_${studentId} with { merge: true }.
+ */
+export async function recordStudentEggTap(params: {
+  schoolCode: string;
+  academicYear?: string;
+  studentId: string;
+  accountId?: string;
+  hatchClicks: number;
+  accountSnapshot?: Partial<SahsiahStudentAccount>;
+}): Promise<void> {
+  const sc = String(params.schoolCode || 'YCC3404').trim().toUpperCase() || 'YCC3404';
+  const rawStudentId = extractRawStudentId(sc, params.studentId);
+  const accountDocId = getCanonicalSahsiahDocId(sc, rawStudentId);
+  const clicks = Math.min(3, Math.max(0, Number(params.hatchClicks || 0)));
+  const isHatched = clicks >= 3;
+  const nowIso = new Date().toISOString();
+
+  const payload = deepSanitizeFirestore({
+    ...(params.accountSnapshot || {}),
+    id: accountDocId,
+    schoolCode: sc,
+    academicYear: params.academicYear || '2026',
+    studentId: rawStudentId,
+    hatchClicks: clicks,
+    isHatched,
+    updatedAt: nowIso,
+  });
+
+  await setDoc(doc(db, 'sahsiah_student_accounts', accountDocId), payload, { merge: true });
 }
 
 export async function completeStudentPetHatching(params: {
@@ -847,19 +1108,16 @@ export async function completeStudentPetHatching(params: {
   academicYear: string;
   studentId: string;
   accountId?: string;
+  accountSnapshot?: Partial<SahsiahStudentAccount>;
 }): Promise<void> {
-  const cleanStudentId = String(params.studentId).replace(/[^a-zA-Z0-9_-]/g, '_');
-  const accountDocId =
-    params.accountId ||
-    scopedDocId(params.schoolCode, `sahsiah_${params.academicYear}_${cleanStudentId}`);
-  await setDoc(
-    doc(db, 'sahsiah_student_accounts', accountDocId),
-    deepSanitizeFirestore({
-      isHatched: true,
-      updatedAt: new Date().toISOString(),
-    }),
-    { merge: true }
-  );
+  await recordStudentEggTap({
+    schoolCode: params.schoolCode,
+    academicYear: params.academicYear,
+    studentId: params.studentId,
+    accountId: params.accountId,
+    hatchClicks: 3,
+    accountSnapshot: params.accountSnapshot,
+  });
 }
 
 // Spend syilingInteraksi on one of the 5 Pet Interactions (NEVER deducts skorEvolusi)
@@ -887,13 +1145,14 @@ export async function executePetInteraction(params: {
     PET_INTERACTIONS_5.find((i) => i.type === interactionType || i.id === interactionType) ||
     PET_INTERACTIONS_5[0];
 
+  const sc =
+    String(params.schoolCode || params.account?.schoolCode || 'YCC3404')
+      .trim()
+      .toUpperCase() || 'YCC3404';
   let account = params.account;
-  if (!account && params.schoolCode && params.studentId) {
-    const cleanStudentId = String(params.studentId).replace(/[^a-zA-Z0-9_-]/g, '_');
-    const accountDocId = scopedDocId(
-      params.schoolCode,
-      `sahsiah_${params.academicYear || '2026'}_${cleanStudentId}`
-    );
+  if (!account && params.studentId) {
+    const rawSid = extractRawStudentId(sc, params.studentId);
+    const accountDocId = getCanonicalSahsiahDocId(sc, rawSid);
     const snap = await getDoc(doc(db, 'sahsiah_student_accounts', accountDocId));
     if (snap.exists()) {
       account = snap.data() as SahsiahStudentAccount;
@@ -924,21 +1183,23 @@ export async function executePetInteraction(params: {
   const nowIso = new Date().toISOString();
   const nextCoins = Number(Math.max(0, account.syilingInteraksi - meta.costCoins).toFixed(2));
 
-  const cleanStudentId = String(account.studentId || account.studentName).replace(
-    /[^a-zA-Z0-9_-]/g,
-    '_'
+  const rawStudentId = extractRawStudentId(
+    sc,
+    String(params.studentId || account.studentId || account.studentName)
   );
-  const accountDocId =
-    account.id ||
-    scopedDocId(account.schoolCode, `sahsiah_${account.academicYear}_${cleanStudentId}`);
+  const accountDocId = getCanonicalSahsiahDocId(sc, rawStudentId);
   const txDocId = scopedDocId(
-    account.schoolCode,
-    `pet_int_${account.academicYear}_${cleanStudentId}_${Date.now()}`
+    sc,
+    `pet_int_${account.academicYear || '2026'}_${rawStudentId}_${Date.now()}`
   );
 
   const updatedAcc: SahsiahStudentAccount = {
     ...account,
     id: accountDocId,
+    schoolCode: sc,
+    studentId: rawStudentId,
+    isHatched: true,
+    hatchClicks: 3,
     syilingInteraksi: nextCoins, // Only coins deducted; skorEvolusi remains 100% intact!
     lastInteractionType: interactionType,
     lastInteractionBubbleZh: randomBubble.zh,
@@ -949,9 +1210,9 @@ export async function executePetInteraction(params: {
 
   const txRecord: SahsiahTransaction = {
     id: txDocId,
-    schoolCode: account.schoolCode,
-    academicYear: account.academicYear,
-    studentId: account.studentId,
+    schoolCode: sc,
+    academicYear: account.academicYear || '2026',
+    studentId: rawStudentId,
     studentName: account.studentName,
     className: account.className,
     txType: 'PET_INTERACTION',
@@ -966,7 +1227,7 @@ export async function executePetInteraction(params: {
     skorAfter: account.skorEvolusi,
     coinsAfter: nextCoins,
     sourceModule: 'TV_KELAS',
-    recordedByUid: params.actorUid || account.studentId,
+    recordedByUid: params.actorUid || rawStudentId,
     recordedByName: params.actorName || account.studentName,
     createdAt: nowIso,
   };
@@ -1016,6 +1277,7 @@ export async function triggerWholeClassCelebration(params: {
   recordedByName?: string;
 }): Promise<number> {
   const nowIso = new Date().toISOString();
+  const sc = String(params.schoolCode || 'YCC3404').trim().toUpperCase() || 'YCC3404';
   const actorUid = params.recordedByUid || params.actorUid || 'GURU_KELAS';
   const actorName = params.recordedByName || params.actorName || 'Guru Kelas';
   const noteText = params.reasonZh || params.reasonNote || '';
@@ -1023,17 +1285,14 @@ export async function triggerWholeClassCelebration(params: {
   let targetAccounts: SahsiahStudentAccount[] = [];
   if (params.students && params.students.length > 0) {
     targetAccounts = params.students.map((st) => {
-      const cleanId = String(st.studentId || st.noKp || st.studentName).replace(
-        /[^a-zA-Z0-9_-]/g,
-        '_'
-      );
+      const rawSid = extractRawStudentId(sc, String(st.studentId || st.noKp || st.studentName));
       return (
         params.accountsMap?.get(st.studentId) ||
-        params.accountsMap?.get(cleanId) ||
+        params.accountsMap?.get(rawSid) ||
         buildDefaultStudentAccount({
-          schoolCode: params.schoolCode,
+          schoolCode: sc,
           academicYear: params.academicYear,
-          studentId: st.studentId,
+          studentId: rawSid,
           studentName: st.studentName,
           noKp: st.noKp,
           className: st.className || params.className,
@@ -1047,7 +1306,7 @@ export async function triggerWholeClassCelebration(params: {
       .map((d) => ({ id: d.id, ...(d.data() as any) } as SahsiahStudentAccount))
       .filter(
         (a) =>
-          belongsToSchool(a, params.schoolCode) &&
+          belongsToSchool(a, sc) &&
           (!a.academicYear || String(a.academicYear) === params.academicYear) &&
           normalizeSahsiahClassName(a).toLowerCase() === params.className.toLowerCase()
       );
@@ -1055,20 +1314,15 @@ export async function triggerWholeClassCelebration(params: {
 
   let count = 0;
   for (const existing of targetAccounts) {
-    const cleanStudentId = String(existing.studentId || existing.studentName).replace(
-      /[^a-zA-Z0-9_-]/g,
-      '_'
+    const rawStudentId = extractRawStudentId(
+      sc,
+      String(existing.studentId || existing.studentName)
     );
-    const accountDocId =
-      existing.id ||
-      scopedDocId(
-        params.schoolCode,
-        `sahsiah_${params.academicYear}_${cleanStudentId}`
-      );
+    const accountDocId = getCanonicalSahsiahDocId(sc, rawStudentId);
     const nextCoins = Number(((existing.syilingInteraksi ?? 2) + 0.5).toFixed(2));
     const txDocId = scopedDocId(
-      params.schoolCode,
-      `cel_${params.academicYear}_${cleanStudentId}_${Date.now()}`
+      sc,
+      `cel_${params.academicYear}_${rawStudentId}_${Date.now()}`
     );
 
     const titleMs = noteText
@@ -1084,6 +1338,8 @@ export async function triggerWholeClassCelebration(params: {
         deepSanitizeFirestore({
           ...existing,
           id: accountDocId,
+          schoolCode: sc,
+          studentId: rawStudentId,
           syilingInteraksi: nextCoins,
           lastInteractionBubbleZh: '🎉 全班集体庆祝！获得老师奖赏 +0.5 枚爱心币！',
           lastInteractionBubbleMs: '🎉 Sambutan Kelas! Menerima ganjaran +0.5 Syiling Interaksi!',
@@ -1096,9 +1352,9 @@ export async function triggerWholeClassCelebration(params: {
         doc(db, 'sahsiah_transactions', txDocId),
         deepSanitizeFirestore({
           id: txDocId,
-          schoolCode: params.schoolCode,
+          schoolCode: sc,
           academicYear: params.academicYear,
-          studentId: existing.studentId,
+          studentId: rawStudentId,
           studentName: existing.studentName.toUpperCase(),
           className: existing.className || params.className,
           txType: 'CLASS_CELEBRATION',
@@ -1155,6 +1411,7 @@ export async function applyThreeWeekZeroViolationRehab(params: {
       );
   }
 
+  const sc = String(params.schoolCode || 'YCC3404').trim().toUpperCase() || 'YCC3404';
   const studentNames: string[] = [];
 
   for (const acc of accountsList) {
@@ -1164,12 +1421,13 @@ export async function applyThreeWeekZeroViolationRehab(params: {
     const daysSinceRehab = lastRehabMs > 0 ? now - lastRehabMs : TWENTY_ONE_DAYS_MS + 1;
 
     if (daysSinceDemerit >= TWENTY_ONE_DAYS_MS && daysSinceRehab >= TWENTY_ONE_DAYS_MS) {
-      const cleanStudentId = String(acc.studentId || acc.studentName).replace(
-        /[^a-zA-Z0-9_-]/g,
-        '_'
+      const rawStudentId = extractRawStudentId(
+        sc,
+        String(acc.studentId || acc.studentName)
       );
-      const sourceEventId = `rehab3w_${params.academicYear}_b${currentTriWeekBucket}_${cleanStudentId}`;
-      const txDocId = scopedDocId(params.schoolCode, sourceEventId);
+      const accountDocId = getCanonicalSahsiahDocId(sc, rawStudentId);
+      const sourceEventId = `rehab3w_${params.academicYear}_b${currentTriWeekBucket}_${rawStudentId}`;
+      const txDocId = scopedDocId(sc, sourceEventId);
 
       const existingTx = await getDoc(doc(db, 'sahsiah_transactions', txDocId)).catch(() => null);
       if (existingTx && existingTx.exists()) continue;
@@ -1183,9 +1441,12 @@ export async function applyThreeWeekZeroViolationRehab(params: {
 
       await Promise.all([
         setDoc(
-          doc(db, 'sahsiah_student_accounts', acc.id),
+          doc(db, 'sahsiah_student_accounts', accountDocId),
           deepSanitizeFirestore({
             ...acc,
+            id: accountDocId,
+            schoolCode: sc,
+            studentId: rawStudentId,
             skorEvolusi: nextSkor,
             syilingInteraksi: nextCoins,
             lastRehabRewardAt: nowIso,
@@ -1197,9 +1458,9 @@ export async function applyThreeWeekZeroViolationRehab(params: {
           doc(db, 'sahsiah_transactions', txDocId),
           deepSanitizeFirestore({
             id: txDocId,
-            schoolCode: params.schoolCode,
+            schoolCode: sc,
             academicYear: params.academicYear,
-            studentId: acc.studentId,
+            studentId: rawStudentId,
             studentName: acc.studentName,
             className: acc.className,
             txType: 'REHAB_3_WEEKS',

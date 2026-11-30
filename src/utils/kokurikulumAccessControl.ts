@@ -89,20 +89,38 @@ export function useKokurikulumAccessControl(
       )
     );
 
+    let primaryMysgDocs: any[] = [];
+    let legacyConfigDocs: any[] = [];
+    const emitMysg = () => {
+      setMysgAssignments(primaryMysgDocs.length > 0 ? primaryMysgDocs : legacyConfigDocs);
+      setLoading(false);
+    };
+
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'mysg_catalog'),
+        (snap) => {
+          primaryMysgDocs = snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as any) }))
+            .filter((d) => belongsToSchool(d, resolvedSchoolCode));
+          emitMysg();
+        },
+        () => setLoading(false)
+      )
+    );
+
     unsubs.push(
       onSnapshot(
         collection(db, 'school_config'),
         (snap) => {
-          setMysgAssignments(
-            snap.docs
-              .map((d) => ({ id: d.id, ...(d.data() as any) }))
-              .filter(
-                (d) =>
-                  (d.id.startsWith('mysg_catalog_') || d.type === 'MYSG_JAWATANKUASA_V5') &&
-                  belongsToSchool(d, resolvedSchoolCode)
-              )
-          );
-          setLoading(false);
+          legacyConfigDocs = snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as any) }))
+            .filter(
+              (d) =>
+                (d.id.startsWith('mysg_catalog_') || d.type === 'MYSG_JAWATANKUASA_V5') &&
+                belongsToSchool(d, resolvedSchoolCode)
+            );
+          emitMysg();
         },
         () => setLoading(false)
       )

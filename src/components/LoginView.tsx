@@ -1,7 +1,10 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   signInWithEmailAndPassword, 
   createUserWithEmailAndPassword,
+  signInAnonymously,
+  GoogleAuthProvider,
+  signInWithPopup,
   updateProfile,
   sendPasswordResetEmail,
   setPersistence,
@@ -34,6 +37,9 @@ import { SchoolLogo } from './SchoolLogo';
 import { DEFAULT_SCHOOL_CODE, resolveRecordSchoolCode } from '../utils/schoolTenant';
 import { deepSanitizeFirestore } from '../utils/sanitizeFirestore';
 
+export const ACCESS_DENIED_NOT_SCHOOL_MEMBER =
+  'Akses Ditolak: Bukan Warga SJK(C) Chung Hua Balingian';
+
 interface LoginViewProps {
   schoolSettings: SchoolSettings | null;
   onLoginSuccess: () => void;
@@ -55,13 +61,38 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [tvPassword, setTvPassword] = useState<string>('12345678');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(() => {
+    if (typeof window !== 'undefined') {
+      const denied = sessionStorage.getItem('isepadu_auth_denied_msg');
+      if (denied) {
+        sessionStorage.removeItem('isepadu_auth_denied_msg');
+        return denied;
+      }
+    }
+    return null;
+  });
   const [resetStatus, setResetStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [sendingReset, setSendingReset] = useState(false);
   const [showInstallModal, setShowInstallModal] = useState(false);
 
+  // Pick up any forced-logout access denied message from App.tsx verification
+  useEffect(() => {
+    const checkDeniedMsg = () => {
+      if (typeof window === 'undefined') return;
+      const denied = sessionStorage.getItem('isepadu_auth_denied_msg');
+      if (denied) {
+        sessionStorage.removeItem('isepadu_auth_denied_msg');
+        setErrorMsg(denied);
+        setLoading(false);
+      }
+    };
+    checkDeniedMsg();
+    const timer = setInterval(checkDeniedMsg, 400);
+    return () => clearInterval(timer);
+  }, []);
+
   // Switch off legacy one-time setup form if school settings exist
-  React.useEffect(() => {
+  useEffect(() => {
     if (schoolSettings && isSetupMode) {
       setIsSetupMode(false);
     }
@@ -75,7 +106,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [principalEmail, setPrincipalEmail] = useState('');
   const [principalPassword, setPrincipalPassword] = useState('');
 
-  // Handle Student IC Login (Password fixed to 12345678 + Auto-Provisioning against student_master)
+  // Handle Student IC Login (Real Email/Password Auth ONLY, never anonymous + Verified against student_master/students)
   const handleStudentLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
@@ -92,15 +123,30 @@ export const LoginView: React.FC<LoginViewProps> = ({
       return;
     }
 
+    if (typeof window !== 'undefined') {
+      sessionStorage.removeItem('isepadu_tv_kelas_active');
+      sessionStorage.removeItem('isepadu_tv_kelas_class');
+    }
+
     const mappedStudentEmail = `${cleanedIc.toLowerCase()}@murid.sjkcchb.edu.my`;
 
     const verifyAndProvisionStudentProfile = async (uid: string) => {
-      // Check if /users/{uid} already exists with role == 'murid'
       const userDocRef = doc(db, 'users', uid);
       const existingSnap = await getDoc(userDocRef).catch(() => null);
       if (existingSnap && existingSnap.exists()) {
         const existingData = existingSnap.data();
-        if (existingData?.role === 'murid' || existingData?.role === 'student') {
+        const roleUpper = String(existingData?.role || '').toUpperCase();
+        if (
+          (roleUpper === 'MURID' || roleUpper === 'STUDENT') &&
+          (existingData?.schoolCode === 'YCC3404' || !existingData?.schoolCode)
+        ) {
+          if (existingData?.schoolCode !== 'YCC3404' || existingData?.role !== 'MURID') {
+            await setDoc(
+              userDocRef,
+              { schoolCode: 'YCC3404', role: 'MURID', active: true, updatedAt: serverTimestamp() },
+              { merge: true }
+            ).catch(() => {});
+          }
           return true;
         }
       }
@@ -123,7 +169,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
             .trim()
             .toUpperCase();
           if (docIc && docIc === cleanedIc && !isInactiveStatus(data.studyStatus || data.status)) {
-            matchedDocId = d.id;
+            matchedDocId = String(data.student_id || data.studentId || d.id).trim();
             matchedStudentData = data;
             break;
           }
@@ -143,7 +189,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
               .trim()
               .toUpperCase();
             if (docIc && docIc === cleanedIc && !isInactiveStatus(data.studyStatus || data.status)) {
-              matchedDocId = data.student_id || d.id;
+              matchedDocId = String(data.student_id || data.studentId || d.id).trim();
               matchedStudentData = data;
               break;
             }
@@ -157,7 +203,15 @@ export const LoginView: React.FC<LoginViewProps> = ({
         return false;
       }
 
-      const resolvedSchoolCode = resolveRecordSchoolCode(matchedStudentData) || schoolSettings?.schoolCode || DEFAULT_SCHOOL_CODE;
+      const resolvedSchoolCode =
+        resolveRecordSchoolCode(matchedStudentData) ||
+        schoolSettings?.schoolCode ||
+        DEFAULT_SCHOOL_CODE ||
+        'YCC3404';
+      if (resolvedSchoolCode !== 'YCC3404') {
+        return false;
+      }
+
       const studentClassName =
         matchedStudentData.currentClass ||
         matchedStudentData.className ||
@@ -167,7 +221,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
       const studentProfilePayload = deepSanitizeFirestore({
         uid,
         email: mappedStudentEmail,
-        role: 'murid',
+        role: 'MURID',
         studentId: matchedDocId,
         student_id: matchedStudentData.student_id || matchedDocId,
         noKp: cleanedIc,
@@ -176,7 +230,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
         name: matchedStudentData.name || 'Murid',
         className: studentClassName,
         class_assigned: studentClassName,
-        schoolCode: resolvedSchoolCode,
+        schoolCode: 'YCC3404',
         active: true,
         isPreRegistered: false,
         createdAt: serverTimestamp(),
@@ -189,12 +243,15 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
     try {
       setLoading(true);
+      if (auth.currentUser?.isAnonymous) {
+        await signOut(auth).catch(() => {});
+      }
       try {
         const signInCred = await signInWithEmailAndPassword(auth, mappedStudentEmail, '12345678');
         const verified = await verifyAndProvisionStudentProfile(signInCred.user.uid);
         if (!verified) {
           await signOut(auth).catch(() => {});
-          setErrorMsg('No. MyKid tidak dijumpai dalam rekod sekolah');
+          setErrorMsg(ACCESS_DENIED_NOT_SCHOOL_MEMBER);
           return;
         }
         onLoginSuccess();
@@ -215,13 +272,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
           signInErr?.code === 'auth/invalid-credential' ||
           isStorageQuotaError
         ) {
-          // First-time student login: create Auth session, check student_master, rollback if not found
+          // First-time student login: create real Email/Password Auth session, check student_master, rollback & signOut if not found
           const createCred = await createUserWithEmailAndPassword(auth, mappedStudentEmail, '12345678');
           const matchedAndSaved = await verifyAndProvisionStudentProfile(createCred.user.uid);
           if (!matchedAndSaved) {
             await createCred.user.delete().catch(() => {});
             await signOut(auth).catch(() => {});
-            setErrorMsg('No. MyKid tidak dijumpai dalam rekod sekolah');
+            setErrorMsg(ACCESS_DENIED_NOT_SCHOOL_MEMBER);
             return;
           }
           onLoginSuccess();
@@ -234,14 +291,14 @@ export const LoginView: React.FC<LoginViewProps> = ({
       if (err?.code === 'auth/wrong-password') {
         setErrorMsg('Kata laluan murid tidak sah. Sila gunakan kata laluan rasmi sekolah: 12345678');
       } else {
-        setErrorMsg('No. MyKid tidak dijumpai dalam rekod sekolah');
+        setErrorMsg(ACCESS_DENIED_NOT_SCHOOL_MEMBER);
       }
     } finally {
       setLoading(false);
     }
   };
 
-  // Handle Classroom TV Account Login (📺 Portal Kelas / TV Kelas — Password fixed to 12345678)
+  // Handle Classroom TV Account Login (📺 Portal Kelas / TV Kelas — ONLY channel permitted to use signInAnonymously after password 12345678)
   const handlePortalKelasTVLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
@@ -252,53 +309,51 @@ export const LoginView: React.FC<LoginViewProps> = ({
       return;
     }
 
-    const activeCode = (schoolSettings?.schoolCode || DEFAULT_SCHOOL_CODE).toLowerCase();
-    const cleanClassSlug = tvClassSelection.toLowerCase().replace(/[^a-z0-9]/g, '');
-    const mappedTvEmail = `tv.${cleanClassSlug}.${activeCode}@tvkelas.sjkcchb.edu.my`;
-
-    const provisionTvProfile = async (uid: string) => {
-      const userDocRef = doc(db, 'users', uid);
-      const tvPayload = deepSanitizeFirestore({
-        uid,
-        email: mappedTvEmail,
-        role: 'portal_kelas',
-        name: `TV Kelas — ${tvClassSelection}`,
-        className: tvClassSelection,
-        class_assigned: tvClassSelection,
-        schoolCode: schoolSettings?.schoolCode || DEFAULT_SCHOOL_CODE,
-        active: true,
-        isPreRegistered: false,
-        updatedAt: serverTimestamp(),
-      });
-      await setDoc(userDocRef, tvPayload, { merge: true });
-    };
+    if (typeof window !== 'undefined') {
+      sessionStorage.setItem('isepadu_tv_kelas_active', '1');
+      sessionStorage.setItem('isepadu_tv_kelas_class', tvClassSelection);
+    }
 
     try {
       setLoading(true);
-      try {
-        const signInCred = await signInWithEmailAndPassword(auth, mappedTvEmail, '12345678');
-        await provisionTvProfile(signInCred.user.uid);
-        onLoginSuccess();
-        return;
-      } catch (signInErr: any) {
-        const isStorageQuotaError =
-          signInErr?.code === 'auth/internal-error' ||
-          String(signInErr?.message || '').toLowerCase().includes('transaction was aborted') ||
-          String(signInErr?.message || '').toLowerCase().includes('file_error_no_space') ||
-          String(signInErr?.message || '').toLowerCase().includes('indexeddb');
-
-        if (isStorageQuotaError) {
-          await setPersistence(auth, inMemoryPersistence);
-        }
-
-        const createCred = await createUserWithEmailAndPassword(auth, mappedTvEmail, '12345678');
-        await provisionTvProfile(createCred.user.uid);
-        onLoginSuccess();
-        return;
+      // If a non-anonymous user was signed in previously, sign out first so Portal Kelas runs strictly in the restricted anonymous channel
+      if (auth.currentUser && !auth.currentUser.isAnonymous) {
+        await signOut(auth).catch(() => {});
       }
+      if (!auth.currentUser) {
+        await signInAnonymously(auth);
+      }
+      onLoginSuccess();
     } catch (err: any) {
-      console.error('TV Kelas sign in error:', err);
-      setErrorMsg('Gagal membuka Portal Kelas (TV Kelas). Sila cuba lagi.');
+      console.error('TV Kelas anonymous sign in error:', err);
+      setErrorMsg('Gagal membuka Portal Kelas (TV Kelas). Sila pastikan Anonymous Auth diaktifkan.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Handle Google Real-Name Login for Teachers & Principals (verified against users/YCC3404 in App.tsx)
+  const handleGoogleLogin = async () => {
+    setErrorMsg(null);
+    setResetStatus(null);
+    if (typeof window !== 'undefined') {
+      sessionStorage.removeItem('isepadu_tv_kelas_active');
+      sessionStorage.removeItem('isepadu_tv_kelas_class');
+    }
+    try {
+      setLoading(true);
+      if (auth.currentUser?.isAnonymous) {
+        await signOut(auth).catch(() => {});
+      }
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      await signInWithPopup(auth, provider);
+      onLoginSuccess();
+    } catch (err: any) {
+      console.error('Google sign in error:', err);
+      if (err?.code !== 'auth/popup-closed-by-user') {
+        setErrorMsg(`Log masuk Google gagal: ${err?.message || 'Sila gunakan emel & kata laluan.'}`);
+      }
     } finally {
       setLoading(false);
     }
@@ -337,7 +392,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
     }
   };
 
-  // Handle Standard Login OR New Account Sign-Up (proceeds to School Onboarding if unregistered)
+  // Handle Real-Name Email/Password Login for Teachers & Principals (verified against users/${uid} with schoolCode: 'YCC3404' in App.tsx)
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
@@ -353,8 +408,16 @@ export const LoginView: React.FC<LoginViewProps> = ({
       return;
     }
 
+    if (typeof window !== 'undefined') {
+      sessionStorage.removeItem('isepadu_tv_kelas_active');
+      sessionStorage.removeItem('isepadu_tv_kelas_class');
+    }
+
     try {
       setLoading(true);
+      if (auth.currentUser?.isAnonymous) {
+        await signOut(auth).catch(() => {});
+      }
       if (isRegisterAccountMode) {
         const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
         if (fullName.trim()) {
@@ -363,8 +426,22 @@ export const LoginView: React.FC<LoginViewProps> = ({
         onLoginSuccess();
         return;
       }
-      await signInWithEmailAndPassword(auth, cleanEmail, password);
-      onLoginSuccess();
+      try {
+        await signInWithEmailAndPassword(auth, cleanEmail, password);
+        onLoginSuccess();
+        return;
+      } catch (signInErr: any) {
+        // If a pre-registered teacher/principal logs in for the first time with default password, create the Firebase Auth user so App.tsx can verify users/${uid} against YCC3404 roster
+        if (
+          (signInErr?.code === 'auth/user-not-found' || signInErr?.code === 'auth/invalid-credential') &&
+          password === '12345678'
+        ) {
+          await createUserWithEmailAndPassword(auth, cleanEmail, password);
+          onLoginSuccess();
+          return;
+        }
+        throw signInErr;
+      }
     } catch (err: any) {
       console.error('Sign in error:', err);
 
@@ -399,17 +476,17 @@ export const LoginView: React.FC<LoginViewProps> = ({
       if (err.code === 'auth/email-already-in-use') {
         msg = 'E-mel ini telah didaftarkan. Sila gunakan tab "Log Masuk" untuk memasuki sistem.';
       } else if (err.code === 'auth/operation-not-allowed') {
-        msg = '⚠️ Firebase 控制台尚未启用【电子邮件/密码】登录方式！\n\n请前往 Firebase 控制台：\nAuthentication ➜ Sign-in method ➜ 点击「Email/Password」➜ 切换为「启用 (Enable)」并保存。';
+        msg = '⚠️ Firebase 控制台尚未启用【电子邮件/密码】登录方式！';
       } else if (err.code === 'auth/user-not-found' || err.code === 'auth/invalid-credential') {
-        msg = '⚠️ E-mel atau kata laluan tidak sah (auth/invalid-credential).\n\n💡 Petunjuk Sistem:\n1. Bagi kakitangan sedia ada, kata laluan asal piawai ialah: 12345678.\n2. Bagi sekolah baharu atau pengguna kali pertama, sila klik tab "Daftar Akaun / Sekolah Baharu" di atas.';
+        msg = `${ACCESS_DENIED_NOT_SCHOOL_MEMBER} (E-mel atau kata laluan tidak sah)`;
       } else if (err.code === 'auth/wrong-password') {
-        msg = '密码错误，请输入本系统独立密码（Kata laluan asal piawai: 12345678）。\n(Kata laluan salah. Sila masukkan kata laluan sistem ini.)';
+        msg = '密码错误，请输入本系统独立密码（Kata laluan asal piawai: 12345678）。';
       } else if (err.code === 'auth/too-many-requests') {
-        msg = '登录尝试次数过多，请稍候再试。\n(Terlalu banyak percubaan log masuk. Sila cuba sebentar lagi.)';
+        msg = '登录尝试次数过多，请稍候再试。';
       } else if (err.code === 'auth/network-request-failed') {
-        msg = '网络连接失败，请检查网络连接。\n(Gagal menyambung ke pelayan. Sila periksa internet.)';
+        msg = '网络连接失败，请检查网络连接。';
       } else if (err.code === 'auth/internal-error') {
-        msg = 'Pelayar anda mengalami masalah storan sementara (IndexedDB). Sila segarkan semula halaman (Refresh) atau gunakan mod inkognito.';
+        msg = 'Pelayar anda mengalami masalah storan sementara (IndexedDB). Sila segarkan semula halaman (Refresh).';
       }
       setErrorMsg(msg);
     } finally {
@@ -906,6 +983,16 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     <span>{isRegisterAccountMode ? 'Daftar Akaun & Teruskan Persediaan Sekolah' : '登录出勤系统 / Log Masuk'}</span>
                   </>
                 )}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleGoogleLogin}
+                disabled={loading}
+                className="w-full py-2.5 px-4 bg-slate-950 hover:bg-slate-800/90 border border-slate-700 text-slate-200 font-semibold text-xs rounded-xl transition disabled:opacity-50 flex items-center justify-center space-x-2"
+              >
+                <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                <span>Log Masuk dengan Google (DELIMa / Gmail Rasmi)</span>
               </button>
             </form>
           ) : (

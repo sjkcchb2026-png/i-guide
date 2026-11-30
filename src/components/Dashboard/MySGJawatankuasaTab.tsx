@@ -637,16 +637,24 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
     try {
       const resolvedSchoolCode = (activeSchoolCode || 'YCC3404').trim() || 'YCC3404';
       const sourceSlug = sourceYear.replace(/\//g, '-');
-      const catalogDocId = `mysg_catalog_${resolvedSchoolCode}_${sourceSlug}`;
+      const mysgPrimaryId = `${resolvedSchoolCode}_${sourceSlug}`;
+      const legacyConfigId = `mysg_catalog_${resolvedSchoolCode}_${sourceSlug}`;
       const govDocId = scopedDocId(resolvedSchoolCode, `mysg_jawatankuasa_${sourceSlug}`);
 
-      const [configSnap, govSnap] = await Promise.all([
-        getDoc(doc(db, 'school_config', catalogDocId)).catch(() => null),
+      const [primarySnap, configSnap, govSnap] = await Promise.all([
+        getDoc(doc(db, 'mysg_catalog', mysgPrimaryId)).catch(() => null),
+        getDoc(doc(db, 'school_config', legacyConfigId)).catch(() => null),
         getDoc(doc(db, 'school_governance', govDocId)).catch(() => null),
       ]);
 
       let sourceItems: MySGJawatankuasaItem[] | null = null;
       if (
+        primarySnap?.exists() &&
+        Array.isArray(primarySnap.data()?.items) &&
+        primarySnap.data().items.length > 0
+      ) {
+        sourceItems = primarySnap.data().items as MySGJawatankuasaItem[];
+      } else if (
         configSnap?.exists() &&
         Array.isArray(configSnap.data()?.items) &&
         configSnap.data().items.length > 0
@@ -659,13 +667,17 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
       ) {
         sourceItems = govSnap.data().items as MySGJawatankuasaItem[];
       } else if (sourceYear === '2026') {
+        const altPrimaryId = `${resolvedSchoolCode}_2026-2027`;
         const altConfigId = `mysg_catalog_${resolvedSchoolCode}_2026-2027`;
         const altGovId = scopedDocId(resolvedSchoolCode, 'mysg_jawatankuasa_2026-2027');
-        const [altConfigSnap, altSnap] = await Promise.all([
+        const [altPrimarySnap, altConfigSnap, altSnap] = await Promise.all([
+          getDoc(doc(db, 'mysg_catalog', altPrimaryId)).catch(() => null),
           getDoc(doc(db, 'school_config', altConfigId)).catch(() => null),
           getDoc(doc(db, 'school_governance', altGovId)).catch(() => null),
         ]);
-        if (altConfigSnap?.exists() && Array.isArray(altConfigSnap.data()?.items)) {
+        if (altPrimarySnap?.exists() && Array.isArray(altPrimarySnap.data()?.items)) {
+          sourceItems = altPrimarySnap.data().items as MySGJawatankuasaItem[];
+        } else if (altConfigSnap?.exists() && Array.isArray(altConfigSnap.data()?.items)) {
           sourceItems = altConfigSnap.data().items as MySGJawatankuasaItem[];
         } else if (altSnap?.exists() && Array.isArray(altSnap.data()?.items)) {
           sourceItems = altSnap.data().items as MySGJawatankuasaItem[];
@@ -711,15 +723,16 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
       const resolvedSchoolCode = (activeSchoolCode || 'YCC3404').trim() || 'YCC3404';
       const ay = (effectiveSession || '2026').trim();
       const aySlug = ay.replace(/\//g, '-');
-      const catalogDocId = `mysg_catalog_${resolvedSchoolCode}_${aySlug}`;
+      const mysgPrimaryDocId = `${resolvedSchoolCode}_${aySlug}`;
+      const legacyConfigDocId = `mysg_catalog_${resolvedSchoolCode}_${aySlug}`;
       const govDocId = scopedDocId(resolvedSchoolCode, `mysg_jawatankuasa_${aySlug}`);
       const nowIso = new Date().toISOString();
 
       const normalizedItems = normalizeMySGItemsJKAhli(items);
 
       const payload = deepSanitizeFirestore({
-        id: catalogDocId,
-        schoolCode: resolvedSchoolCode,
+        id: mysgPrimaryDocId,
+        schoolCode: 'YCC3404',
         academicYear: ay,
         sesi: aySlug,
         type: 'MYSG_JAWATANKUASA_V5',
@@ -728,15 +741,22 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
         updatedAt: nowIso,
       });
 
-      // 1. Primary SSOT save to authorized `school_config` collection (`mysg_catalog_${schoolCode}_${sesi}`)
-      await setDoc(doc(db, 'school_config', catalogDocId), payload, { merge: true });
+      // 1. Primary SSOT save to `mysg_catalog/YCC3404_${sesi}` (with schoolCode: 'YCC3404')
+      await setDoc(doc(db, 'mysg_catalog', mysgPrimaryDocId), payload, { merge: true });
 
-      // Mirror to `school_governance` as best-effort secondary copy
-      await setDoc(
-        doc(db, 'school_governance', govDocId),
-        { ...payload, id: govDocId, schoolCode: resolvedSchoolCode },
-        { merge: true }
-      ).catch((e) => console.warn('Mirror school_governance notice:', e));
+      // Mirror to `school_config` and `school_governance` as best-effort secondary copies
+      await Promise.all([
+        setDoc(
+          doc(db, 'school_config', legacyConfigDocId),
+          { ...payload, id: legacyConfigDocId, schoolCode: 'YCC3404' },
+          { merge: true }
+        ).catch(() => null),
+        setDoc(
+          doc(db, 'school_governance', govDocId),
+          { ...payload, id: govDocId, schoolCode: 'YCC3404' },
+          { merge: true }
+        ).catch(() => null),
+      ]);
 
       // 2. Sync to `governance_assignments` strictly scoped to `academicYear === ay` & `schoolCode`
       try {
@@ -943,7 +963,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
         await logAuditTrail(
           'UPDATE',
           3,
-          catalogDocId,
+          mysgPrimaryDocId,
           `Simpan & Segerak 4-Arah Katalog JR & JK MySG Sesi ${ay} (${totalPenyelarasAssigned} JR, ${groupedJKCommittees.length} JK Induk, ${totalAhliAssigned} AJK)`
         ).catch(() => null);
       }
@@ -954,7 +974,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
 
       setBanner({
         type: 'success',
-        text: `Berjaya menyimpan & menyegerakkan ${totalPenyelarasAssigned} Jawatan Rasmi (JR) & ${totalAhliAssigned} Ahli Jawatankuasa (JK) ke school_config (${catalogDocId}) bagi ${displaySchoolName} (Sesi ${ay})!`,
+        text: `Berjaya menyimpan & menyegerakkan ${totalPenyelarasAssigned} Jawatan Rasmi (JR) & ${totalAhliAssigned} Ahli Jawatankuasa (JK) ke mysg_catalog/${mysgPrimaryDocId} bagi ${displaySchoolName} (Sesi ${ay})!`,
       });
     } catch (err: any) {
       setBanner({

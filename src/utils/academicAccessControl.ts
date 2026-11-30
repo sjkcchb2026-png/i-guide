@@ -854,21 +854,24 @@ export async function resolveAcademicAccessControl(
   const cleanYear = String(academicYear || '2026').trim();
 
   try {
-    const [personnelSnap, allocSnap, classesSnap, ttScopedSnap, mysgSnap] = await Promise.all([
-      getDocs(query(collection(db, 'personnel'), where('schoolCode', '==', cleanSchool))).catch(
-        () => null
-      ),
-      getDocs(
-        query(collection(db, 'subject_allocations'), where('schoolCode', '==', cleanSchool))
-      ).catch(() => null),
-      getDocs(query(collection(db, 'classes'), where('schoolCode', '==', cleanSchool))).catch(
-        () => null
-      ),
-      getDoc(doc(db, 'school_timetables', `${cleanSchool}_${cleanYear}`)).catch(() => null),
-      getDoc(doc(db, 'school_config', `mysg_catalog_${cleanSchool}_${cleanYear.replace(/\//g, '-')}`)).catch(
-        () => null
-      ),
-    ]);
+    const cleanYearSlug = cleanYear.replace(/\//g, '-');
+    const [personnelSnap, allocSnap, classesSnap, ttScopedSnap, mysgPrimarySnap, mysgSnap] =
+      await Promise.all([
+        getDocs(query(collection(db, 'personnel'), where('schoolCode', '==', cleanSchool))).catch(
+          () => null
+        ),
+        getDocs(
+          query(collection(db, 'subject_allocations'), where('schoolCode', '==', cleanSchool))
+        ).catch(() => null),
+        getDocs(query(collection(db, 'classes'), where('schoolCode', '==', cleanSchool))).catch(
+          () => null
+        ),
+        getDoc(doc(db, 'school_timetables', `${cleanSchool}_${cleanYear}`)).catch(() => null),
+        getDoc(doc(db, 'mysg_catalog', `${cleanSchool}_${cleanYearSlug}`)).catch(() => null),
+        getDoc(doc(db, 'school_config', `mysg_catalog_${cleanSchool}_${cleanYearSlug}`)).catch(
+          () => null
+        ),
+      ]);
 
     let timetableDocData = ttScopedSnap?.exists() ? ttScopedSnap.data() : null;
     if (!timetableDocData) {
@@ -877,13 +880,18 @@ export async function resolveAcademicAccessControl(
     }
 
     let mysgAssignments: any[] = [];
-    if (mysgSnap?.exists() && Array.isArray(mysgSnap.data()?.items)) {
+    if (mysgPrimarySnap?.exists() && Array.isArray(mysgPrimarySnap.data()?.items)) {
+      mysgAssignments = mysgPrimarySnap.data()!.items;
+    } else if (mysgSnap?.exists() && Array.isArray(mysgSnap.data()?.items)) {
       mysgAssignments = mysgSnap.data()!.items;
     } else if (cleanYear !== '2026') {
-      const mysg2026Snap = await getDoc(
-        doc(db, 'school_config', `mysg_catalog_${cleanSchool}_2026`)
-      ).catch(() => null);
-      if (mysg2026Snap?.exists() && Array.isArray(mysg2026Snap.data()?.items)) {
+      const [mysgPrimary2026, mysg2026Snap] = await Promise.all([
+        getDoc(doc(db, 'mysg_catalog', `${cleanSchool}_2026`)).catch(() => null),
+        getDoc(doc(db, 'school_config', `mysg_catalog_${cleanSchool}_2026`)).catch(() => null),
+      ]);
+      if (mysgPrimary2026?.exists() && Array.isArray(mysgPrimary2026.data()?.items)) {
+        mysgAssignments = mysgPrimary2026.data()!.items;
+      } else if (mysg2026Snap?.exists() && Array.isArray(mysg2026Snap.data()?.items)) {
         mysgAssignments = mysg2026Snap.data()!.items;
       }
     }
@@ -930,13 +938,10 @@ export function useAcademicAccessControl(
     let active = true;
     setLoading(true);
 
-    // Subscribe to timetable & MySG assignments for live reactivity
+    const cleanYearSlug = cleanYear.replace(/\//g, '-');
+    // Subscribe to timetable & MySG assignments for live reactivity (`mysg_catalog/YCC3404_${sesi}`)
     const ttDocRef = doc(db, 'school_timetables', `${cleanSchool}_${cleanYear}`);
-    const mysgDocRef = doc(
-      db,
-      'school_config',
-      `mysg_catalog_${cleanSchool}_${cleanYear.replace(/\//g, '-')}`
-    );
+    const mysgDocRef = doc(db, 'mysg_catalog', `${cleanSchool}_${cleanYearSlug}`);
 
     const unsubTimetable = onSnapshot(
       ttDocRef,
@@ -968,10 +973,22 @@ export function useAcademicAccessControl(
         if (snap.exists() && Array.isArray(snap.data()?.items)) {
           setMysgAssignments(snap.data()!.items);
         } else {
-          const fallback2026 = await getDoc(
-            doc(db, 'school_config', `mysg_catalog_${cleanSchool}_2026`)
-          ).catch(() => null);
-          if (active && fallback2026?.exists() && Array.isArray(fallback2026.data()?.items)) {
+          const [legacyConfigSnap, fallbackPrimary2026, fallback2026] = await Promise.all([
+            getDoc(doc(db, 'school_config', `mysg_catalog_${cleanSchool}_${cleanYearSlug}`)).catch(
+              () => null
+            ),
+            getDoc(doc(db, 'mysg_catalog', `${cleanSchool}_2026`)).catch(() => null),
+            getDoc(doc(db, 'school_config', `mysg_catalog_${cleanSchool}_2026`)).catch(() => null),
+          ]);
+          if (active && legacyConfigSnap?.exists() && Array.isArray(legacyConfigSnap.data()?.items)) {
+            setMysgAssignments(legacyConfigSnap.data()!.items);
+          } else if (
+            active &&
+            fallbackPrimary2026?.exists() &&
+            Array.isArray(fallbackPrimary2026.data()?.items)
+          ) {
+            setMysgAssignments(fallbackPrimary2026.data()!.items);
+          } else if (active && fallback2026?.exists() && Array.isArray(fallback2026.data()?.items)) {
             setMysgAssignments(fallback2026.data()!.items);
           } else if (active) {
             setMysgAssignments([]);

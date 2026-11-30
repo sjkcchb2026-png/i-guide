@@ -162,22 +162,61 @@ export default function App() {
 
       setLoading(true);
       try {
+        const isTvSessionFlag =
+          typeof window !== 'undefined' &&
+          sessionStorage.getItem('isepadu_tv_kelas_active') === '1';
+
+        // Strict Restricted Anonymous Channel: ONLY allowed when entering Portal Kelas (TV Kelas) with password 12345678
+        if (user.isAnonymous) {
+          if (!isTvSessionFlag) {
+            await signOut(auth).catch(() => {});
+            setCurrentUserProfile(null);
+            setLoading(false);
+            return;
+          }
+          const tvClass =
+            (typeof window !== 'undefined' &&
+              sessionStorage.getItem('isepadu_tv_kelas_class')) ||
+            'Tahun 1';
+          // In Portal Kelas anonymous mode, NEVER read/write users, personnel, student_master, uasa_results, or mysg_catalog
+          setCurrentUserProfile({
+            uid: user.uid,
+            name: `TV Kelas — ${tvClass}`,
+            email: '',
+            role: 'portal_kelas' as any,
+            className: tvClass,
+            class_assigned: tvClass,
+            schoolCode: 'YCC3404',
+            active: true,
+          } as any);
+          setLoading(false);
+          return;
+        }
+
         const userEmail = (user.email || '').toLowerCase().trim();
         const isStudentAuthEmail = userEmail.endsWith('@murid.sjkcchb.edu.my');
-        const isTvKelasAuthEmail = userEmail.endsWith('@tvkelas.sjkcchb.edu.my');
-        const isDesignatedAdmin = userEmail === 'sjkcchb2026@gmail.com' || userEmail === 'sean3919531@gmail.com';
+        const isDesignatedAdmin =
+          userEmail === 'sjkcchb2026@gmail.com' || userEmail === 'sean3919531@gmail.com';
         const adminDocRef = doc(db, 'admins', user.uid);
-        const adminSnap = isStudentAuthEmail || isTvKelasAuthEmail ? null : await getDoc(adminDocRef).catch(() => null);
-        const isLegacySuperAdmin = !isStudentAuthEmail && !isTvKelasAuthEmail && ((adminSnap && adminSnap.exists()) || isDesignatedAdmin);
+        const adminSnap = isStudentAuthEmail
+          ? null
+          : await getDoc(adminDocRef).catch(() => null);
+        const isLegacySuperAdmin =
+          !isStudentAuthEmail && ((adminSnap && adminSnap.exists()) || isDesignatedAdmin);
 
         if (isDesignatedAdmin && (!adminSnap || !adminSnap.exists())) {
-          await setDoc(adminDocRef, {
-            uid: user.uid,
-            email: userEmail,
-            role: 'SYSTEM_ADMIN',
-            name: user.displayName || 'Pentadbir Sistem',
-            createdAt: serverTimestamp(),
-          }, { merge: true }).catch(() => {});
+          await setDoc(
+            adminDocRef,
+            {
+              uid: user.uid,
+              email: userEmail,
+              role: 'SYSTEM_ADMIN',
+              schoolCode: 'YCC3404',
+              name: user.displayName || 'Pentadbir Sistem',
+              createdAt: serverTimestamp(),
+            },
+            { merge: true }
+          ).catch(() => {});
         }
 
         // Fetch existing user profile from /users/{uid}
@@ -186,7 +225,11 @@ export default function App() {
 
         // Special handling for Student IC accounts (@murid.sjkcchb.edu.my) if /users/{uid} hasn't finished writing yet
         if (!resolvedUserSnap.exists() && isStudentAuthEmail) {
-          const cleanedIc = userEmail.split('@')[0].replace(/[\s-]/g, '').trim().toUpperCase();
+          const cleanedIc = userEmail
+            .split('@')[0]
+            .replace(/[\s-]/g, '')
+            .trim()
+            .toUpperCase();
           const isInactiveStatus = (statusVal: any) => {
             const s = String(statusVal || '').trim().toUpperCase();
             return ['BERPINDAH', 'TIDAK AKTIF', 'INACTIVE', 'KELUAR', 'TRANSFERRED'].includes(s);
@@ -204,7 +247,7 @@ export default function App() {
                 .trim()
                 .toUpperCase();
               if (docIc && docIc === cleanedIc && !isInactiveStatus(data.studyStatus || data.status)) {
-                matchedDocId = d.id;
+                matchedDocId = String(data.student_id || data.studentId || d.id).trim();
                 matchedStudentData = data;
                 break;
               }
@@ -223,7 +266,7 @@ export default function App() {
                   .trim()
                   .toUpperCase();
                 if (docIc && docIc === cleanedIc && !isInactiveStatus(data.studyStatus || data.status)) {
-                  matchedDocId = data.student_id || d.id;
+                  matchedDocId = String(data.student_id || data.studentId || d.id).trim();
                   matchedStudentData = data;
                   break;
                 }
@@ -234,7 +277,7 @@ export default function App() {
           }
 
           if (matchedStudentData) {
-            const matchedSchoolCode = resolveRecordSchoolCode(matchedStudentData);
+            const matchedSchoolCode = resolveRecordSchoolCode(matchedStudentData) || 'YCC3404';
             const studentClassName =
               matchedStudentData.currentClass ||
               matchedStudentData.className ||
@@ -243,7 +286,7 @@ export default function App() {
             const studentProfile = deepSanitizeFirestore({
               uid: user.uid,
               email: userEmail,
-              role: 'murid',
+              role: 'MURID',
               studentId: matchedDocId,
               student_id: matchedStudentData.student_id || matchedDocId,
               noKp: cleanedIc,
@@ -261,7 +304,13 @@ export default function App() {
             await setDoc(userDocRef, studentProfile, { merge: true });
             resolvedUserSnap = await getDoc(userDocRef);
           } else {
-            // Unmatched student account -> LoginView will clean up and show error
+            if (typeof window !== 'undefined') {
+              sessionStorage.setItem(
+                'isepadu_auth_denied_msg',
+                'Akses Ditolak: Bukan Warga SJK(C) Chung Hua Balingian'
+              );
+            }
+            await signOut(auth).catch(() => {});
             setCurrentUserProfile(null);
             setLoading(false);
             return;
@@ -270,14 +319,14 @@ export default function App() {
 
         // If /users/{uid} doesn't exist yet for staff, try email auto-link for pre-registered users/personnel/teachers/YCC3404 roster
         if (!resolvedUserSnap.exists() && userEmail && !isStudentAuthEmail) {
-          // Stage A: Query pre-registered `users` collection by email (keeps its schoolCode, or YCC3404 if legacy)
+          // Stage A: Query pre-registered `users` collection by email
           try {
             const qUsers = query(collection(db, 'users'), where('email', '==', userEmail));
             const querySnap = await getDocs(qUsers);
             if (!querySnap.empty) {
               const matchedDoc = querySnap.docs[0];
               const preData = matchedDoc.data() as UserProfile;
-              const matchedSchoolCode = resolveRecordSchoolCode(preData);
+              const matchedSchoolCode = resolveRecordSchoolCode(preData) || 'YCC3404';
               const linkedProfile = deepSanitizeFirestore({
                 ...preData,
                 uid: user.uid,
@@ -313,21 +362,44 @@ export default function App() {
               if (!pSnap.empty) {
                 const pDoc = pSnap.docs[0];
                 const pData: any = pDoc.data();
-                const matchedSchoolCode = resolveRecordSchoolCode(pData);
+                const matchedSchoolCode = resolveRecordSchoolCode(pData) || 'YCC3404';
                 const posUpper = String(pData.position || pData.jawatan || '').toUpperCase();
-                const isPrincipalUser = posUpper.includes('GURU BESAR') || posUpper === 'GB' || pData.leadershipRole === 'GURU_BESAR';
+                const isPrincipalUser =
+                  posUpper.includes('GURU BESAR') ||
+                  posUpper === 'GB' ||
+                  pData.leadershipRole === 'GURU_BESAR';
                 const catUpper = String(pData.category || '').toUpperCase();
-                const isAkpUser = catUpper === 'AKP' || posUpper.includes('PKA') || posUpper.includes('PPM') || posUpper.includes('PT') || posUpper.includes('PEMBANTU') || posUpper.includes('KERANI') || posUpper.includes('OPERASI');
-                const resolvedRole: UserRole = isPrincipalUser ? 'PRINCIPAL' : (isAkpUser ? 'AKP' : 'GURU');
-                const resolvedCat: StaffCategory = isPrincipalUser ? 'PRINCIPAL' : (isAkpUser ? 'AKP' : 'GURU');
+                const isAkpUser =
+                  catUpper === 'AKP' ||
+                  posUpper.includes('PKA') ||
+                  posUpper.includes('PPM') ||
+                  posUpper.includes('PT') ||
+                  posUpper.includes('PEMBANTU') ||
+                  posUpper.includes('KERANI') ||
+                  posUpper.includes('OPERASI');
+                const resolvedRole: UserRole = isPrincipalUser
+                  ? 'PRINCIPAL'
+                  : isAkpUser
+                  ? 'AKP'
+                  : 'GURU';
+                const resolvedCat: StaffCategory = isPrincipalUser
+                  ? 'PRINCIPAL'
+                  : isAkpUser
+                  ? 'AKP'
+                  : 'GURU';
 
                 const linkedProfile = deepSanitizeFirestore({
                   uid: user.uid,
-                  name: pData.name || pData.nama || user.displayName || userEmail.split('@')[0],
+                  name:
+                    pData.name ||
+                    pData.nama ||
+                    user.displayName ||
+                    userEmail.split('@')[0],
                   email: userEmail,
                   schoolCode: matchedSchoolCode,
                   category: resolvedCat,
                   role: resolvedRole,
+                  leadershipRole: isPrincipalUser ? 'GURU_BESAR' : pData.leadershipRole || '',
                   ic: pData.ic || '',
                   phone: pData.phone || pData.noTel || '',
                   grade: pData.grade || pData.gred || '',
@@ -355,7 +427,7 @@ export default function App() {
               if (!tSnap.empty) {
                 const tDoc = tSnap.docs[0];
                 const tData: any = tDoc.data();
-                const matchedSchoolCode = resolveRecordSchoolCode(tData);
+                const matchedSchoolCode = resolveRecordSchoolCode(tData) || 'YCC3404';
                 const linkedProfile = deepSanitizeFirestore({
                   uid: user.uid,
                   name: tData.name || user.displayName || userEmail.split('@')[0],
@@ -381,11 +453,16 @@ export default function App() {
           // Stage D: Check if email is listed in any registered school's adminEmails
           if (!resolvedUserSnap.exists()) {
             try {
-              const qSchools = query(collection(db, 'schools'), where('adminEmails', 'array-contains', userEmail));
+              const qSchools = query(
+                collection(db, 'schools'),
+                where('adminEmails', 'array-contains', userEmail)
+              );
               const sSnap = await getDocs(qSchools);
               if (!sSnap.empty) {
                 const sp = sSnap.docs[0].data() as SchoolProfile;
-                const matchedSchoolCode = normalizeActiveSchoolCode(sp.schoolCode || sSnap.docs[0].id);
+                const matchedSchoolCode = normalizeActiveSchoolCode(
+                  sp.schoolCode || sSnap.docs[0].id
+                );
                 const linkedProfile = deepSanitizeFirestore({
                   uid: user.uid,
                   name: user.displayName || userEmail.split('@')[0] || 'Guru Besar',
@@ -393,6 +470,7 @@ export default function App() {
                   schoolCode: matchedSchoolCode,
                   category: 'PRINCIPAL',
                   role: 'PRINCIPAL',
+                  leadershipRole: 'GURU_BESAR',
                   hasClerkAccess: true,
                   active: true,
                   isPreRegistered: false,
@@ -425,7 +503,7 @@ export default function App() {
                   const linkedProfile = deepSanitizeFirestore({
                     ...data.profile,
                     uid: user.uid,
-                    schoolCode: DEFAULT_SCHOOL_CODE,
+                    schoolCode: 'YCC3404',
                     isPreRegistered: false,
                     active: true,
                     updatedAt: serverTimestamp(),
@@ -442,13 +520,39 @@ export default function App() {
 
         if (resolvedUserSnap.exists()) {
           const profile = resolvedUserSnap.data() as UserProfile;
-          const resolvedCode = resolveRecordSchoolCode(profile);
-          if (!profile.schoolCode) {
-            profile.schoolCode = resolvedCode;
-            await setDoc(userDocRef, { schoolCode: resolvedCode }, { merge: true }).catch(() => {});
+          const resolvedCode = resolveRecordSchoolCode(profile) || 'YCC3404';
+          const roleUpper = String(profile.role || '').trim().toUpperCase();
+          const validRoles = [
+            'GURU',
+            'GURU_BESAR',
+            'PRINCIPAL',
+            'MURID',
+            'STUDENT',
+            'AKP',
+            'ADMIN',
+            'SYSTEM_ADMIN',
+          ];
+
+          // Reject any user not belonging to YCC3404 or without a valid school role
+          if (resolvedCode !== 'YCC3404' || !validRoles.includes(roleUpper)) {
+            if (typeof window !== 'undefined') {
+              sessionStorage.setItem(
+                'isepadu_auth_denied_msg',
+                'Akses Ditolak: Bukan Warga SJK(C) Chung Hua Balingian'
+              );
+            }
+            await signOut(auth).catch(() => {});
+            setCurrentUserProfile(null);
+            setLoading(false);
+            return;
           }
 
-          // Preserve legacy superAdmin principal elevation ONLY for YCC3404 or school's own principal
+          if (profile.schoolCode !== 'YCC3404') {
+            profile.schoolCode = 'YCC3404';
+            await setDoc(userDocRef, { schoolCode: 'YCC3404' }, { merge: true }).catch(() => {});
+          }
+
+          // Preserve legacy superAdmin principal elevation for YCC3404
           if (isLegacySuperAdmin && isLegacyDefaultSchool(resolvedCode)) {
             profile.role = 'PRINCIPAL';
             profile.category = 'PRINCIPAL';
@@ -460,8 +564,13 @@ export default function App() {
             setCurrentUserProfile(null);
           } else {
             setCurrentUserProfile(profile);
+            const finalRoleUpper = String(profile.role || '').toUpperCase();
             setActiveView(
-              profile.role === 'PRINCIPAL' || profile.category === 'PRINCIPAL' || profile.role === 'admin'
+              finalRoleUpper === 'PRINCIPAL' ||
+                finalRoleUpper === 'GURU_BESAR' ||
+                profile.category === 'PRINCIPAL' ||
+                finalRoleUpper === 'ADMIN' ||
+                finalRoleUpper === 'SYSTEM_ADMIN'
                 ? 'principal'
                 : 'staff'
             );
@@ -472,18 +581,26 @@ export default function App() {
             uid: user.uid,
             name: user.displayName || 'Guru Besar / Pentadbir',
             email: user.email || '',
-            schoolCode: DEFAULT_SCHOOL_CODE,
+            schoolCode: 'YCC3404',
             category: 'PRINCIPAL',
             role: 'PRINCIPAL',
             hasClerkAccess: true,
             active: true,
           };
-          await setDoc(userDocRef, deepSanitizeFirestore(fallbackProfile), { merge: true }).catch(() => {});
+          await setDoc(userDocRef, deepSanitizeFirestore(fallbackProfile), { merge: true }).catch(
+            () => {}
+          );
           setCurrentUserProfile(fallbackProfile);
           setActiveView('principal');
-        } else if (!isStudentAuthEmail) {
-          // Unlinked authenticated staff user -> launch Multi-School Onboarding flow!
-          setNeedsOnboarding(true);
+        } else {
+          // Unregistered external account -> Immediately force sign-out and show Akses Ditolak
+          if (typeof window !== 'undefined') {
+            sessionStorage.setItem(
+              'isepadu_auth_denied_msg',
+              'Akses Ditolak: Bukan Warga SJK(C) Chung Hua Balingian'
+            );
+          }
+          await signOut(auth).catch(() => {});
           setCurrentUserProfile(null);
         }
       } catch (err) {
@@ -498,6 +615,9 @@ export default function App() {
 
   const handleLogout = async () => {
     try {
+      if (typeof window !== 'undefined') {
+        sessionStorage.removeItem('isepadu_tv_kelas_active');
+      }
       await signOut(auth);
       setAccessDeniedReason(null);
       setNeedsOnboarding(false);
@@ -627,8 +747,9 @@ export default function App() {
     );
   }
 
-  // Student Portal (Portal Murid) when logged in as role === 'murid' or 'student'
-  if (currentUserProfile.role === 'murid' || currentUserProfile.role === 'student') {
+  // Student Portal (Portal Murid) when logged in as role === 'MURID' / 'murid' / 'student'
+  const currentUserRoleUpper = String(currentUserProfile.role || '').toUpperCase();
+  if (currentUserRoleUpper === 'MURID' || currentUserRoleUpper === 'STUDENT') {
     return (
       <SchoolTenantProvider
         schoolCode={activeSchoolCode}

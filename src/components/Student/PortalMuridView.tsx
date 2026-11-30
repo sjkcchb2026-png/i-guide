@@ -50,8 +50,14 @@ import {
 import {
   SahsiahStudentAccount,
   SahsiahTransaction,
+  subscribeUnifiedSahsiahRoster,
+  buildDefaultStudentAccount,
+  extractRawStudentId,
+  getCanonicalSahsiahDocId,
+  getCurrentAcademicYear,
   executePetInteraction,
   changeStudentPetSpecies,
+  recordStudentEggTap,
   completeStudentPetHatching,
   formatSyiling,
 } from '../../utils/sahsiahEngine';
@@ -212,6 +218,7 @@ export const PortalMuridView: React.FC<PortalMuridViewProps> = ({
   const [showPetPicker, setShowPetPicker] = useState<boolean>(false);
   const [submittingPetAction, setSubmittingPetAction] = useState<boolean>(false);
   const [petStatusNote, setPetStatusNote] = useState<string>('');
+  const [firestoreErrorBanner, setFirestoreErrorBanner] = useState<string | null>(null);
 
   useEffect(() => {
     const unsub = subscribePetAudioMute((muted) => setAudioMuted(muted));
@@ -439,17 +446,13 @@ export const PortalMuridView: React.FC<PortalMuridViewProps> = ({
       (err) => console.warn('PortalMurid prasekolah_assessments listener:', err)
     );
 
-    const unsubSahsiahAcc = onSnapshot(
-      collection(db, 'sahsiah_student_accounts'),
-      (snap) => {
-        setSahsiahAccounts(
-          snap.docs
-            .map((d) => d.data() as SahsiahStudentAccount)
-            .filter((d) => belongsToSchool(d as any, activeCode))
-        );
+    const unsubSahsiahRoster = subscribeUnifiedSahsiahRoster({
+      schoolCode: activeCode || 'YCC3404',
+      academicYear: getCurrentAcademicYear(),
+      onUpdate: (mergedAccounts) => {
+        setSahsiahAccounts(mergedAccounts);
       },
-      () => {}
-    );
+    });
 
     const unsubSahsiahTx = onSnapshot(
       collection(db, 'sahsiah_transactions'),
@@ -471,7 +474,7 @@ export const PortalMuridView: React.FC<PortalMuridViewProps> = ({
       unsubAtt();
       unsubAct();
       unsubPrasekolah();
-      unsubSahsiahAcc();
+      unsubSahsiahRoster();
       unsubSahsiahTx();
     };
   }, [currentUser.schoolCode]);
@@ -1157,40 +1160,90 @@ export const PortalMuridView: React.FC<PortalMuridViewProps> = ({
             onClick={() => ensureBgmStartedOnInteraction()}
             className="space-y-6"
           >
+            {firestoreErrorBanner && (
+              <div className="p-4 rounded-2xl bg-rose-600 border-2 border-rose-300 text-white shadow-2xl flex items-center justify-between">
+                <span className="font-black text-sm">🚨 {firestoreErrorBanner}</span>
+                <button
+                  type="button"
+                  onClick={() => setFirestoreErrorBanner(null)}
+                  className="px-3 py-1 rounded-lg bg-rose-900/70 hover:bg-rose-900 text-xs font-bold"
+                >
+                  关闭
+                </button>
+              </div>
+            )}
+
             {(() => {
-              const activeSchoolCode = currentUser.schoolCode || getRuntimeActiveSchoolCode();
-              const { candidateIds, targetNameNorm, displayName, displayClass, academicYear } =
+              const activeSchoolCode =
+                (currentUser.schoolCode || getRuntimeActiveSchoolCode() || 'YCC3404')
+                  .trim()
+                  .toUpperCase() || 'YCC3404';
+              const { candidateIds, targetNameNorm, displayName, displayClass, displayNoKp, academicYear } =
                 resolvedStudentInfo;
+
+              // Resolve canonical studentId matching students / student_master
+              const latestEnrolled = enrolledRecords.find(
+                (r) =>
+                  candidateIds.has(String(r.id)) ||
+                  candidateIds.has(String(r.student_id)) ||
+                  (cleanedUserIc &&
+                    cleanIcString(r.noKp || r.icNumber || r.ic) === cleanedUserIc) ||
+                  (targetNameNorm && normalizeName(r.name) === targetNameNorm)
+              );
+
+              const rawPrimaryStudentId = extractRawStudentId(
+                activeSchoolCode,
+                String(
+                  latestEnrolled?.student_id ||
+                    studentMasterRecord?.student_id ||
+                    studentMasterRecord?.id ||
+                    latestEnrolled?.id ||
+                    currentUser.student_id ||
+                    currentUser.studentId ||
+                    cleanedUserIc ||
+                    'MURID'
+                )
+              );
+
+              const matchedAccount = sahsiahAccounts.find((a) => {
+                const rawAccSid = extractRawStudentId(activeSchoolCode, String(a.studentId || a.id));
+                if (rawAccSid === rawPrimaryStudentId) return true;
+                if (candidateIds.has(String(a.studentId)) || candidateIds.has(rawAccSid)) return true;
+                if (
+                  cleanedUserIc &&
+                  a.noKp &&
+                  cleanIcString(a.noKp) === cleanedUserIc
+                ) {
+                  return true;
+                }
+                if (targetNameNorm && normalizeName(a.studentName) === targetNameNorm) {
+                  return true;
+                }
+                return false;
+              });
+
               const myAcc: SahsiahStudentAccount =
-                sahsiahAccounts.find(
-                  (a) =>
-                    candidateIds.has(String(a.studentId)) ||
-                    (targetNameNorm && normalizeName(a.studentName) === targetNameNorm)
-                ) || {
-                  id: `sahsiah_${academicYear}_${String(currentUser.studentId || 'MURID')}`,
+                matchedAccount ||
+                buildDefaultStudentAccount({
                   schoolCode: activeSchoolCode,
                   academicYear,
-                  studentId: String(currentUser.studentId || 'MURID'),
+                  studentId: rawPrimaryStudentId,
                   studentName: displayName,
+                  noKp: displayNoKp !== '-' ? displayNoKp : cleanedUserIc,
                   className: displayClass,
-                  skorEvolusi: 80,
-                  syilingInteraksi: 2,
-                  petSpeciesId: 'pet_01',
-                  isHatched: false,
-                  totalMeritPoints: 0,
-                  totalDemeritPoints: 0,
-                  ringanCount: 0,
-                  sederhanaCount: 0,
-                  beratCount: 0,
-                  spiEscalationAlert: false,
-                  updatedAt: new Date().toISOString(),
-                };
+                });
+
+              const canonicalAccountId = getCanonicalSahsiahDocId(
+                activeSchoolCode,
+                myAcc.studentId
+              );
               const stageInfo = resolveEvolutionStage(myAcc.skorEvolusi);
               const petSpecies =
                 petsCatalog.find((p) => p.id === myAcc.petSpeciesId) || petsCatalog[0];
               const myTxs = sahsiahTransactions
                 .filter(
                   (t) =>
+                    t.studentId === myAcc.studentId ||
                     candidateIds.has(String(t.studentId)) ||
                     (targetNameNorm && normalizeName(t.studentName) === targetNameNorm)
                 )
@@ -1271,17 +1324,41 @@ export const PortalMuridView: React.FC<PortalMuridViewProps> = ({
                         pet={petSpecies}
                         skorEvolusi={myAcc.skorEvolusi}
                         isHatched={myAcc.isHatched === true}
+                        hatchClicks={myAcc.hatchClicks || 0}
+                        onEggTap={async (nextClicks) => {
+                          try {
+                            await recordStudentEggTap({
+                              schoolCode: activeSchoolCode,
+                              academicYear,
+                              studentId: myAcc.studentId,
+                              accountId: canonicalAccountId,
+                              hatchClicks: nextClicks,
+                              accountSnapshot: myAcc,
+                            });
+                            setFirestoreErrorBanner(null);
+                          } catch (err: any) {
+                            const msg = err?.message || '破壳进度保存失败';
+                            setFirestoreErrorBanner(`Firestore 写入错误 (破壳点击 ${nextClicks}/3): ${msg}`);
+                          }
+                        }}
                         onHatchComplete={async () => {
                           setPetSpeechBubble({
                             zh: `🎉 破壳孵化成功！你好呀，我是你的专属萌宠「${petSpecies.nameZh}」，让我们一起“点燃梦想，共创辉煌”！`,
                             bm: `🎉 Berjaya menetas! Hai, saya ${petSpecies.nameBm}, mari kita mengamalkan sahsiah terpuji bersama-sama!`,
                           });
-                          await completeStudentPetHatching({
-                            schoolCode: activeSchoolCode,
-                            academicYear,
-                            studentId: myAcc.studentId,
-                            accountId: myAcc.id,
-                          });
+                          try {
+                            await completeStudentPetHatching({
+                              schoolCode: activeSchoolCode,
+                              academicYear,
+                              studentId: myAcc.studentId,
+                              accountId: canonicalAccountId,
+                              accountSnapshot: myAcc,
+                            });
+                            setFirestoreErrorBanner(null);
+                          } catch (err: any) {
+                            const msg = err?.message || '破壳完成保存失败';
+                            setFirestoreErrorBanner(`Firestore 写入错误 (破壳完成): ${msg}`);
+                          }
                         }}
                         activeInteractionType={activeInteractionType}
                         interactionTriggerKey={interactionTriggerKey}
@@ -1314,18 +1391,25 @@ export const PortalMuridView: React.FC<PortalMuridViewProps> = ({
                               type="button"
                               onClick={async () => {
                                 ensureBgmStartedOnInteraction();
-                                await changeStudentPetSpecies({
-                                  schoolCode: activeSchoolCode,
-                                  academicYear,
-                                  studentId: myAcc.studentId,
-                                  petSpeciesId: pet.id,
-                                });
-                                setPetSpeechBubble(null);
-                                setShowPetPicker(false);
-                                setPetStatusNote(
-                                  '🥚 已领养新萌宠蛋！请连续点击蛋壳 3 次孵化你的专属萌宠！'
-                                );
-                                setTimeout(() => setPetStatusNote(''), 4000);
+                                try {
+                                  await changeStudentPetSpecies({
+                                    schoolCode: activeSchoolCode,
+                                    academicYear,
+                                    studentId: myAcc.studentId,
+                                    petSpeciesId: pet.id,
+                                    accountSnapshot: myAcc,
+                                  });
+                                  setPetSpeechBubble(null);
+                                  setShowPetPicker(false);
+                                  setFirestoreErrorBanner(null);
+                                  setPetStatusNote(
+                                    '🥚 已领养新萌宠蛋！请连续点击蛋壳 3 次孵化你的专属萌宠！'
+                                  );
+                                  setTimeout(() => setPetStatusNote(''), 4000);
+                                } catch (err: any) {
+                                  const msg = err?.message || '切换萌宠失败';
+                                  setFirestoreErrorBanner(`Firestore 写入错误 (更换萌宠): ${msg}`);
+                                }
                               }}
                               className={`p-2.5 rounded-xl border text-center transition-all flex flex-col items-center ${
                                 pet.id === myAcc.petSpeciesId
@@ -1382,8 +1466,11 @@ export const PortalMuridView: React.FC<PortalMuridViewProps> = ({
                                     setActiveInteractionType(inter.id);
                                     setInteractionTriggerKey((k) => k + 1);
                                     setPetSpeechBubble({ bm: res.speechBm, zh: res.speechZh });
+                                    setFirestoreErrorBanner(null);
                                   } catch (err: any) {
-                                    setPetStatusNote(err?.message || '互动失败');
+                                    const msg = err?.message || '互动失败';
+                                    setFirestoreErrorBanner(`Firestore 写入错误 (萌宠互动): ${msg}`);
+                                    setPetStatusNote(msg);
                                     setTimeout(() => setPetStatusNote(''), 4000);
                                   } finally {
                                     setSubmittingPetAction(false);
