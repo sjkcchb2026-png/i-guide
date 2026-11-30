@@ -52,6 +52,7 @@ import {
   buildGroupedJKCommittees,
   computeTeacherWorkloadRadar,
   downloadMySGImportTemplateExcel,
+  getMySGItemId,
   mergeMySGCatalogWithSaved,
   normalizeJawatankuasaIndukKey,
   normalizeMySGItemsJKAhli,
@@ -134,8 +135,8 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
   const [newBeban, setNewBeban] = useState<MySGTahapBeban>('SEDERHANA');
   const [newDeskripsi, setNewDeskripsi] = useState<string>('');
 
-  // Inline Edit JR jawatan state
-  const [editingJrKod, setEditingJrKod] = useState<string | null>(null);
+  // Inline Edit JR jawatan state (keyed by unique item.id, NEVER kodMySG)
+  const [editingJrId, setEditingJrId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<{
     kodMySG: string;
     pillar: MySGPillar;
@@ -241,15 +242,16 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
     [groupedJKCommittees]
   );
 
-  // Assign teacher to a JR position & automatically remove that teacher from AJK of the same Jawatankuasa Induk
-  const handleAssignJrTeacher = (kodMySG: string, teacherId: string) => {
+  // Assign teacher to a JR position by unique itemId & automatically remove that teacher from AJK of the same Jawatankuasa Induk
+  const handleAssignJrTeacher = (itemId: string, teacherId: string) => {
     const matchedTeacher = personnel.find((p) => p.id === teacherId);
     const assignedName = matchedTeacher ? matchedTeacher.name.toUpperCase() : '';
 
-    const updated = items.map((it) =>
-      it.kodMySG === kodMySG
+    const updated = items.map((it, idx) =>
+      getMySGItemId(it, idx) === itemId
         ? {
             ...it,
+            id: getMySGItemId(it, idx),
             assignedTeacherId: teacherId,
             assignedTeacherName: assignedName,
           }
@@ -259,16 +261,18 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
     onItemsChange(normalizeMySGItemsJKAhli(updated));
   };
 
-  const handleChangeBeban = (kodMySG: string, tahap: MySGTahapBeban) => {
+  const handleChangeBeban = (itemId: string, tahap: MySGTahapBeban) => {
     const mata = tahap === 'BERAT' ? 3 : tahap === 'SEDERHANA' ? 2 : 1;
-    const updated = items.map((it) =>
-      it.kodMySG === kodMySG ? { ...it, tahapBeban: tahap, mataBeban: mata } : it
+    const updated = items.map((it, idx) =>
+      getMySGItemId(it, idx) === itemId
+        ? { ...it, id: getMySGItemId(it, idx), tahapBeban: tahap, mataBeban: mata }
+        : it
     );
     onItemsChange(updated);
   };
 
-  const handleStartEditJr = (item: MySGJawatankuasaItem) => {
-    setEditingJrKod(item.kodMySG);
+  const handleStartEditJr = (item: MySGJawatankuasaItem, fallbackIdx: number) => {
+    setEditingJrId(getMySGItemId(item, fallbackIdx));
     setEditDraft({
       kodMySG: item.kodMySG,
       pillar: item.pillar,
@@ -279,7 +283,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
     });
   };
 
-  const handleSaveEditJr = (originalKod: string) => {
+  const handleSaveEditJr = (targetItemId: string) => {
     if (!editDraft || !editDraft.jawatankuasaInduk.trim() || !editDraft.jawatanRasmi.trim()) {
       return;
     }
@@ -294,11 +298,12 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
         ? 'Std 3.2'
         : 'Std 3.3';
 
-    const updated = items.map((it) =>
-      it.kodMySG === originalKod
+    const updated = items.map((it, idx) =>
+      getMySGItemId(it, idx) === targetItemId
         ? {
             ...it,
-            kodMySG: editDraft.kodMySG.trim().toUpperCase() || originalKod,
+            id: `${editDraft.pillar}_${idx + 1}_${editDraft.jawatanRasmi.trim()}`,
+            kodMySG: editDraft.kodMySG.trim().toUpperCase() || it.kodMySG,
             pillar: editDraft.pillar,
             jawatankuasaInduk: editDraft.jawatankuasaInduk.trim(),
             jawatanRasmi: editDraft.jawatanRasmi.trim(),
@@ -313,18 +318,19 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
         : it
     );
     onItemsChange(normalizeMySGItemsJKAhli(updated));
-    setEditingJrKod(null);
+    setEditingJrId(null);
     setEditDraft(null);
   };
 
-  const handleDeleteJrItem = (kodMySG: string) => {
-    const target = items.find((i) => i.kodMySG === kodMySG);
-    if (!target) return;
+  const handleDeleteJrItem = (targetItemId: string) => {
+    const targetIdx = items.findIndex((i, idx) => getMySGItemId(i, idx) === targetItemId);
+    if (targetIdx === -1) return;
+    const target = items[targetIdx];
     // Preserve committee AJKs on remaining items of the same JK Induk before removing
     const targetGroup = groupedJKCommittees.find(
       (g) => g.indukKey === normalizeJawatankuasaIndukKey(target.jawatankuasaInduk)
     );
-    const remaining = items.filter((i) => i.kodMySG !== kodMySG);
+    const remaining = items.filter((i, idx) => getMySGItemId(i, idx) !== targetItemId);
     if (targetGroup && targetGroup.ahliList.length > 0) {
       const nextSibling = remaining.find(
         (i) => normalizeJawatankuasaIndukKey(i.jawatankuasaInduk) === targetGroup.indukKey
@@ -351,11 +357,14 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
         ? 'Std 3.2'
         : 'Std 3.3';
 
+    const rowNumber = items.length + 1;
+    const cleanJawatan = newJawatan.trim();
     const nextItem: MySGJawatankuasaItem = {
+      id: `${newPillar}_${rowNumber}_${cleanJawatan}`,
       kodMySG: code,
       pillar: newPillar,
       jawatankuasaInduk: newInduk.trim(),
-      jawatanRasmi: newJawatan.trim(),
+      jawatanRasmi: cleanJawatan,
       tahapBeban: newBeban,
       mataBeban: mata,
       skpmBucket,
@@ -559,11 +568,12 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
     let nextItems: MySGJawatankuasaItem[] = [];
 
     if (mode === 'REPLACE_ALL') {
-      // Full batch overwrite using imported JR & JK catalog + teacher assignments matched from file
+      // Full batch overwrite using all 79 imported JR & JK catalog items + teacher assignments matched from file
       nextItems = normalizeMySGItemsJKAhli(importParseResult.jrItems);
     } else {
       // Kemas Kini Katalog Sahaja: Update JR/JK catalog structure while preserving existing teacher & AJK appointments
-      const existingByKod = new Map<string, MySGJawatankuasaItem>();
+      // NEVER match by kodMySG alone because multiple positions share JR13/PR08, JR16/PR01, JR12!
+      const existingById = new Map<string, MySGJawatankuasaItem>();
       const existingByComposite = new Map<string, MySGJawatankuasaItem>();
       const existingGroupAhliByInduk = new Map<string, MySGAhliItem[]>();
 
@@ -573,26 +583,26 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
         }
       });
 
-      items.forEach((it) => {
-        existingByKod.set(it.kodMySG.toUpperCase(), it);
-        const compKey = `${normalizeJawatankuasaIndukKey(it.jawatankuasaInduk)}__${it.jawatanRasmi
-          .toUpperCase()
-          .trim()}`;
+      items.forEach((it, idx) => {
+        existingById.set(getMySGItemId(it, idx), it);
+        const compKey = `${it.pillar}__${normalizeJawatankuasaIndukKey(
+          it.jawatankuasaInduk
+        )}__${it.jawatanRasmi.toUpperCase().trim()}`;
         existingByComposite.set(compKey, it);
       });
 
-      const merged = importParseResult.jrItems.map((imported) => {
-        const compKey = `${normalizeJawatankuasaIndukKey(
+      const merged = importParseResult.jrItems.map((imported, idx) => {
+        const importedId = getMySGItemId(imported, idx);
+        const compKey = `${imported.pillar}__${normalizeJawatankuasaIndukKey(
           imported.jawatankuasaInduk
         )}__${imported.jawatanRasmi.toUpperCase().trim()}`;
-        const prev =
-          existingByKod.get(imported.kodMySG.toUpperCase()) ||
-          existingByComposite.get(compKey);
+        const prev = existingById.get(importedId) || existingByComposite.get(compKey);
         const indukKey = normalizeJawatankuasaIndukKey(imported.jawatankuasaInduk);
         const prevAhli = existingGroupAhliByInduk.get(indukKey) || [];
 
         return {
           ...imported,
+          id: importedId,
           assignedTeacherId: prev?.assignedTeacherId || imported.assignedTeacherId || '',
           assignedTeacherName: prev?.assignedTeacherName || imported.assignedTeacherName || '',
           ahliList: prevAhli.length > 0 ? prevAhli : imported.ahliList || [],
@@ -775,12 +785,14 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
         await Promise.all(oldMySGDocs.map((d) => deleteDoc(d.ref).catch(() => null)));
 
         const govBatch = writeBatch(db);
-        normalizedItems.forEach((it) => {
+        normalizedItems.forEach((it, idx) => {
+          const uniqueItemKey = getMySGItemId(it, idx).replace(/[^a-zA-Z0-9_-]/g, '_');
+
           // 2A: JR — Jawatan Rasmi & Penyelaras (Berat=3m, Sederhana=2m, Ringan=1m)
           if (it.assignedTeacherId && it.assignedTeacherName) {
             const gaId = scopedDocId(
               resolvedSchoolCode,
-              `${aySlug}_MYSG_${it.kodMySG}_PENYELARAS_${it.assignedTeacherId}`
+              `${aySlug}_MYSG_${uniqueItemKey}_PENYELARAS_${it.assignedTeacherId}`
             );
             const isSecretary =
               it.jawatanRasmi.toUpperCase().includes('SETIAUSAHA') ||
@@ -796,6 +808,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                 schoolCode: resolvedSchoolCode,
                 academicYear: ay,
                 sourceModule: 'MYSG_JAWATANKUASA',
+                mysgItemId: getMySGItemId(it, idx),
                 kodMySG: it.kodMySG,
                 pillar: it.pillar,
                 personnelId: it.assignedTeacherId,
@@ -817,12 +830,16 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
 
           // 2B: JK — Ahli Jawatankuasa (AJK) — 1 Mata Beban per unique Jawatankuasa Induk
           if (Array.isArray(it.ahliList)) {
+            const indukSlug = normalizeJawatankuasaIndukKey(it.jawatankuasaInduk).replace(
+              /[^a-zA-Z0-9_-]/g,
+              '_'
+            );
             it.ahliList.forEach((ahli) => {
               if (!ahli.teacherId && !ahli.teacherName) return;
               const cleanId = ahli.teacherId || ahli.teacherName.replace(/\s+/g, '_');
               const gaAhliId = scopedDocId(
                 resolvedSchoolCode,
-                `${aySlug}_MYSG_${it.kodMySG}_AHLI_${cleanId}`
+                `${aySlug}_MYSG_JK_${indukSlug}_AHLI_${cleanId}`
               );
               govBatch.set(
                 doc(db, 'governance_assignments', gaAhliId),
@@ -906,53 +923,54 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
       if (syncToMakluman) {
         try {
           const mBatch = writeBatch(db);
-          normalizedItems
-            .filter((it) => it.assignedTeacherId && it.tahapBeban === 'BERAT')
-            .forEach((it) => {
-              const taskDocId = scopedDocId(
-                resolvedSchoolCode,
-                `makluman_mysg_${aySlug}_${it.kodMySG}`
-              );
-              const group = groupedJKCommittees.find(
-                (g) => g.indukKey === normalizeJawatankuasaIndukKey(it.jawatankuasaInduk)
-              );
-              const groupAhli = group ? group.ahliList : it.ahliList || [];
+          normalizedItems.forEach((it, idx) => {
+            if (!it.assignedTeacherId || it.tahapBeban !== 'BERAT') return;
+            const uniqueItemKey = getMySGItemId(it, idx).replace(/[^a-zA-Z0-9_-]/g, '_');
+            const taskDocId = scopedDocId(
+              resolvedSchoolCode,
+              `makluman_mysg_${aySlug}_${uniqueItemKey}`
+            );
+            const group = groupedJKCommittees.find(
+              (g) => g.indukKey === normalizeJawatankuasaIndukKey(it.jawatankuasaInduk)
+            );
+            const groupAhli = group ? group.ahliList : it.ahliList || [];
 
-              mBatch.set(
-                doc(db, 'makluman_tasks', taskDocId),
-                deepSanitizeFirestore({
-                  id: taskDocId,
-                  schoolCode: resolvedSchoolCode,
-                  academicYear: ay,
-                  title: `[Sesi ${ay}] Mesyuarat & Pelaporan ${it.jawatankuasaInduk}`,
-                  category: it.pillar,
-                  kodMySG: it.kodMySG,
-                  jawatankuasaInduk: it.jawatankuasaInduk,
-                  jawatanRasmi: it.jawatanRasmi,
-                  assignedTeacherId: it.assignedTeacherId,
-                  assignedTeacherName: it.assignedTeacherName,
-                  ahliList: groupAhli,
-                  invitedTeachers: [
-                    ...(group
-                      ? group.appointedJrTeachers.map((jr) => ({
-                          teacherId: jr.teacherId,
-                          teacherName: jr.teacherName,
-                          committeeRole: jr.jawatanRasmi,
-                        }))
-                      : []),
-                    ...groupAhli.map((a) => ({
-                      teacherId: a.teacherId,
-                      teacherName: a.teacherName,
-                      committeeRole: 'Ahli Jawatankuasa (AJK)',
-                    })),
-                  ],
-                  dueDate: it.customDueDate || `${ay.slice(0, 4)}-03-31`,
-                  status: 'PENDING',
-                  updatedAt: nowIso,
-                }),
-                { merge: true }
-              );
-            });
+            mBatch.set(
+              doc(db, 'makluman_tasks', taskDocId),
+              deepSanitizeFirestore({
+                id: taskDocId,
+                schoolCode: resolvedSchoolCode,
+                academicYear: ay,
+                title: `[Sesi ${ay}] Mesyuarat & Pelaporan ${it.jawatankuasaInduk} (${it.jawatanRasmi})`,
+                category: it.pillar,
+                mysgItemId: getMySGItemId(it, idx),
+                kodMySG: it.kodMySG,
+                jawatankuasaInduk: it.jawatankuasaInduk,
+                jawatanRasmi: it.jawatanRasmi,
+                assignedTeacherId: it.assignedTeacherId,
+                assignedTeacherName: it.assignedTeacherName,
+                ahliList: groupAhli,
+                invitedTeachers: [
+                  ...(group
+                    ? group.appointedJrTeachers.map((jr) => ({
+                        teacherId: jr.teacherId,
+                        teacherName: jr.teacherName,
+                        committeeRole: jr.jawatanRasmi,
+                      }))
+                    : []),
+                  ...groupAhli.map((a) => ({
+                    teacherId: a.teacherId,
+                    teacherName: a.teacherName,
+                    committeeRole: 'Ahli Jawatankuasa (AJK)',
+                  })),
+                ],
+                dueDate: it.customDueDate || `${ay.slice(0, 4)}-03-31`,
+                status: 'PENDING',
+                updatedAt: nowIso,
+              }),
+              { merge: true }
+            );
+          });
           await mBatch.commit();
         } catch (mErr) {
           console.warn('Makluman sync notice:', mErr);
@@ -1576,7 +1594,8 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
               </thead>
               <tbody className="divide-y divide-slate-100 font-semibold text-slate-800">
                 {filteredJrItems.map((item, idx) => {
-                  const isEditing = editingJrKod === item.kodMySG && editDraft !== null;
+                  const itemId = getMySGItemId(item, idx);
+                  const isEditing = editingJrId === itemId && editDraft !== null;
                   const bebanBadge =
                     item.tahapBeban === 'BERAT'
                       ? 'bg-rose-50 text-rose-800 border-rose-200'
@@ -1586,7 +1605,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
 
                   if (isEditing && editDraft) {
                     return (
-                      <tr key={`${item.kodMySG}_${idx}`} className="bg-indigo-50/50 align-middle">
+                      <tr key={itemId} className="bg-indigo-50/50 align-middle">
                         <td className="py-3 px-4">
                           <input
                             type="text"
@@ -1632,8 +1651,9 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                               setEditDraft({
                                 ...editDraft,
                                 jawatanRasmi: editDraft.jawatanRasmi,
+                                jawawatankuasaInduk: e.target.value,
                                 jawatankuasaInduk: e.target.value,
-                              })
+                              } as any)
                             }
                             placeholder="Jawatankuasa Induk (JK)"
                             className="w-full bg-white border border-indigo-300 rounded-lg px-2.5 py-1 text-[11px] font-bold text-slate-700"
@@ -1671,7 +1691,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                           <div className="flex items-center justify-center gap-1">
                             <button
                               type="button"
-                              onClick={() => handleSaveEditJr(item.kodMySG)}
+                              onClick={() => handleSaveEditJr(itemId)}
                               className="p-1.5 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer"
                               title="Simpan Perubahan"
                             >
@@ -1680,7 +1700,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                             <button
                               type="button"
                               onClick={() => {
-                                setEditingJrKod(null);
+                                setEditingJrId(null);
                                 setEditDraft(null);
                               }}
                               className="p-1.5 rounded-lg bg-slate-200 text-slate-700 hover:bg-slate-300 cursor-pointer"
@@ -1695,7 +1715,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                   }
 
                   return (
-                    <tr key={`${item.kodMySG}_${idx}`} className="hover:bg-slate-50 align-middle">
+                    <tr key={itemId} className="hover:bg-slate-50 align-middle">
                       <td className="py-3 px-4 font-mono text-[11px]">
                         <div className="font-bold text-indigo-700">{item.kodMySG}</div>
                         <div className="text-[10px] text-slate-400">{item.skpmBucket}</div>
@@ -1721,7 +1741,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                         <select
                           value={item.tahapBeban}
                           onChange={(e) =>
-                            handleChangeBeban(item.kodMySG, e.target.value as MySGTahapBeban)
+                            handleChangeBeban(itemId, e.target.value as MySGTahapBeban)
                           }
                           className={`border rounded-lg px-2.5 py-1 text-[11px] font-black cursor-pointer ${bebanBadge}`}
                         >
@@ -1733,7 +1753,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                       <td className="py-3 px-4">
                         <select
                           value={item.assignedTeacherId || ''}
-                          onChange={(e) => handleAssignJrTeacher(item.kodMySG, e.target.value)}
+                          onChange={(e) => handleAssignJrTeacher(itemId, e.target.value)}
                           className={`w-full border rounded-xl px-3 py-2 text-xs font-bold outline-none transition ${
                             item.assignedTeacherId
                               ? 'bg-indigo-50/70 border-indigo-300 text-indigo-950'
@@ -1752,7 +1772,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                         <div className="flex items-center justify-center gap-1">
                           <button
                             type="button"
-                            onClick={() => handleStartEditJr(item)}
+                            onClick={() => handleStartEditJr(item, idx)}
                             className="p-1.5 rounded-lg bg-slate-100 hover:bg-indigo-100 text-slate-600 hover:text-indigo-700 cursor-pointer transition"
                             title="Sunting Jawatan Rasmi"
                           >
@@ -1760,7 +1780,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleDeleteJrItem(item.kodMySG)}
+                            onClick={() => handleDeleteJrItem(itemId)}
                             className="p-1.5 rounded-lg bg-slate-100 hover:bg-rose-100 text-slate-600 hover:text-rose-700 cursor-pointer transition"
                             title="Padam Jawatan Rasmi"
                           >
@@ -1870,13 +1890,13 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                       </div>
 
                       <div className="flex flex-wrap gap-1.5">
-                        {group.jrPositions.map((jr) => {
+                        {group.jrPositions.map((jr, jrIdx) => {
                           const hasTeacher = Boolean(
                             jr.assignedTeacherId || jr.assignedTeacherName
                           );
                           return (
                             <div
-                              key={jr.kodMySG}
+                              key={getMySGItemId(jr, jrIdx)}
                               className={`px-2.5 py-1.5 rounded-xl border text-[11px] flex flex-col ${
                                 hasTeacher
                                   ? 'bg-indigo-50/70 border-indigo-200 text-indigo-950'
@@ -1995,7 +2015,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                   <div className="flex flex-wrap gap-1">
                     {activeModalJkGroup.appointedJrTeachers.map((jr, idx) => (
                       <span
-                        key={`${jr.kodMySG}_${idx}`}
+                        key={jr.id || `${jr.kodMySG}_${idx}`}
                         className="px-2 py-0.5 rounded-lg bg-white border border-indigo-200 text-indigo-900 font-bold text-[10px]"
                       >
                         {jr.teacherName} ({jr.jawatanRasmi} · {jr.mataBeban}m)
@@ -2391,7 +2411,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                         </thead>
                         <tbody className="divide-y divide-slate-100 font-semibold">
                           {importParseResult.jrItems.map((it, idx) => (
-                            <tr key={`${it.kodMySG}_${idx}`}>
+                            <tr key={getMySGItemId(it, idx)}>
                               <td className="py-2 px-3 font-mono text-[11px] text-indigo-700 font-bold">
                                 {it.kodMySG}
                               </td>

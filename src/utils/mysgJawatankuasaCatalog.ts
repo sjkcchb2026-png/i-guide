@@ -11,6 +11,7 @@ export interface MySGAhliItem {
 }
 
 export interface MySGJawatankuasaItem {
+  id?: string;
   kodMySG: string;
   pillar: MySGPillar;
   jawatankuasaInduk: string;
@@ -25,6 +26,21 @@ export interface MySGJawatankuasaItem {
   assignedTeacherName?: string;
   ahliList?: MySGAhliItem[];
   customDueDate?: string;
+}
+
+export function getMySGItemId(
+  item: Pick<MySGJawatankuasaItem, 'id' | 'pillar' | 'jawatanRasmi' | 'kodMySG'>,
+  fallbackIndex: number = 0
+): string {
+  if (item.id && item.id.trim()) {
+    return item.id.trim();
+  }
+  const komponenKey = item.pillar || 'PENTADBIRAN';
+  const rowNumber = fallbackIndex + 1;
+  const jawatan = (item.jawatanRasmi || item.kodMySG || 'Jawatan')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return `${komponenKey}_${rowNumber}_${jawatan}`;
 }
 
 export interface MySGKoakademikOption {
@@ -451,6 +467,7 @@ export interface GroupedJKIndukCommittee {
   primaryKodMySG: string;
   jrPositions: MySGJawatankuasaItem[];
   appointedJrTeachers: {
+    id: string;
     teacherId: string;
     teacherName: string;
     jawatanRasmi: string;
@@ -486,9 +503,10 @@ export function buildGroupedJKCommittees(
 ): GroupedJKIndukCommittee[] {
   const map = new Map<string, GroupedJKIndukCommittee>();
 
-  items.forEach((item) => {
+  items.forEach((item, idx) => {
     const indukKey = normalizeJawatankuasaIndukKey(item.jawatankuasaInduk);
     const canonicalTitle = getCanonicalJawatankuasaIndukTitle(item.jawatankuasaInduk);
+    const itemId = getMySGItemId(item, idx);
 
     let group = map.get(indukKey);
     if (!group) {
@@ -505,10 +523,11 @@ export function buildGroupedJKCommittees(
       map.set(indukKey, group);
     }
 
-    group.jrPositions.push(item);
+    group.jrPositions.push({ ...item, id: itemId });
 
     if (item.assignedTeacherId || item.assignedTeacherName) {
       group.appointedJrTeachers.push({
+        id: itemId,
         teacherId: (item.assignedTeacherId || '').trim(),
         teacherName: (item.assignedTeacherName || '').trim().toUpperCase(),
         jawatanRasmi: item.jawatanRasmi,
@@ -558,8 +577,9 @@ export function buildGroupedJKCommittees(
 }
 
 /**
- * Normalizes items so that for each Jawatankuasa Induk, `ahliList` is stored only on its primary JR item
- * and automatically filters out teachers who hold a JR role in that same Jawatankuasa Induk.
+ * Normalizes items so that each item has a unique `id` (${komponenKey}_${rowNumber}_${jawatanRasmi}),
+ * and for each Jawatankuasa Induk, `ahliList` is stored only on its primary JR item
+ * while automatically filtering out teachers who hold a JR role in that same Jawatankuasa Induk.
  */
 export function normalizeMySGItemsJKAhli(
   items: MySGJawatankuasaItem[]
@@ -569,8 +589,9 @@ export function normalizeMySGItemsJKAhli(
   groups.forEach((g) => groupByKey.set(g.indukKey, g));
 
   const primaryAssignedForGroup = new Set<string>();
+  const usedIds = new Set<string>();
 
-  return items.map((item) => {
+  return items.map((item, idx) => {
     const indukKey = normalizeJawatankuasaIndukKey(item.jawatankuasaInduk);
     const canonicalTitle = getCanonicalJawatankuasaIndukTitle(item.jawatankuasaInduk);
     const group = groupByKey.get(indukKey);
@@ -580,8 +601,15 @@ export function normalizeMySGItemsJKAhli(
       primaryAssignedForGroup.add(indukKey);
     }
 
+    let uniqueId = getMySGItemId(item, idx);
+    if (usedIds.has(uniqueId)) {
+      uniqueId = `${item.pillar || 'PENTADBIRAN'}_${idx + 1}_${(item.jawatanRasmi || item.kodMySG || 'Jawatan').replace(/\s+/g, ' ').trim()}`;
+    }
+    usedIds.add(uniqueId);
+
     return {
       ...item,
+      id: uniqueId,
       jawatankuasaInduk: canonicalTitle,
       ahliList: isPrimary && group ? group.ahliList : [],
     };
@@ -593,21 +621,27 @@ export function mergeMySGCatalogWithSaved(
 ): MySGJawatankuasaItem[] {
   if (!Array.isArray(savedList) || savedList.length === 0) {
     return normalizeMySGItemsJKAhli(
-      MYSG_DEFAULT_CATALOG.map((item) => ({
+      MYSG_DEFAULT_CATALOG.map((item, idx) => ({
         ...item,
+        id: getMySGItemId(item, idx),
         ahliList: item.ahliList ? [...item.ahliList] : [],
       }))
     );
   }
 
-  // When a saved catalog exists (including custom imported items or edited lists), normalize and preserve it
-  const defaultByKod = new Map<string, MySGJawatankuasaItem>();
-  MYSG_DEFAULT_CATALOG.forEach((d) => defaultByKod.set(d.kodMySG, d));
+  // When a saved catalog exists (including 79 imported items where multiple items share a Kod MySG),
+  // preserve every item by its unique id/row and NEVER collapse items sharing the same Kod MySG.
+  const defaultByComposite = new Map<string, MySGJawatankuasaItem>();
+  MYSG_DEFAULT_CATALOG.forEach((d) => {
+    const key = `${d.pillar}__${d.jawatanRasmi.toUpperCase().trim()}`;
+    defaultByComposite.set(key, d);
+  });
 
   const normalizedSaved: MySGJawatankuasaItem[] = savedList
     .filter((s) => s && (s.kodMySG || s.jawatanRasmi))
     .map((s, idx) => {
-      const def = s.kodMySG ? defaultByKod.get(s.kodMySG) : undefined;
+      const compKey = `${s.pillar || ''}__${(s.jawatanRasmi || '').toUpperCase().trim()}`;
+      const def = defaultByComposite.get(compKey);
       const tahap: MySGTahapBeban =
         s.tahapBeban === 'BERAT' || s.tahapBeban === 'SEDERHANA' || s.tahapBeban === 'RINGAN'
           ? s.tahapBeban
@@ -643,12 +677,20 @@ export function mergeMySGCatalogWithSaved(
         : [];
 
       const rawInduk = s.jawatankuasaInduk || def?.jawatankuasaInduk || 'Jawatankuasa Sekolah';
+      const cleanJawatan = (s.jawatanRasmi || def?.jawatanRasmi || 'Penyelaras')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const uniqueId =
+        s.id && s.id.trim()
+          ? s.id.trim()
+          : `${pillar}_${idx + 1}_${cleanJawatan}`;
 
       return {
-        kodMySG: s.kodMySG || `JK-${idx + 1}`,
+        id: uniqueId,
+        kodMySG: (s.kodMySG || `JK-${idx + 1}`).trim(),
         pillar,
         jawatankuasaInduk: getCanonicalJawatankuasaIndukTitle(rawInduk),
-        jawatanRasmi: s.jawatanRasmi || def?.jawatanRasmi || 'Penyelaras',
+        jawatanRasmi: cleanJawatan,
         tahapBeban: tahap,
         mataBeban: mata,
         skpmBucket,
@@ -799,9 +841,42 @@ export interface MySGImportParseResult {
   takwimReminders: MySGImportedTakwimReminder[];
 }
 
+// Known teacher nickname & abbreviation patterns for SJK(C) Chung Hua Balingian (YCC3404)
+const TEACHER_ALIAS_PATTERNS: Record<string, string[]> = {
+  VICTOR: ['VICTOR YII', 'VICTOR'],
+  VY: ['VICTOR YII', 'VICTOR'],
+  HO: ['HO HUI HUA', 'HO '],
+  HHH: ['HO HUI HUA'],
+  KELLY: ['KELLY LAU', 'KELLY'],
+  KL: ['KELLY LAU'],
+  DORIS: ['DORIS TIONG', 'DORIS'],
+  DT: ['DORIS TIONG'],
+  LIEW: ['LIEW SHIAO CHING', 'LIEW'],
+  LSC: ['LIEW SHIAO CHING'],
+  LCI: ['LAI CHIN ING', 'LIEW CHOON ING'],
+  LMI: ['LAI MEE ING'],
+  LRR: ['LAM RONG RONG', 'LAU RUI RUI'],
+  TKI: ['TIONG KO ING', 'TEO KOK ING'],
+  NCY: ['NGU CHUI YING'],
+  NGU: ['NGU CHUI YING'],
+  TYM: ['TEO YANG MING'],
+  TEO: ['TEO YANG MING'],
+  STEP: ['STEPHANIE WONG', 'STEPHANIE'],
+  STEPHANIE: ['STEPHANIE WONG', 'STEPHANIE'],
+  SW: ['STEPHANIE WONG'],
+  JENNY: ['JENNY WONG', 'JENNY'],
+  JW: ['JENNY WONG'],
+  NURUL: ['NURUL'],
+  ZAIM: ['ZAIM', 'MUHAMMAD FAHIM', 'FAHIM', 'USTAZ'],
+  USTAZ: ['ZAIM', 'USTAZ', 'MUHAMMAD FAHIM', 'FAHIM'],
+  USTAZAH: ['NURUL', 'USTAZAH'],
+  FAHIM: ['MUHAMMAD FAHIM', 'FAHIM'],
+  MFA: ['MUHAMMAD FAHIM'],
+};
+
 function cleanTeacherCandidateString(raw: string): string {
   return (raw || '')
-    .replace(/\b(CIKGU|PN\.?|PUAN|EN\.?|ENCIK|USTAZ|USTAZAH|DR\.?|GB|GURU\s+BESAR|PK\s*1|PK\s*PENTADBIRAN|PK\s*HEM|PK\s*KK|PK\s*KOKURIKULUM)\b/gi, ' ')
+    .replace(/\b(CIKGU|PN\.?|PUAN|EN\.?|ENCIK|DR\.?|GB|GURU\s+BESAR|PK\s*1|PK\s*PENTADBIRAN|PK\s*HEM|PK\s*KK|PK\s*KOKURIKULUM)\b/gi, ' ')
     .replace(/\([^)]*\)/g, ' ')
     .replace(/[^A-Z0-9\s@/.,;-]/gi, ' ')
     .replace(/\s+/g, ' ')
@@ -809,16 +884,29 @@ function cleanTeacherCandidateString(raw: string): string {
     .toUpperCase();
 }
 
+function getPersonnelInitials(name: string): string[] {
+  const words = (name || '')
+    .toUpperCase()
+    .split(/[\s,/.-]+/)
+    .filter((w) => w && !['BIN', 'BINTI', 'A/L', 'A/P', 'ANAK', 'BT', 'B'].includes(w));
+  if (words.length === 0) return [];
+  const allInitials = words.map((w) => w[0]).join('');
+  const firstTwoInitials = words.length >= 2 ? `${words[0][0]}${words[1][0]}` : allInitials;
+  const firstThreeInitials =
+    words.length >= 3 ? `${words[0][0]}${words[1][0]}${words[2][0]}` : allInitials;
+  return Array.from(new Set([allInitials, firstTwoInitials, firstThreeInitials])).filter(Boolean);
+}
+
 export function matchTeacherFromText(
   rawText: string,
   personnel: PersonnelProfile[]
 ): PersonnelProfile | null {
   const raw = (rawText || '').trim();
-  if (!raw || /^(-|—|TIADA|BELUM|KOSONG|TBD|N\/A|NULL)$/i.test(raw)) {
+  if (!raw || /^(-|—|TIADA|BELUM|KOSONG|TBD|N\/A|NULL|SEMUA\s+GURU)$/i.test(raw)) {
     return null;
   }
 
-  const upperRaw = raw.toUpperCase();
+  const upperRaw = raw.toUpperCase().trim();
   const cleaned = cleanTeacherCandidateString(raw);
 
   // 1. Exact full name match
@@ -830,54 +918,104 @@ export function matchTeacherFromText(
     }
   }
 
-  // 2. Substring match (personnel name contained inside raw cell or cleaned cell contained inside personnel name)
+  // Extract candidate tokens (allowing 2+ char tokens so "HO", "LCI", "LRR", "TKI", "STEP", "ZAIM", "LIEW", "USTAZ", etc. are all evaluated)
+  const rawWithoutParens = upperRaw.replace(/\([^)]*\)/g, ' ');
+  const candidateTokens = (cleaned || rawWithoutParens)
+    .split(/[\s,/;|+&-]+/)
+    .map((t) => t.replace(/[^A-Z0-9]/g, '').trim())
+    .filter((t) => t.length >= 2 && !['BIN', 'BINTI', 'AP', 'AL', 'ANAK', 'DAN', 'ATAU'].includes(t));
+
+  // 2. Check explicit alias dictionary & teacher initials / short codes (e.g., VICTOR, HO, KELLY, DORIS, LIEW, LCI, LRR, TKI, USTAZ, NURUL, ZAIM, STEP, STEPHANIE, JENNY)
+  const checkKeys = Array.from(new Set([cleaned, rawWithoutParens.trim(), ...candidateTokens])).filter(
+    Boolean
+  );
+
+  for (const key of checkKeys) {
+    const aliasPatterns = TEACHER_ALIAS_PATTERNS[key];
+    if (aliasPatterns) {
+      for (const pattern of aliasPatterns) {
+        const hit = personnel.find((p) => {
+          const pName = (p.name || '').toUpperCase();
+          return pName.includes(pattern.trim());
+        });
+        if (hit) return hit;
+      }
+      // Special fallback for USTAZ / ZAIM -> match Guru Pendidikan Islam (GPI / PAI)
+      if (key === 'USTAZ' || key === 'ZAIM') {
+        const gpiHit = personnel.find(
+          (p) =>
+            (p.position || '').toUpperCase().includes('GPI') ||
+            ((p as any).majorOption || '').toUpperCase() === 'PAI' ||
+            (p.name || '').toUpperCase().includes('MUHAMMAD') ||
+            (p.name || '').toUpperCase().includes('FAHIM')
+        );
+        if (gpiHit) return gpiHit;
+      }
+    }
+
+    // Check against teacher initials (e.g., LCI -> LAI CHIN ING, LRR -> LAM RONG RONG, TKI -> TIONG KO ING) or explicit code
+    for (const p of personnel) {
+      const pCode = String((p as any).code || '').toUpperCase().trim();
+      if (pCode && pCode === key) return p;
+      const initialsList = getPersonnelInitials(p.name || '');
+      if (key.length >= 2 && key.length <= 4 && initialsList.includes(key)) {
+        return p;
+      }
+    }
+  }
+
+  // 3. Full name substring match
   for (const p of personnel) {
     const pName = (p.name || '').trim().toUpperCase();
     if (!pName || pName.length < 4) continue;
-    if (upperRaw.includes(pName) || (cleaned.length >= 5 && pName.includes(cleaned))) {
+    if (upperRaw.includes(pName) || (cleaned.length >= 4 && pName.includes(cleaned))) {
       return p;
     }
   }
 
-  // 3. Token overlap match (at least 2 significant words >= 3 chars matching)
-  const candidateTokens = (cleaned || upperRaw)
-    .split(/[\s,/;-]+/)
-    .filter((t) => t.length >= 3 && !['BIN', 'BINTI', 'A/P', 'A/L', 'ANAK'].includes(t));
-
+  // 4. Token / Word & Prefix match (handles single first/last name tokens like "HO", "LIEW", "VICTOR", "KELLY", "DORIS", "JENNY", "NURUL", "ZAIM", "STEP" -> "STEPHANIE")
   if (candidateTokens.length > 0) {
     let bestMatch: PersonnelProfile | null = null;
     let bestScore = 0;
 
     for (const p of personnel) {
-      const pTokens = (p.name || '')
+      const pWords = (p.name || '')
         .toUpperCase()
-        .split(/\s+/)
-        .filter((t) => t.length >= 3);
-      let hits = 0;
+        .split(/[\s,/.-]+/)
+        .filter(Boolean);
+      let score = 0;
+
       candidateTokens.forEach((ct) => {
-        if (pTokens.includes(ct)) hits += 1;
+        if (pWords.includes(ct)) {
+          // Exact word match (e.g., "HO", "LIEW", "VICTOR", "KELLY", "DORIS", "JENNY", "NURUL")
+          score += ct === pWords[0] ? 3 : 2;
+        } else if (ct.length >= 4 && pWords.some((w) => w.startsWith(ct))) {
+          // Prefix match (e.g., "STEP" -> "STEPHANIE")
+          score += 2;
+        }
       });
-      if (hits >= 2 && hits > bestScore) {
-        bestScore = hits;
-        bestMatch = p;
-      } else if (candidateTokens.length === 1 && hits === 1 && candidateTokens[0].length >= 5 && bestScore === 0) {
-        bestScore = 1;
+
+      if (score > bestScore) {
+        bestScore = score;
         bestMatch = p;
       }
     }
-    if (bestMatch) return bestMatch;
+    if (bestMatch && bestScore >= 2) {
+      return bestMatch;
+    }
   }
 
   return null;
 }
 
+/**
+ * Detects the 4 official MySG component worksheets from sheet name.
+ * Note: Checks KOKURIKULUM before KURIKULUM because "KOKURIKULUM" contains the substring "KURIKULUM".
+ */
 function detectPillarFromSheetOrText(sheetName: string, fallbackText: string = ''): MySGPillar | null {
   const s = `${sheetName} ${fallbackText}`.toUpperCase();
-  if (s.includes('PENTADBIRAN') || s.includes('PENGURUSAN') || /^1[\s._-]/.test(sheetName.trim())) {
-    return 'PENTADBIRAN';
-  }
-  if (s.includes('KURIKULUM') || s.includes('PANITIA') || /^2[\s._-]/.test(sheetName.trim())) {
-    return 'KURIKULUM';
+  if (s.includes('KOKURIKULUM') || s.includes('KOAKADEMIK') || s.includes('SUKAN') || /^4[\s._-]/.test(sheetName.trim())) {
+    return 'KOKURIKULUM';
   }
   if (
     s.includes('HAL EHWAL MURID') ||
@@ -887,9 +1025,24 @@ function detectPillarFromSheetOrText(sheetName: string, fallbackText: string = '
   ) {
     return 'HEM';
   }
-  if (s.includes('KOKURIKULUM') || s.includes('KOAKADEMIK') || s.includes('SUKAN') || /^4[\s._-]/.test(sheetName.trim())) {
-    return 'KOKURIKULUM';
+  if (s.includes('KURIKULUM') || s.includes('PANITIA') || /^2[\s._-]/.test(sheetName.trim())) {
+    return 'KURIKULUM';
   }
+  if (s.includes('PENTADBIRAN') || s.includes('PENGURUSAN') || /^1[\s._-]/.test(sheetName.trim())) {
+    return 'PENTADBIRAN';
+  }
+  return null;
+}
+
+function detectPillarFromWorksheetName(sheetName: string): MySGPillar | null {
+  const upper = (sheetName || '').toUpperCase().trim();
+  if (upper.includes('RINGKASAN') || upper.includes('TAKWIM') || upper.includes('PERINGATAN')) {
+    return null;
+  }
+  if (upper.includes('KOKURIKULUM')) return 'KOKURIKULUM';
+  if (upper.includes('HAL EHWAL MURID') || /\bHEM\b/.test(upper)) return 'HEM';
+  if (upper.includes('KURIKULUM')) return 'KURIKULUM';
+  if (upper.includes('PENTADBIRAN')) return 'PENTADBIRAN';
   return null;
 }
 
@@ -926,10 +1079,10 @@ function parseTahapAndMata(
 }
 
 function isSummaryOrTotalRow(cells: string[]): boolean {
-  const joined = cells.slice(0, 5).join(' ').toUpperCase().trim();
+  const joined = cells.slice(0, 6).join(' ').toUpperCase().trim();
   if (!joined) return true;
   if (
-    /\b(JUMLAH\s+MATA|JUMLAH\s+BEBAN|JUMLAH\s+KESELURUHAN|JUMLAH\s+JAWATAN|SUB\s*JUMLAH|GRAND\s+TOTAL)\b/i.test(
+    /\b(JUMLAH\s+MATA|JUMLAH\s+BEBAN|JUMLAH\s+MATA\s+BEBAN|JUMLAH\s+KESELURUHAN|JUMLAH\s+JAWATAN|SUB\s*JUMLAH|GRAND\s+TOTAL)\b/i.test(
       joined
     )
   ) {
@@ -954,13 +1107,15 @@ export function parseMySGWorkbook(
   const takwimReminders: MySGImportedTakwimReminder[] = [];
   let ignoredSummaryRows = 0;
 
-  const seenByKod = new Map<string, MySGJawatankuasaItem>();
-  const seenByComposite = new Map<string, MySGJawatankuasaItem>();
+  // Check if workbook contains the 4 dedicated pillar sheets (Pentadbiran, Kurikulum, Hal Ehwal Murid/HEM, Kokurikulum)
+  const hasNamedPillarSheets = workbook.SheetNames.some(
+    (sn) => detectPillarFromWorksheetName(sn) !== null
+  );
 
   workbook.SheetNames.forEach((sheetName) => {
     const upperSheet = sheetName.toUpperCase().trim();
 
-    // 1. Automatically ignore Ringkasan / Summary sheets
+    // 1. Automatically skip Ringkasan / Summary sheets
     if (
       upperSheet.includes('RINGKASAN') ||
       upperSheet.includes('SUMMARY') ||
@@ -980,13 +1135,12 @@ export function parseMySGWorkbook(
 
     if (!rows2D || rows2D.length === 0) return;
 
-    // 2. Check if this is the "Takwim Peringatan Sistem" sheet
+    // 2. Handle "Takwim Peringatan Sistem" sheet separately (skipped for JR/JK catalog extraction)
     if (
       upperSheet.includes('TAKWIM') ||
       upperSheet.includes('PERINGATAN') ||
       upperSheet.includes('REMINDER')
     ) {
-      scannedSheets.push(sheetName);
       let headerIdx = -1;
       let colTarikh = -1;
       let colTajuk = -1;
@@ -1038,7 +1192,6 @@ export function parseMySGWorkbook(
         const pillar =
           detectPillarFromSheetOrText(rawPillar, `${induk} ${title}`) || 'PENTADBIRAN';
 
-        // Normalize dueDate to YYYY-MM-DD
         let dueDate = `${academicYear.slice(0, 4)}-03-31`;
         const isoMatch = rawDate.match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
         const dmyMatch = rawDate.match(/(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})/);
@@ -1058,11 +1211,18 @@ export function parseMySGWorkbook(
           priority: /MESYUARAT|SKPM|UASA|PBD|PAJSK|AUDIT/i.test(title) ? 'TINGGI' : 'SEDERHANA',
         });
       }
+      ignoredSheets.push(sheetName);
       return;
     }
 
-    // 3. Parse JR & JK Pillar Sheets (e.g. 1. Pentadbiran, 2. Kurikulum, 3. Hal Ehwal Murid, 4. Kokurikulum)
-    const sheetPillar = detectPillarFromSheetOrText(sheetName);
+    // 3. Scan the 4 Component Worksheets (Pentadbiran, Kurikulum, Hal Ehwal Murid/HEM, Kokurikulum)
+    const sheetPillar = detectPillarFromWorksheetName(sheetName);
+    if (hasNamedPillarSheets && !sheetPillar) {
+      ignoredSheets.push(sheetName);
+      return;
+    }
+
+    // Dynamically locate the header row containing "Jawatan Rasmi" (Row 4 / index 3 in v4 template)
     let headerIdx = -1;
     let colKod = -1;
     let colPillar = -1;
@@ -1077,11 +1237,12 @@ export function parseMySGWorkbook(
 
     for (let r = 0; r < Math.min(rows2D.length, 15); r++) {
       const rowCells = (rows2D[r] || []).map((c) => String(c || '').trim().toUpperCase());
+      const hasJawatanRasmi = rowCells.some((c) => c.includes('JAWATAN RASMI'));
       const score = rowCells.filter((c) =>
         /JAWATANKUASA|JAWATAN|BEBAN|MATA|TUGAS|GURU|PERANAN|KOD|SKPM/i.test(c)
       ).length;
 
-      if (score >= 2) {
+      if (hasJawatanRasmi || score >= 3) {
         headerIdx = r;
         rowCells.forEach((cell, idx) => {
           if (colKod === -1 && /\b(KOD|ID\s*MYSG|KOD\s*MYSG|KOD\s*JAWATAN)\b/i.test(cell)) {
@@ -1092,6 +1253,7 @@ export function parseMySGWorkbook(
           }
           if (
             colInduk === -1 &&
+            !cell.includes('AHLI') &&
             (cell.includes('JAWATANKUASA INDUK') ||
               cell === 'JAWATANKUASA' ||
               cell.includes('NAMA JAWATANKUASA') ||
@@ -1101,14 +1263,19 @@ export function parseMySGWorkbook(
           }
           if (
             colJawatan === -1 &&
+            !cell.includes('JAWATANKUASA') &&
             (cell.includes('JAWATAN RASMI') ||
               cell === 'JAWATAN' ||
-              cell.includes('PERANAN') ||
+              cell.includes('SURAT LANTIKAN') ||
               cell.includes('JAWATAN / PERANAN'))
           ) {
             colJawatan = idx;
           }
-          if (colTahap === -1 && (cell.includes('TAHAP') || cell.includes('KATEGORI BEBAN') || cell === 'BEBAN')) {
+          if (
+            colTahap === -1 &&
+            !cell.includes('MATA') &&
+            (cell.includes('TAHAP') || cell.includes('KATEGORI BEBAN') || cell === 'BEBAN')
+          ) {
             colTahap = idx;
           }
           if (colMata === -1 && (cell.includes('MATA') || cell.includes('SKOR') || cell.includes('MARKAH'))) {
@@ -1124,14 +1291,17 @@ export function parseMySGWorkbook(
           ) {
             colTugas = idx;
           }
-          if (colSkpm === -1 && (cell.includes('SKPM') || cell.includes('STANDARD') || cell.includes('SKAS'))) {
+          if (
+            colSkpm === -1 &&
+            idx !== colTugas &&
+            (cell.includes('SKPM') || cell.includes('STANDARD') || cell.includes('SKAS'))
+          ) {
             colSkpm = idx;
           }
           if (
             colGuru === -1 &&
             (cell.includes('GURU DILANTIK') ||
               cell.includes('NAMA GURU') ||
-              cell.includes('PENYELARAS') ||
               cell.includes('CATATAN'))
           ) {
             colGuru = idx;
@@ -1140,82 +1310,100 @@ export function parseMySGWorkbook(
             colAjk = idx;
           }
         });
-        break;
+        if (hasJawatanRasmi) break;
       }
     }
 
     if (headerIdx === -1) return;
+
+    // Fallback positional column mapping if standard 7-column template order is used
+    if (colKod === -1) colKod = 0;
+    if (colInduk === -1) colInduk = 1;
+    if (colJawatan === -1) colJawatan = 2;
+    if (colTahap === -1) colTahap = 3;
+    if (colMata === -1) colMata = 4;
+    if (colTugas === -1) colTugas = 5;
+    if (colGuru === -1) {
+      const headerRow = rows2D[headerIdx] || [];
+      colGuru = headerRow.length >= 7 ? headerRow.length - 1 : 6;
+    }
+
     scannedSheets.push(sheetName);
 
     let lastValidInduk = '';
-    let rowCounterInSheet = 0;
 
     for (let r = headerIdx + 1; r < rows2D.length; r++) {
       const rowCells = (rows2D[r] || []).map((c) => String(c ?? '').trim());
       if (rowCells.every((c) => !c)) continue;
 
-      // Ignore JUMLAH summary rows
-      if (isSummaryOrTotalRow(rowCells)) {
-        ignoredSummaryRows += 1;
+      const rawKod = (colKod >= 0 ? rowCells[colKod] || '' : '').replace(/\s+/g, ' ').trim();
+      let rawInduk = (colInduk >= 0 ? rowCells[colInduk] || '' : '').replace(/\s+/g, ' ').trim();
+      const rawJawatan = (colJawatan >= 0 ? rowCells[colJawatan] || '' : '')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      // Strictly filter invalid / summary / trailing note rows:
+      // Only keep rows where Kod MySG is non-empty, does NOT contain JUMLAH, and Jawatan Rasmi text is non-empty.
+      if (
+        !rawKod ||
+        /JUMLAH|TOTAL/i.test(rawKod) ||
+        /JUMLAH/i.test(rawInduk) ||
+        /JUMLAH/i.test(rawJawatan) ||
+        isSummaryOrTotalRow(rowCells)
+      ) {
+        if (
+          /JUMLAH|TOTAL/i.test(rawKod) ||
+          /JUMLAH/i.test(rawInduk) ||
+          /JUMLAH/i.test(rawJawatan) ||
+          isSummaryOrTotalRow(rowCells)
+        ) {
+          ignoredSummaryRows += 1;
+        }
         continue;
       }
 
-      let rawInduk = colInduk >= 0 ? rowCells[colInduk] || '' : '';
-      let rawJawatan = colJawatan >= 0 ? rowCells[colJawatan] || '' : '';
-
-      // Carry forward Jawatankuasa Induk for merged cells when Jawatan Rasmi is present
-      if (!rawInduk && rawJawatan && lastValidInduk) {
-        rawInduk = lastValidInduk;
+      // Strip trailing standalone note rows (e.g. TS25 / ISPPK / SEGAK notes) where Jawatan Rasmi is empty
+      if (!rawJawatan) {
+        continue;
       }
-      if (rawInduk && !rawJawatan) {
-        // If only Induk is present without Jawatan Rasmi, default Jawatan Rasmi to Setiausaha / Penyelaras
-        rawJawatan = `Penyelaras ${rawInduk}`;
-      }
-      if (!rawInduk || !rawJawatan) continue;
 
       // Skip repeated header rows inside sheet
       if (
+        /^KOD\s*MYSG$/i.test(rawKod) ||
         /JAWATANKUASA\s+INDUK/i.test(rawInduk) ||
-        /JAWATAN\s+RASMI/i.test(rawJawatan)
+        /^JAWATAN\s+RASMI/i.test(rawJawatan)
       ) {
         continue;
       }
 
+      // Carry forward Jawatankuasa Induk ONLY if merged cell in Excel and both Kod MySG & Jawatan Rasmi are valid
+      if (!rawInduk && lastValidInduk) {
+        rawInduk = lastValidInduk;
+      }
+      if (!rawInduk) {
+        rawInduk = 'Jawatankuasa Sekolah';
+      }
       lastValidInduk = rawInduk;
-      rowCounterInSheet += 1;
 
       const rowPillarText = colPillar >= 0 ? rowCells[colPillar] || '' : '';
-      const pillar: MySGPillar =
+      const komponenKey: MySGPillar =
         sheetPillar ||
         detectPillarFromSheetOrText(rowPillarText, `${rawInduk} ${rawJawatan}`) ||
         'PENTADBIRAN';
 
-      const skpmBucket = getSkpmBucketForPillar(pillar);
+      const skpmBucket = getSkpmBucketForPillar(komponenKey);
       const rawTahap = colTahap >= 0 ? rowCells[colTahap] || '' : '';
       const rawMata = colMata >= 0 ? rowCells[colMata] || '' : '';
       const { tahapBeban, mataBeban } = parseTahapAndMata(rawTahap, rawMata);
 
-      const rawKod = colKod >= 0 ? (rowCells[colKod] || '').toUpperCase().trim() : '';
-      const pillarPrefix =
-        pillar === 'PENTADBIRAN'
-          ? 'PENT'
-          : pillar === 'KURIKULUM'
-          ? 'KURI'
-          : pillar === 'HEM'
-          ? 'HEM'
-          : 'KOKO';
-      const generatedKod =
-        rawKod && !/^\d+$/.test(rawKod)
-          ? rawKod
-          : `JK-${pillarPrefix}-${String(rowCounterInSheet).padStart(2, '0')}`;
-
       const canonicalInduk = getCanonicalJawatankuasaIndukTitle(rawInduk);
-      const deskripsiTugas = colTugas >= 0 ? rowCells[colTugas] || '' : '';
-      const rawSkpm = colSkpm >= 0 ? rowCells[colSkpm] || '' : '';
+      const deskripsiTugas = colTugas >= 0 ? (rowCells[colTugas] || '').trim() : '';
+      const rawSkpm = colSkpm >= 0 ? (rowCells[colSkpm] || '').trim() : '';
       const skpmStandardRef =
         rawSkpm || (deskripsiTugas ? deskripsiTugas : `SKPM ${skpmBucket} — ${canonicalInduk}`);
 
-      const rawGuru = colGuru >= 0 ? rowCells[colGuru] || '' : '';
+      // Read last column Nama Guru Dilantik (Catatan) and fuzzy-match against personnel roster
+      const rawGuru = colGuru >= 0 ? (rowCells[colGuru] || '').trim() : '';
       const matchedTeacher = matchTeacherFromText(rawGuru, personnel);
 
       const assignedTeacherId = matchedTeacher ? matchedTeacher.id : '';
@@ -1241,43 +1429,17 @@ export function parseMySGWorkbook(
         });
       }
 
-      const compositeKey = `${pillar}__${normalizeJawatankuasaIndukKey(canonicalInduk)}__${rawJawatan
-        .toUpperCase()
-        .replace(/\s+/g, ' ')
-        .trim()}`;
-
-      // Deduplicate check by Kod or by (Pillar + Jawatankuasa Induk + Jawatan Rasmi)
-      const existingByComposite = seenByComposite.get(compositeKey);
-      const existingByKod = rawKod && !/^\d+$/.test(rawKod) ? seenByKod.get(generatedKod) : undefined;
-      const existing = existingByComposite || existingByKod;
-
-      if (existing) {
-        duplicateWarnings.push(
-          `Pendua digabungkan: [${existing.kodMySG}] ${rawJawatan} (${canonicalInduk})`
-        );
-        if (!existing.assignedTeacherId && assignedTeacherId) {
-          existing.assignedTeacherId = assignedTeacherId;
-          existing.assignedTeacherName = assignedTeacherName;
-        }
-        if (parsedAhli.length > 0) {
-          existing.ahliList = [...(existing.ahliList || []), ...parsedAhli];
-        }
-        continue;
-      }
-
-      // Ensure unique Kod MySG even if auto-generated
-      let finalKod = generatedKod;
-      let suffix = 2;
-      while (seenByKod.has(finalKod)) {
-        finalKod = `${generatedKod}-${suffix}`;
-        suffix += 1;
-      }
+      // Generate independent unique primary key: ${komponenKey}_${rowNumber}_${jawatanRasmi}
+      // NEVER use Kod MySG as unique primary key so positions sharing JR13/PR08, JR16/PR01, JR12 are never overwritten!
+      const rowNumber = r + 1;
+      const uniqueId = `${komponenKey}_${rowNumber}_${rawJawatan}`;
 
       const newItem: MySGJawatankuasaItem = {
-        kodMySG: finalKod,
-        pillar,
+        id: uniqueId,
+        kodMySG: rawKod,
+        pillar: komponenKey,
         jawatankuasaInduk: canonicalInduk,
-        jawatanRasmi: rawJawatan.trim(),
+        jawatanRasmi: rawJawatan,
         tahapBeban,
         mataBeban,
         skpmBucket,
@@ -1289,8 +1451,6 @@ export function parseMySGWorkbook(
         ahliList: parsedAhli,
       };
 
-      seenByKod.set(finalKod, newItem);
-      seenByComposite.set(compositeKey, newItem);
       jrItems.push(newItem);
     }
   });
