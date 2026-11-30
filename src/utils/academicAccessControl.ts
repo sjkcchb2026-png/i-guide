@@ -518,6 +518,97 @@ export function doesTeacherMatchProfile(
 }
 
 /**
+ * Unified helper to recognize all School Leadership roles (Guru Besar, GPK1/PK1, PK HEM, PK Kokurikulum, Admin).
+ */
+export function isSchoolLeadershipRole(params: {
+  role?: string | null;
+  position?: string | null;
+  jawatan?: string | null;
+  shortCode?: string | null;
+  isSystemAdmin?: boolean;
+}): {
+  isLeadership: boolean;
+  isGB: boolean;
+  isPK1: boolean;
+  isPKHEM: boolean;
+  isPKKK: boolean;
+  isSysAdmin: boolean;
+} {
+  const roleRaw = String(params.role || '').trim().toUpperCase();
+  const roleNorm = roleRaw.replace(/[\s_-]+/g, '_');
+  const posRaw = String(params.position || '').trim().toUpperCase();
+  const jawatanRaw = String(params.jawatan || '').trim().toUpperCase();
+  const posCompact = `${posRaw} ${jawatanRaw} ${roleRaw}`.replace(/[\s_-]+/g, '');
+  const codeUpper = String(params.shortCode || '').trim().toUpperCase();
+
+  const isGB =
+    roleNorm === 'GURU_BESAR' ||
+    roleNorm === 'PRINCIPAL' ||
+    roleRaw === 'GURU BESAR' ||
+    roleRaw === 'GB' ||
+    posCompact.includes('GURUBESAR') ||
+    posRaw === 'GB' ||
+    jawatanRaw === 'GB' ||
+    codeUpper === 'TYM';
+
+  const isPK1 =
+    roleNorm === 'PK1' ||
+    roleNorm === 'GPK1' ||
+    roleNorm === 'PK_1' ||
+    roleNorm === 'GPK_1' ||
+    roleNorm === 'PK_PENTADBIRAN' ||
+    roleNorm === 'GPK_PENTADBIRAN' ||
+    posCompact.includes('PK1') ||
+    posCompact.includes('GPK1') ||
+    posCompact.includes('PKPENTADBIRAN') ||
+    posCompact.includes('GPKPENTADBIRAN') ||
+    posCompact.includes('PENOLONGKANANPENTADBIRAN') ||
+    posCompact.includes('PENOLONGKANAN1') ||
+    codeUpper === 'HHH';
+
+  const isPKHEM =
+    roleNorm === 'PK_HEM' ||
+    roleNorm === 'GPK_HEM' ||
+    roleNorm === 'PKHEM' ||
+    roleNorm === 'GPKHEM' ||
+    posCompact.includes('PKHEM') ||
+    posCompact.includes('GPKHEM') ||
+    posCompact.includes('PENOLONGKANANHEM') ||
+    posCompact.includes('HALEHWALMURID') ||
+    codeUpper === 'LCI';
+
+  const isPKKK =
+    roleNorm === 'PK_KOKURIKULUM' ||
+    roleNorm === 'GPK_KOKURIKULUM' ||
+    roleNorm === 'PK_KK' ||
+    roleNorm === 'GPK_KK' ||
+    roleNorm === 'PKKK' ||
+    roleNorm === 'GPKKK' ||
+    posCompact.includes('PKKOKURIKULUM') ||
+    posCompact.includes('GPKKOKURIKULUM') ||
+    posCompact.includes('PENOLONGKANANKOKURIKULUM') ||
+    posCompact.includes('PKKK') ||
+    posCompact.includes('GPKKK') ||
+    codeUpper === 'LRR';
+
+  const isSysAdmin =
+    roleNorm === 'ADMIN' ||
+    roleNorm === 'SYSTEM_ADMIN' ||
+    roleNorm === 'SUPERADMIN' ||
+    roleNorm === 'SUPER_ADMIN' ||
+    Boolean(params.isSystemAdmin);
+
+  return {
+    isLeadership: Boolean(isGB || isPK1 || isPKHEM || isPKKK || isSysAdmin),
+    isGB,
+    isPK1,
+    isPKHEM,
+    isPKKK,
+    isSysAdmin,
+  };
+}
+
+/**
  * Pure synchronous builder that computes AcademicAccessProfile from loaded SSOT data.
  */
 export function computeAcademicAccessFromData(params: {
@@ -542,39 +633,17 @@ export function computeAcademicAccessFromData(params: {
   } = params;
 
   const matched = matchOfficialTeacher(currentUser, personnelDocs);
-  const posUpper = String(matched.position || '').toUpperCase().replace(/\s+/g, '');
-  const roleUpper = String(matched.role || currentUser?.role || '').toUpperCase();
-  const userPosUpper = String(currentUser?.position || currentUser?.jawatan || '')
-    .toUpperCase()
-    .replace(/\s+/g, '');
+  const leadership = isSchoolLeadershipRole({
+    role: matched.role || currentUser?.role,
+    position: `${matched.position || ''} ${currentUser?.position || ''}`,
+    jawatan: currentUser?.jawatan,
+    shortCode: matched.teacherShortCode,
+    isSystemAdmin: currentUser?.isSystemAdmin,
+  });
 
-  // 1. isAcademicAdmin: true ONLY for Guru Besar (GB), GPK Pentadbiran (PK1), or System Admin
-  const isGB =
-    posUpper === 'GB' ||
-    posUpper.includes('GURUBESAR') ||
-    userPosUpper === 'GB' ||
-    userPosUpper.includes('GURUBESAR') ||
-    matched.teacherShortCode === 'TYM' ||
-    roleUpper === 'PRINCIPAL' ||
-    roleUpper === 'GURU_BESAR';
-
-  const isPK1 =
-    posUpper === 'PK1' ||
-    posUpper.includes('PKPENTADBIRAN') ||
-    posUpper.includes('GPKPENTADBIRAN') ||
-    posUpper.includes('PENOLONGKANANPENTADBIRAN') ||
-    userPosUpper === 'PK1' ||
-    userPosUpper.includes('PKPENTADBIRAN') ||
-    userPosUpper.includes('GPKPENTADBIRAN') ||
-    matched.teacherShortCode === 'HHH';
-
-  const isSysAdmin =
-    roleUpper === 'ADMIN' ||
-    roleUpper === 'SYSTEM_ADMIN' ||
-    roleUpper === 'SUPERADMIN' ||
-    Boolean(currentUser?.isSystemAdmin);
-
-  const isAcademicAdmin = Boolean(isGB || isPK1 || isSysAdmin);
+  // 1. isAcademicAdmin: true for Guru Besar (GB), all Penolong Kanan (PK1/GPK1, PK HEM, PK Kokurikulum), or System Admin
+  const { isGB, isPK1, isPKHEM, isPKKK } = leadership;
+  const isAcademicAdmin = leadership.isLeadership;
 
   // Fallback canonical timetable matrix & classTeachers if Firestore timetable document is not yet saved
   const fallbackMatrix = buildDefaultCurriculumMatrix(String(academicYear || '2026'), {
@@ -809,7 +878,9 @@ export function computeAcademicAccessFromData(params: {
   const roleBadges: string[] = [];
   if (isAcademicAdmin) {
     if (isGB) roleBadges.push('Pentadbir Akademik (Guru Besar)');
-    else if (isPK1) roleBadges.push('Pentadbir Akademik (GPK Pentadbiran)');
+    else if (isPK1) roleBadges.push('Pentadbir Akademik (GPK Pentadbiran / PK1)');
+    else if (isPKHEM) roleBadges.push('Pentadbir Akademik (PK HEM)');
+    else if (isPKKK) roleBadges.push('Pentadbir Akademik (PK Kokurikulum)');
     else roleBadges.push('Pentadbir Akademik (Admin)');
   } else {
     roleBadges.push(`Guru Subjek (${matched.teacherShortCode})`);
@@ -855,7 +926,7 @@ export async function resolveAcademicAccessControl(
 
   try {
     const cleanYearSlug = cleanYear.replace(/\//g, '-');
-    const [personnelSnap, allocSnap, classesSnap, ttScopedSnap, mysgPrimarySnap, mysgSnap] =
+    const [personnelSnap, allocSnap, classesSnap, ttScopedSnap, ttMatrixSnap, mysgPrimarySnap, mysgSnap] =
       await Promise.all([
         getDocs(query(collection(db, 'personnel'), where('schoolCode', '==', cleanSchool))).catch(
           () => null
@@ -867,13 +938,18 @@ export async function resolveAcademicAccessControl(
           () => null
         ),
         getDoc(doc(db, 'school_timetables', `${cleanSchool}_${cleanYear}`)).catch(() => null),
+        getDoc(doc(db, 'school_timetables', `${cleanSchool}_matrix_${cleanYear}`)).catch(() => null),
         getDoc(doc(db, 'mysg_catalog', `${cleanSchool}_${cleanYearSlug}`)).catch(() => null),
         getDoc(doc(db, 'school_config', `mysg_catalog_${cleanSchool}_${cleanYearSlug}`)).catch(
           () => null
         ),
       ]);
 
-    let timetableDocData = ttScopedSnap?.exists() ? ttScopedSnap.data() : null;
+    let timetableDocData = ttScopedSnap?.exists()
+      ? ttScopedSnap.data()
+      : ttMatrixSnap?.exists()
+      ? ttMatrixSnap.data()
+      : null;
     if (!timetableDocData) {
       const legacySnap = await getDoc(doc(db, 'school_timetables', cleanYear)).catch(() => null);
       if (legacySnap?.exists()) timetableDocData = legacySnap.data();
@@ -950,10 +1026,13 @@ export function useAcademicAccessControl(
         if (snap.exists()) {
           setTimetableDocData(snap.data());
         } else {
-          const legacySnap = await getDoc(doc(db, 'school_timetables', cleanYear)).catch(
-            () => null
-          );
-          if (active && legacySnap?.exists()) {
+          const [matrixSnap, legacySnap] = await Promise.all([
+            getDoc(doc(db, 'school_timetables', `${cleanSchool}_matrix_${cleanYear}`)).catch(() => null),
+            getDoc(doc(db, 'school_timetables', cleanYear)).catch(() => null),
+          ]);
+          if (active && matrixSnap?.exists()) {
+            setTimetableDocData(matrixSnap.data());
+          } else if (active && legacySnap?.exists()) {
             setTimetableDocData(legacySnap.data());
           } else if (active) {
             setTimetableDocData(null);

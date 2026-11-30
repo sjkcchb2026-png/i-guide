@@ -181,15 +181,15 @@ export function getMaxSubjectsPerDay(classLevel: number): number {
   return classLevel <= 3 ? 4 : 6;
 }
 
-// 2. 仅允许华/巫/英 (BC, BM, BI) 单日最多排 3 节，其余科目严格限制 <= 2 节
+// 2. 允许华/巫/英 (BC, BM, BI) 及科学/天地与人类 (SN, AM) 单日最多排 3 节（3节连堂），其余科目严格限制 <= 2 节
 export function getMaxDailyPeriodsForSubject(subjectCode: string): number;
 export function getMaxDailyPeriodsForSubject(weeklyPeriods: number, subjectCode: string): number;
 export function getMaxDailyPeriodsForSubject(arg1: string | number, arg2?: string): number {
   const rawCode = typeof arg1 === 'string' ? arg1 : (arg2 || '');
   const code = rawCode.trim().toUpperCase();
-  if (MAJOR_LANGUAGES.has(code)) return 3;
+  if (MAJOR_LANGUAGES.has(code) || code === 'SN' || code === 'AM' || code === 'EST' || code === 'ESD') return 3;
   if (['PJ', 'PK', 'MZ', 'PN'].includes(code)) return 1;
-  return 2; // MT, SN, PM, PAI, PM/PAI, PSV, RBT, SEJ, AM 等单日最多 2 节
+  return 2; // MT, PM, PAI, PM/PAI, PSV, RBT, SEJ 等单日最多 2 节
 }
 
 export function isMajorLanguageSubject(subjectCode: string): boolean {
@@ -213,7 +213,10 @@ export function countDistinctSubjectsOnDay(currentClassDayLessons: any[]): numbe
   return distinct.size;
 }
 
-// 3. 反碎片化拆分器：让科目高度集中，绝不拆散
+// 3. 反碎片化与硬性连堂拆分器：
+// - 科学课 (SN, 每周 5 节)：强制拆分为「1 组 3 节连堂 + 1 组 2 节连堂」([3, 2])，严禁拆成 2+2+1 或单节
+// - 华文课 (BC)：凡 3 节模块强制保持连续 3 节 ([3]) 不跨休息
+// - 2 节连堂科目 (BM, BI, MT, SEJ, RBT, PSV, PM/PAI 等) 优先保持 [2] 连堂
 export function decomposeSubjectCompactly(
   subjectCode: string,
   weeklyPeriods: number,
@@ -228,6 +231,40 @@ export function decomposeSubjectCompactly(
 
   // 美术 (PSV)、工艺 (RBT)、历史 (SEJ) 2节：强制连堂，绝不拆散
   if (['PSV', 'RBT', 'SEJ'].includes(code) && p === 2) return [2];
+
+  // 科学 (SN) / 科学探究：5 节强制拆分为 [3, 2]（1组3节连堂 + 1组2节连堂，分布在不同天），严禁拆成 2+2+1 或单节
+  if (code === 'SN' || code === 'EST' || code === 'ESD') {
+    if (p === 5) return [3, 2];
+    if (p === 4) return [2, 2];
+    if (p === 3) return [3];
+    if (p === 2) return [2];
+    if (p === 1) return [1];
+  }
+
+  // 一年级 KP2027 Alam & Manusia (AM)：5 节拆为 [2, 2, 1] 或 [3, 2]
+  if (code === 'AM') {
+    if (p === 5) return [2, 2, 1];
+    if (p === 4) return [2, 2];
+    if (p === 3) return [2, 1];
+    if (p === 2) return [2];
+    if (p === 1) return [1];
+  }
+
+  // 华文 (BC)：凡 3 节模块强制保持连续 3 节不跨休息 ([3])，绝不拆成 2+1
+  if (code === 'BC') {
+    if (p === 12) return [3, 3, 2, 2, 2]; // 5 天：2 组 3 连堂 + 3 组 2 连堂
+    if (p === 11) return [3, 2, 2, 2, 2]; // 5 天：1 组 3 连堂 + 4 组 2 连堂
+    if (p === 10) return classLevel <= 3 ? [3, 3, 2, 2] : [2, 2, 2, 2, 2]; // Tahap 1 为 3+3+2+2，Tahap 2 为 2+2+2+2+2（或 3+3+2+2）
+    if (p === 9)  return [3, 2, 2, 2];    // 4 天：1 组 3 连堂 + 3 组 2 连堂
+    if (p === 8)  return [2, 2, 2, 2];    // 4 天：4 组 2 连堂
+    if (p === 7)  return [3, 2, 2];       // 3 天：1 组 3 连堂 + 2 组 2 连堂
+    if (p === 6)  return [2, 2, 2];       // 3 天：3 组 2 连堂
+    if (p === 5)  return [3, 2];          // 2 天：1 组 3 连堂 + 1 组 2 连堂
+    if (p === 4)  return [2, 2];
+    if (p === 3)  return [3];
+    if (p === 2)  return [2];
+    if (p === 1)  return [1];
+  }
 
   // PM / PAI 严格禁止拆散为单节（5节=[2,2,1]，4节=[2,2]，3节=[2,1]），减少教师每天 RPH 数量
   if (code === 'PM' || code === 'PAI' || code === 'PM/PAI') {
@@ -250,23 +287,21 @@ export function decomposeSubjectCompactly(
     }
   }
 
-  // 三大语文科 (BC, BM, BI)：允许单日 3 节（即 2连堂 + 1单堂）以压缩天数
-  if (MAJOR_LANGUAGES.has(code)) {
-    if (p === 12) return [2, 1, 2, 1, 2, 2, 2]; // 分布 5 天，每天 2~3 节 (3+3+2+2+2)
-    if (p === 11) return [2, 1, 2, 1, 2, 1, 2]; // 4 天排完 (3+3+3+2)
-    if (p === 10) return classLevel <= 3 ? [2, 1, 2, 1, 2, 2] : [2, 2, 2, 2, 2]; // Tahap 1 压缩到4天 (3+3+2+2)
-    if (p === 9)  return [2, 1, 2, 2, 2];       // 4 天排完 (3+2+2+2)
-    if (p === 8)  return [2, 2, 2, 2];          // 4 天排完 (2+2+2+2)
-    if (p === 7)  return [2, 1, 2, 2];          // 3 天排完 (3+2+2)
-    if (p === 6)  return [2, 2, 2];             // 3 天排完 (2+2+2)
-    if (p === 5)  return classLevel <= 3 ? [2, 1, 2] : [2, 2, 1]; // Tahap 1 压缩到2天 (3+2)
-    if (p === 4)  return [2, 2];                // 2 天排完
-    if (p === 3)  return [2, 1];                // 2 天排完
+  // 马来文与英文 (BM, BI)：优先 2 节连堂 + 尾数单堂
+  if (code === 'BM' || code === 'BI') {
+    if (p === 10) return [2, 2, 2, 2, 2];
+    if (p === 9)  return [2, 2, 2, 2, 1];
+    if (p === 8)  return [2, 2, 2, 2];
+    if (p === 7)  return [2, 2, 2, 1];
+    if (p === 6)  return [2, 2, 2];
+    if (p === 5)  return [2, 2, 1];
+    if (p === 4)  return [2, 2];
+    if (p === 3)  return [2, 1];
     if (p === 2)  return [2];
     if (p === 1)  return [1];
   }
 
-  // 其他一般科目 (MT, SN, AM, PSV 等)：单日最多 2 节，绝不出现 1+1 拆散
+  // 其他一般科目 (MT, PSV 等)：单日最多 2 节，优先 2 节连堂
   const blocks: number[] = [];
   let rem = p;
   while (rem >= 2) {
@@ -287,7 +322,7 @@ export function decomposeSubjectBlocks(
 }
 
 // --------------------------------------------------------------------------
-// 3A. 禁止同科 3 连堂 (BC/BM/BI 必须 2+1 分离) 与单日容量可行性死锁预防
+// 3A. 连堂连续性与休息时间 (Rehat) 分段隔离校验 + 单日容量可行性死锁预防
 // --------------------------------------------------------------------------
 export function hasThreeConsecutiveSameSubject(
   existingPeriodPositions: number[],
@@ -301,6 +336,27 @@ export function hasThreeConsecutiveSameSubject(
     }
   }
   return false;
+}
+
+/**
+ * 检查一组节次索引 (0-based in regularSlots) 是否跨越了休息时间 (Rehat)。
+ * - Tahun 1 (KP2027): 休息前段为 0..3 (W1..W4, 共4节)，休息后段为 >= 4 (W5..W10)
+ * - Tahun 2..6: 休息前段为 0..4 (W1..W5, 共5节)，休息后段为 >= 5 (W6..W11)
+ */
+export function doesPositionGroupCrossRecess(
+  positions: number[],
+  classLevel: number,
+  preRecessSlotCountOverride?: number
+): boolean {
+  if (!positions || positions.length <= 1) return false;
+  const preRecessCount = preRecessSlotCountOverride ?? (classLevel === 1 ? 4 : 5);
+  let hasPre = false;
+  let hasPost = false;
+  for (const pos of positions) {
+    if (pos < preRecessCount) hasPre = true;
+    else hasPost = true;
+  }
+  return hasPre && hasPost;
 }
 
 export interface SafeDayAssignParams {
@@ -400,7 +456,7 @@ export function canSafelyAssignBlockToDay(params: SafeDayAssignParams): boolean 
     return false;
   }
 
-  // General bound: each unadded subject up to maxSubjects can add at most 3 periods (BC/BM/BI max)
+  // General bound: each unadded subject up to maxSubjects can add at most 3 periods (BC/SN max)
   const remainingSubjectSlots = Math.max(0, maxSubjects - distinctAfter);
   if (fillableByExisting + remainingSubjectSlots * 3 < remainingEmpty) {
     return false;
@@ -409,7 +465,9 @@ export function canSafelyAssignBlockToDay(params: SafeDayAssignParams): boolean 
   return true;
 }
 
-// 4. 排课前防碎片化与每日科目数检验函数 (严禁同科 3 连堂，3 节语文课必须 2+1 分离)
+// 4. 排课前防碎片化、休息时间隔离与每日科目数检验函数
+// - 任何 2 节连堂或 3 节连堂必须完全落在休息前段或休息后段，100% 禁止跨越 Rehat
+// - 华文 (BC) 与科学 (SN) 的 3 节模块必须保持连续 3 节连堂
 export function canAddSubjectToClassDay(
   currentClassDayLessons: any[],
   subjectCode: string,
@@ -419,6 +477,7 @@ export function canAddSubjectToClassDay(
     maxSubjectsOverride?: number;
     candidatePeriodPositions?: number[];
     existingPeriodPositions?: number[];
+    preRecessSlotCount?: number;
   }
 ): boolean {
   const code = subjectCode.trim().toUpperCase();
@@ -426,9 +485,22 @@ export function canAddSubjectToClassDay(
     return true;
   }
 
-  // 绝不允许一次性排入连续 3 节同科目（3 节必须为 2 连堂 + 1 分离）
-  if (periodsToAdd >= 3) {
+  // 单次排入最多 3 节连堂 (BC 3节, SN 3节)
+  if (periodsToAdd > 3) {
     return false;
+  }
+
+  // 若提供了候选节次位置，检查候选连堂本身是否连续且 100% 不跨越 Rehat
+  if (options?.candidatePeriodPositions && options.candidatePeriodPositions.length > 1) {
+    const sortedCand = [...options.candidatePeriodPositions].sort((a, b) => a - b);
+    for (let i = 1; i < sortedCand.length; i++) {
+      if (sortedCand[i] - sortedCand[i - 1] !== 1) {
+        return false; // 连堂模块内部必须连续
+      }
+    }
+    if (doesPositionGroupCrossRecess(sortedCand, classLevel, options.preRecessSlotCount)) {
+      return false; // 100% 禁止跨越 Rehat
+    }
   }
 
   // 统计当天的纯学术科目种类数 (排除 PN, MEMBACA, PKAR, TASMIK；PJ 与 PK 合并算 1 科)
@@ -450,24 +522,16 @@ export function canAddSubjectToClassDay(
     return false;
   }
 
-  // 规则 2: 检查该科目的单日节数上限 (BC/BM/BI 最多 3 节，其余最多 2 节，PJ/PK/MZ 最多 1 节)
+  // 规则 2: 检查该科目的单日节数上限 (BC/BM/BI/SN/AM 最多 3 节，其余最多 2 节，PJ/PK/MZ 最多 1 节)
   const maxDaily = getMaxDailyPeriodsForSubject(code);
   if (existingCountForThisSub + periodsToAdd > maxDaily) {
     return false;
   }
 
-  // 规则 3: 防碎片化 + 严禁 3 连堂 (BC/BM/BI 3节必须 2+1 分离)
+  // 规则 3: 科学 (SN) 与 华文 (BC) 每天只排 1 个独立连堂模块（如 SN 的 3 节与 2 节必须分布在不同天；BC 的 3 节必须为一次性 3 连堂或合并后在同一半段内连续 3 节不跨 Rehat）
   if (existingCountForThisSub > 0) {
-    if (existingCountForThisSub === 1 && periodsToAdd === 1) {
-      if (options?.existingPeriodPositions && options?.candidatePeriodPositions) {
-        const exPos = options.existingPeriodPositions[0];
-        const candPos = options.candidatePeriodPositions[0];
-        if (Math.abs(exPos - candPos) !== 1) {
-          return false;
-        }
-      } else if (!MAJOR_LANGUAGES.has(code)) {
-        return false;
-      }
+    if (code === 'SN' || code === 'EST' || code === 'ESD') {
+      return false; // SN 3节与2节必须分布在不同天，严禁同一天叠加或拆散
     }
 
     if (
@@ -476,27 +540,21 @@ export function canAddSubjectToClassDay(
       options.existingPeriodPositions.length > 0 &&
       options.candidatePeriodPositions.length > 0
     ) {
-      if (hasThreeConsecutiveSameSubject(options.existingPeriodPositions, options.candidatePeriodPositions)) {
+      const combined = Array.from(
+        new Set([...options.existingPeriodPositions, ...options.candidatePeriodPositions])
+      ).sort((a, b) => a - b);
+
+      // 合并后的同科目节次必须完全连续且不跨 Rehat（禁止同一天内出现分离的 2+1 或 1+1 或跨 Rehat）
+      for (let i = 1; i < combined.length; i++) {
+        if (combined[i] - combined[i - 1] !== 1) {
+          return false;
+        }
+      }
+      if (doesPositionGroupCrossRecess(combined, classLevel, options.preRecessSlotCount)) {
         return false;
       }
-      if (existingCountForThisSub + periodsToAdd === 3) {
-        const combined = Array.from(
-          new Set([...options.existingPeriodPositions, ...options.candidatePeriodPositions])
-        ).sort((a, b) => a - b);
-        const hasAdjacentPair =
-          combined.length === 3 &&
-          (combined[1] - combined[0] === 1 || combined[2] - combined[1] === 1);
-        if (!hasAdjacentPair) {
-          return false; // 绝不允许 1+1+1 完全打散
-        }
-      }
-    } else if (existingCountForThisSub === 2 && periodsToAdd === 1) {
-      if (options?.existingPeriodPositions && options.existingPeriodPositions.length === 2) {
-        const sorted = [...options.existingPeriodPositions].sort((a, b) => a - b);
-        if (sorted[1] - sorted[0] !== 1) {
-          return false; // 现有 2 节不是连堂，绝不加第 3 节构成 1+1+1
-        }
-      }
+    } else {
+      return false;
     }
   }
 

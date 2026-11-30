@@ -351,16 +351,15 @@ export type ReliefAssignmentMode =
 
 /**
  * SKAS 3.1.3.1 Relief Subject Filtering Rules:
- * - Only BC, BM, BI, SN, AM, MT, RBT, SEJ receive relief teacher assignments
- * - PJ uses automatic class merging (GABUNG KELAS PJ) when another class has PJ in the same period
- * - PM, PK, PSV, MZ, Klinik (and KLIBM, KLIBI, KLIBC, KLIMT) are automatically marked as "Tiada Ganti"
+ * - Strictly ONLY 7 core subjects (BC, BM, BI, SN, MT, RBT, SEJ) receive relief teacher assignments
+ * - PJ uses automatic class merging (GABUNG KELAS PJ) without occupying any relief teacher quota
+ * - All other subjects (PM, PAI, PK, PSV, MZ, AM, Klinik, etc.) are automatically marked as "Tiada Ganti"
  */
 export const RELIEF_ELIGIBLE_CORE_SUBJECTS = new Set([
   'BC',
   'BM',
   'BI',
   'SN',
-  'AM',
   'MT',
   'RBT',
   'SEJ',
@@ -373,6 +372,7 @@ export const NO_RELIEF_AUTO_SUBJECTS = new Set([
   'PK',
   'PSV',
   'MZ',
+  'AM',
   'KLINIK',
   'KLIBM',
   'KLIBI',
@@ -390,6 +390,11 @@ export function classifySubjectReliefPolicy(
   const upperSubj = (subjectCode || '').trim().toUpperCase();
   const upperSlot = (slotId || '').trim().toUpperCase();
 
+  // PJ -> Gabung Kelas (合班上课，免派代)
+  if (upperSubj === 'PJ') {
+    return 'PJ_MERGE';
+  }
+
   // Waktu 11 Klinik (12:40-13:10) or any KLINIK subject -> Tiada Ganti
   if (
     upperSlot === 'W11' ||
@@ -399,13 +404,13 @@ export function classifySubjectReliefPolicy(
   ) {
     return 'TIADA_GANTI';
   }
-  if (upperSubj === 'PJ') {
-    return 'PJ_MERGE';
-  }
+
+  // Strictly ONLY the 7 core subjects (BC, BM, BI, SN, MT, RBT, SEJ) receive relief teacher assignments
   if (RELIEF_ELIGIBLE_CORE_SUBJECTS.has(upperSubj)) {
     return 'CORE_RELIEF';
   }
-  return 'CORE_RELIEF';
+
+  return 'TIADA_GANTI';
 }
 
 export function isPrincipalTeacherEntry(
