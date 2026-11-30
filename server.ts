@@ -1,5 +1,6 @@
 import express from 'express';
 import type { Request, Response } from 'express';
+import http from 'http';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import fs from 'fs';
@@ -5564,13 +5565,15 @@ ${JSON.stringify(
     }
   });
 
+  const httpServer = http.createServer(app);
+
   // Mount Vite middleware for SPA in development
   if (process.env.NODE_ENV !== 'production') {
     const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: !hmrDisabled,
+        hmr: hmrDisabled ? false : { server: httpServer },
         ...(hmrDisabled ? { ws: false as const, watch: null } : {}),
       },
       appType: 'spa',
@@ -5583,7 +5586,8 @@ ${JSON.stringify(
     });
   }
 
-  // Resolve port: respect CLI --port flag (e.g. `npm run dev --port 3000`), then PORT env var, default 3000
+  // Resolve port: respect CLI --port flag (e.g. `npm run dev --port 3000`),
+  // otherwise use DEFAULT_APP_PORT (3000) in dev so we never collide with Cloud Run's NGINX_PORT (8080).
   const portArgIndex = process.argv.findIndex((arg) => arg === '--port' || arg.startsWith('--port='));
   let cliPort: number | undefined;
   if (portArgIndex !== -1) {
@@ -5596,10 +5600,17 @@ ${JSON.stringify(
     }
   }
 
+  const defaultAppPort = process.env.DEFAULT_APP_PORT ? parseInt(process.env.DEFAULT_APP_PORT, 10) : 3000;
+  const fallbackPort = !Number.isNaN(defaultAppPort) && defaultAppPort > 0 ? defaultAppPort : 3000;
+  const nginxPort = process.env.NGINX_PORT ? parseInt(process.env.NGINX_PORT, 10) : undefined;
   const envPort = process.env.PORT ? parseInt(process.env.PORT, 10) : undefined;
-  const PORT = cliPort || (!Number.isNaN(envPort as number) && envPort ? envPort : 3000);
+  const safeEnvPort =
+    envPort && !Number.isNaN(envPort) && envPort > 0 && envPort !== nginxPort ? envPort : undefined;
+  const PORT =
+    cliPort ||
+    (process.env.NODE_ENV !== 'production' ? fallbackPort : (safeEnvPort || fallbackPort));
 
-  const server = app.listen(PORT, '0.0.0.0', () => {
+  const server = httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Sistem Kehadiran Sekolah (Admin SDK) server running on port ${PORT}`);
   });
 

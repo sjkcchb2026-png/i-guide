@@ -42,7 +42,7 @@ import {
   setPreviousScheduleSignature,
   resetScheduleSignature,
 } from '../../utils/timetableEngine';
-import { getAllCellTeacherCodes } from '../../utils/lampiranData';
+import { getAllCellTeacherCodes, parseTeacherCodes } from '../../utils/lampiranData';
 
 function isDisallowedThreeConsecutive(
   subjectCode: string,
@@ -835,7 +835,8 @@ function runSingleScheduleAttempt(
   cleanMatrix: SubjectAllocationRow[],
   classTeachers: Record<number, string>,
   academicYear: string,
-  attemptSeed: number
+  attemptSeed: number,
+  guruPemulihanCode?: string
 ): {
   grid: ScheduleGrid;
   clashes: TimetableClash[];
@@ -847,12 +848,16 @@ function runSingleScheduleAttempt(
   const grid = createEmptyScheduleGrid(academicYear);
   const unplacedBlocks: string[] = [];
   const unplacedBlockItems: BlockToSchedule[] = [];
+  const normalizedPemCode = (guruPemulihanCode || '').trim().toUpperCase();
 
   // Gather all active teachers & compute their weekly expected periods (including Tuesday PN +1.0)
   const allTeacherCodesSet = new Set<string>();
   Object.values(classTeachers).forEach((c) => {
-    if (c && c.trim()) allTeacherCodesSet.add(c.trim());
+    parseTeacherCodes(c).forEach((tc) => allTeacherCodesSet.add(tc));
   });
+  if (normalizedPemCode) {
+    allTeacherCodesSet.add(normalizedPemCode);
+  }
 
   const teacherTotalWorkload = new Map<string, number>();
   cleanMatrix.forEach((r) => {
@@ -860,20 +865,15 @@ function runSingleScheduleAttempt(
     const skipLoad = code === 'PN' || code === 'TASMIK' || code.startsWith('PKAR') || code === 'MEMBACA';
     [1, 2, 3, 4, 5, 6].forEach((g) => {
       const p = Number(r.periods[g] || 0);
-      const t1 = r.teachers[g]?.trim();
-      const t2 = r.secondaryTeachers?.[g]?.trim();
-      if (t1) {
-        allTeacherCodesSet.add(t1);
+      const t1List = parseTeacherCodes(r.teachers[g]);
+      const t2List = parseTeacherCodes(r.secondaryTeachers?.[g]);
+      const combined = Array.from(new Set([...t1List, ...t2List]));
+      combined.forEach((tc) => {
+        allTeacherCodesSet.add(tc);
         if (!skipLoad && p > 0) {
-          teacherTotalWorkload.set(t1, (teacherTotalWorkload.get(t1) || 0) + p);
+          teacherTotalWorkload.set(tc, (teacherTotalWorkload.get(tc) || 0) + p);
         }
-      }
-      if (t2) {
-        allTeacherCodesSet.add(t2);
-        if (!skipLoad && p > 0) {
-          teacherTotalWorkload.set(t2, (teacherTotalWorkload.get(t2) || 0) + p);
-        }
-      }
+      });
     });
   });
 
@@ -885,12 +885,16 @@ function runSingleScheduleAttempt(
   // Track teacher clock-time intervals: teacherCode -> TimeInterval[]
   const teacherIntervals = new Map<string, TimeInterval[]>();
   const addTeacherInterval = (teacherCode: string, interval: TimeInterval) => {
-    const list = teacherIntervals.get(teacherCode) || [];
+    const norm = teacherCode.trim().toUpperCase();
+    if (!norm) return;
+    const list = teacherIntervals.get(norm) || [];
     list.push(interval);
-    teacherIntervals.set(teacherCode, list);
+    teacherIntervals.set(norm, list);
   };
   const removeTeacherInterval = (teacherCode: string, interval: TimeInterval) => {
-    const list = teacherIntervals.get(teacherCode) || [];
+    const norm = teacherCode.trim().toUpperCase();
+    if (!norm) return;
+    const list = teacherIntervals.get(norm) || [];
     const idx = list.findIndex(
       (i) =>
         i.day === interval.day &&
@@ -904,11 +908,15 @@ function runSingleScheduleAttempt(
   // Track teacher regular daily periods (PN +1 on SELASA initialized upfront!)
   const teacherDayLoads = new Map<string, number>();
   const incTeacherDay = (teacherCode: string, day: string, amount: number = 1) => {
-    const key = `${teacherCode}_${day}`;
+    const norm = teacherCode.trim().toUpperCase();
+    if (!norm) return;
+    const key = `${norm}_${day}`;
     teacherDayLoads.set(key, (teacherDayLoads.get(key) || 0) + amount);
   };
   const decTeacherDay = (teacherCode: string, day: string, amount: number = 1) => {
-    const key = `${teacherCode}_${day}`;
+    const norm = teacherCode.trim().toUpperCase();
+    if (!norm) return;
+    const key = `${norm}_${day}`;
     teacherDayLoads.set(key, Math.max(0, (teacherDayLoads.get(key) || 0) - amount));
   };
 
@@ -917,13 +925,46 @@ function runSingleScheduleAttempt(
     incTeacherDay(t, 'SELASA', 1);
   });
 
+  // Rebuild teacherIntervals & teacherDayLoads directly from `grid` so multi-step speculative passes can NEVER drift!
+  const syncTeacherTrackingFromGrid = () => {
+    teacherIntervals.clear();
+    teacherDayLoads.clear();
+    allTeacherCodesSet.forEach((t) => {
+      incTeacherDay(t, 'SELASA', 1);
+    });
+    for (let g = 1; g <= 6; g++) {
+      for (const d of DAYS_OF_WEEK) {
+        const daySlots = getGradeDaySlots(g, d, academicYear);
+        for (const s of daySlots) {
+          if (s.isRecess) continue;
+          const cell = grid[g]?.[d]?.[s.slotId];
+          if (!cell || !cell.subjectCode || cell.subjectCode === 'PN') continue;
+          if (s.slotId === 'MEMBACA' || s.slotId === 'TASMIK' || s.slotId === 'PKAR') continue;
+          const teachers = getAllCellTeacherCodes(cell, normalizedPemCode);
+          teachers.forEach((t) => {
+            allTeacherCodesSet.add(t);
+            addTeacherInterval(t, {
+              day: d,
+              startMinutes: s.startMinutes,
+              endMinutes: s.endMinutes,
+              classId: `T${g}`,
+              subjectCode: cell.subjectCode,
+            });
+            incTeacherDay(t, d, cell.periodLength ?? 1);
+          });
+        }
+      }
+    }
+  };
+
   // Effective daily load = scheduled regular lessons (incl. SELASA PN +1) + auto PKAR (+0.5 if teaching Year 1 W4 on that day)
   const getEffectiveTeacherDayLoad = (t: string, day: DayOfWeek): number => {
-    let load = teacherDayLoads.get(`${t}_${day}`) || 0;
+    const normT = t.trim().toUpperCase();
+    let load = teacherDayLoads.get(`${normT}_${day}`) || 0;
     const y1w4 = grid[1]?.[day]?.['W4'];
-    if (y1w4 && y1w4.teacherCode) {
-      const w4Teachers = y1w4.teacherCode.split('/').map((x) => x.trim());
-      if (w4Teachers.includes(t)) {
+    if (y1w4) {
+      const w4Teachers = getAllCellTeacherCodes(y1w4, normalizedPemCode);
+      if (w4Teachers.includes(normT)) {
         load += 0.5;
       }
     }
@@ -944,18 +985,21 @@ function runSingleScheduleAttempt(
     }
   ): boolean => {
     if (!teacherCode) return true;
-    const teachers = teacherCode.split('/').map((t) => t.trim()).filter(Boolean);
-    const extraPkarCost =
-      isKP2027Year1 && grade === 1 && slots.some((s) => s.slotId === 'W4') && subjectCode !== 'PKAR' ? 0.5 : 0;
+    const teachers = parseTeacherCodes(teacherCode);
+    const hitsYear1W4 = isKP2027Year1 && grade === 1 && slots.some((s) => s.slotId === 'W4') && subjectCode !== 'PKAR';
+    const extraPkarCost = hitsYear1W4 ? 0.5 : 0;
 
     for (const t of teachers) {
       const intervals = teacherIntervals.get(t) || [];
 
-      // HARD CONSTRAINT: Absolute Zero Clock Overlap
+      // HARD CONSTRAINT: Absolute Zero Clock Overlap (including auto-paired Year 1 PKAR 09:30-09:45 window!)
       for (const s of slots) {
         if (isTeacherBusyInTimeRange(intervals, day, s.startMinutes, s.endMinutes, subjectCode)) {
           return false;
         }
+      }
+      if (hitsYear1W4 && isTeacherBusyInTimeRange(intervals, day, 570, 585, 'PKAR')) {
+        return false;
       }
 
       const curLoad = getEffectiveTeacherDayLoad(t, day);
@@ -1024,9 +1068,12 @@ function runSingleScheduleAttempt(
     slots: SlotTimeInfo[],
     cellData: Omit<TimetableCell, 'periodLength'>
   ) => {
-    const teachers = cellData.teacherCode.split('/').map((t) => t.trim()).filter(Boolean);
+    const teachers = getAllCellTeacherCodes(cellData as TimetableCell, normalizedPemCode);
 
     slots.forEach((s) => {
+      if (grid[grade][day][s.slotId] !== null) {
+        unbookSlots(grade, day, [s]);
+      }
       grid[grade][day][s.slotId] = {
         ...cellData,
         periodLength: s.slotId === 'PKAR' ? 0.5 : 1,
@@ -1049,7 +1096,7 @@ function runSingleScheduleAttempt(
     slots.forEach((s) => {
       const cell = grid[grade][day][s.slotId];
       if (!cell) return;
-      const teachers = cell.teacherCode.split('/').map((t) => t.trim()).filter(Boolean);
+      const teachers = getAllCellTeacherCodes(cell, normalizedPemCode);
       teachers.forEach((t) => {
         removeTeacherInterval(t, {
           day,
@@ -1108,7 +1155,7 @@ function runSingleScheduleAttempt(
     const pjRow = cleanMatrix.find((r) => r.subjectCode.toUpperCase() === 'PJ');
     const pjPeriods = Number(pjRow?.periods[grade] || 0);
     if (pjPeriods > 0) {
-      const t = pjRow?.teachers[grade] || '';
+      const t = parseTeacherCodes(pjRow?.teachers[grade]).join('/');
       for (let i = 0; i < pjPeriods; i++) {
         blocks.push({
           id: `pj_${grade}_${i}`,
@@ -1128,12 +1175,14 @@ function runSingleScheduleAttempt(
     const paiRow = cleanMatrix.find((r) => r.subjectCode.toUpperCase() === 'PAI');
     const pmPeriods = Number(pmRow?.periods[grade] || 0);
     const paiPeriods = Number(paiRow?.periods[grade] || 0);
-    const pmTeacher = pmRow?.teachers[grade] || '';
-    const paiTeacher = paiRow?.teachers[grade] || '';
+    const pmTeacher = parseTeacherCodes(pmRow?.teachers[grade]).join('/');
+    const paiTeacher = parseTeacherCodes(paiRow?.teachers[grade]).join('/');
 
     if (pmPeriods > 0 && paiPeriods > 0) {
       const totalP = Math.max(pmPeriods, paiPeriods);
-      const combinedTeacher = [pmTeacher, paiTeacher].map((t) => t.trim()).filter(Boolean).join('/');
+      const combinedTeacher = Array.from(
+        new Set([...parseTeacherCodes(pmTeacher), ...parseTeacherCodes(paiTeacher)])
+      ).join('/');
       const bLengths = decomposeSubjectCompactly('PM/PAI', totalP, grade);
       bLengths.forEach((len, bIdx) => {
         blocks.push({
@@ -1152,9 +1201,10 @@ function runSingleScheduleAttempt(
     const amRow = cleanMatrix.find((r) => r.subjectCode.toUpperCase() === 'AM');
     const amPeriods = Number(amRow?.periods[grade] || 0);
     if (amPeriods > 0) {
-      const t1 = amRow?.teachers[grade] || '';
-      const t2 = amRow?.secondaryTeachers?.[grade] || '';
-      const combined = t2 ? `${t1}/${t2}` : t1;
+      const t1List = parseTeacherCodes(amRow?.teachers[grade]);
+      const t2List = parseTeacherCodes(amRow?.secondaryTeachers?.[grade]);
+      const combined = Array.from(new Set([...t1List, ...t2List])).join('/');
+      const t2 = t2List.join('/');
       const amSub = decomposeSubjectCompactly('AM', amPeriods, grade);
       amSub.forEach((len, idx) => {
         blocks.push({
@@ -1178,7 +1228,9 @@ function runSingleScheduleAttempt(
       const pCount = Number(row.periods[grade] || 0);
       if (pCount <= 0) return;
 
-      const teacher = row.teachers[grade] || '';
+      const tPrimary = parseTeacherCodes(row.teachers[grade]);
+      const tSecondary = parseTeacherCodes(row.secondaryTeachers?.[grade]);
+      const teacher = Array.from(new Set([...tPrimary, ...tSecondary])).join('/');
       const isMinorSingleSubject = code === 'PK' || code === 'MZ';
 
       const subBlocks = decomposeSubjectCompactly(code, pCount, grade);
@@ -1219,7 +1271,7 @@ function runSingleScheduleAttempt(
 
   const getMaxTeacherWeeklyLoad = (tCode: string) => {
     if (!tCode) return 0;
-    const parts = tCode.split('/').map((x) => x.trim()).filter(Boolean);
+    const parts = parseTeacherCodes(tCode);
     return Math.max(0, ...parts.map((p) => teacherTotalWorkload.get(p) || 0));
   };
 
@@ -1289,7 +1341,7 @@ function runSingleScheduleAttempt(
     block: BlockToSchedule,
     maxSubjectsAllowed?: number
   ): DayOfWeek[] => {
-    const teachers = block.teacherCode.split('/').map((t) => t.trim()).filter(Boolean);
+    const teachers = parseTeacherCodes(block.teacherCode);
     const maxWeekly = Math.max(0, ...teachers.map((t) => teacherTotalWorkload.get(t) || 0));
     const isMajorSingle = block.length === 1 && isMajorLanguageSubject(block.subjectCode);
     const capSubjects = maxSubjectsAllowed ?? getMaxSubjectsPerDay(block.grade);
@@ -1477,7 +1529,7 @@ function runSingleScheduleAttempt(
     const block = blocks[bIndex];
     let placed = false;
 
-    const teachers = block.teacherCode.split('/').map((t) => t.trim()).filter(Boolean);
+    const teachers = parseTeacherCodes(block.teacherCode);
     const maxTeacherWeekly = Math.max(0, ...teachers.map((t) => teacherTotalWorkload.get(t) || 0));
     const personalCap = Math.min(7, getTeacherPersonalDailyCap(maxTeacherWeekly));
     const baseMaxSubjects = getMaxSubjectsPerDay(block.grade);
@@ -2537,7 +2589,7 @@ function runSingleScheduleAttempt(
 
       // Step 3.5B-0: Teacher-conflict unblock in `otherG` on `targetDay` for any empty slot
       if (!placed && block.teacherCode) {
-        const blockTeachers = block.teacherCode.split('/').map((t) => t.trim()).filter(Boolean);
+        const blockTeachers = parseTeacherCodes(block.teacherCode);
         if (blockTeachers.length === 1) {
           const bt = blockTeachers[0];
           for (const targetDay of targetDaysSorted) {
@@ -2598,7 +2650,7 @@ function runSingleScheduleAttempt(
                 );
                 for (const ogs of ogSlots) {
                   const ogc = grid[og][targetDay][ogs.slotId];
-                  if (!ogc || !ogc.teacherCode.split('/').map((x) => x.trim()).includes(bt)) continue;
+                  if (!ogc || !getAllCellTeacherCodes(ogc, normalizedPemCode).includes(bt)) continue;
                   if (Math.max(ogs.startMinutes, emptySlot.startMinutes) < Math.min(ogs.endMinutes, emptySlot.endMinutes)) {
                     conflicts.push({ og, cSlot: ogs, cCell: ogc });
                   }
@@ -2990,8 +3042,9 @@ function runSingleScheduleAttempt(
       }
     }
 
-    if (!cell.teacherCode) return true;
-    const tList = cell.teacherCode.split('/').map((t) => t.trim()).filter(Boolean);
+    const tList = getAllCellTeacherCodes(cell, normalizedPemCode);
+    if (tList.length === 0) return true;
+    const hitsYear1W4Move = isKP2027Year1 && grade === 1 && toSlot.slotId === 'W4' && cell.subjectCode !== 'PKAR';
 
     for (const t of tList) {
       const intervals = (teacherIntervals.get(t) || []).filter(
@@ -3004,6 +3057,9 @@ function runSingleScheduleAttempt(
           )
       );
       if (isTeacherBusyInTimeRange(intervals, toDay, toSlot.startMinutes, toSlot.endMinutes, cell.subjectCode)) {
+        return false;
+      }
+      if (hitsYear1W4Move && isTeacherBusyInTimeRange(intervals, toDay, 570, 585, 'PKAR')) {
         return false;
       }
       if (
@@ -3068,8 +3124,9 @@ function runSingleScheduleAttempt(
     toDay: DayOfWeek,
     toSlot: SlotTimeInfo
   ) => {
-    const cell = grid[grade][fromDay][fromSlot.slotId]!;
-    const tList = cell.teacherCode.split('/').map((t) => t.trim()).filter(Boolean);
+    const cell = grid[grade][fromDay][fromSlot.slotId];
+    if (!cell || grid[grade][toDay][toSlot.slotId] !== null) return;
+    const tList = getAllCellTeacherCodes(cell, normalizedPemCode);
     tList.forEach((t) => {
       removeTeacherInterval(t, {
         day: fromDay,
@@ -3345,7 +3402,7 @@ function runSingleScheduleAttempt(
             allOccSlots.forEach((s, idx) => bookSlots(grade, day, [s], allOccCells[idx]));
             // Strategy 1D-Unblock: if a teacher of one of `runs` has a standalone [1]-block conflict in `otherG` on `day` blocking a target slot in `unlockedSess.slice(0, totalOccLen)`, swap that [1]-block in `otherG` and retry `tryPermute`!
             const packedTargetSlots = unlockedSess.slice(0, totalOccLen);
-            const runTeachers = Array.from(new Set(runs.flatMap((r) => r.teacherCode.split('/').map((x) => x.trim()).filter(Boolean))));
+            const runTeachers = Array.from(new Set(runs.flatMap((r) => parseTeacherCodes(r.teacherCode))));
             for (const rt of runTeachers) {
               if (anyMoved) break;
               const blockers: Array<{ otherG: number; cSlot: SlotTimeInfo; cCell: TimetableCell }> = [];
@@ -3359,7 +3416,7 @@ function runSingleScheduleAttempt(
                   const ogc = grid[og][day][ogs.slotId];
                   if (!ogc || ogc.isLocked || ogc.subjectCode === 'PJ' || ogc.subjectCode === 'PM/PAI') continue;
                   if (isKP2027Year1 && og === 1 && ogs.slotId === 'W4') continue;
-                  if (!ogc.teacherCode.split('/').map((x) => x.trim()).includes(rt)) continue;
+                  if (!getAllCellTeacherCodes(ogc, normalizedPemCode).includes(rt)) continue;
                   const adjSame =
                     (oi > 0 && grid[og][day][ogSlots[oi - 1].slotId]?.subjectCode === ogc.subjectCode) ||
                     (oi + 1 < ogSlots.length && grid[og][day][ogSlots[oi + 1].slotId]?.subjectCode === ogc.subjectCode);
@@ -3572,7 +3629,7 @@ function runSingleScheduleAttempt(
 
                   // Strategy 1E-Unblock: if arFitsMorn failed due to clock overlap with an unlocked same-length run in another grade on `day`, swap it inside `otherG` on `day`!
                   if (!arFitsMorn) {
-                    const arTeachers = ar.cells[0].teacherCode.split('/').map((x) => x.trim()).filter(Boolean);
+                    const arTeachers = getAllCellTeacherCodes(ar.cells[0], normalizedPemCode);
                     for (let og = 1; og <= 6 && !anyMoved; og++) {
                       if (og === grade) continue;
                       const ogReg = getGradeDaySlots(og, day, academicYear).filter(
@@ -3603,7 +3660,7 @@ function runSingleScheduleAttempt(
                         (r) =>
                           r.slots.length === neededInMorning &&
                           !(isKP2027Year1 && og === 1 && r.slots.some((s) => s.slotId === 'W4')) &&
-                          r.teacherCode.split('/').map((x) => x.trim()).some((t) => arTeachers.includes(t)) &&
+                          getAllCellTeacherCodes(r.cells[0], normalizedPemCode).some((t) => arTeachers.includes(t)) &&
                           r.slots.some((rs) => targetMornSlots.some((ts) => Math.max(rs.startMinutes, ts.startMinutes) < Math.min(rs.endMinutes, ts.endMinutes)))
                       );
                       if (blockingRuns.length !== 1) continue;
@@ -4592,7 +4649,7 @@ function runSingleScheduleAttempt(
             continue;
           }
 
-          const srcTeachers = srcCell.teacherCode.split('/').map((t) => t.trim()).filter(Boolean);
+          const srcTeachers = getAllCellTeacherCodes(srcCell, normalizedPemCode);
           if (srcTeachers.length !== 1) continue;
           const srcT = srcTeachers[0];
 
@@ -4606,7 +4663,7 @@ function runSingleScheduleAttempt(
             for (const ogs of ogSlots) {
               const ogc = grid[og][day][ogs.slotId];
               if (!ogc || !ogc.teacherCode) continue;
-              const oTs = ogc.teacherCode.split('/').map((t) => t.trim());
+              const oTs = getAllCellTeacherCodes(ogc, normalizedPemCode);
               if (!oTs.includes(srcT)) continue;
               if (Math.max(ogs.startMinutes, slot.startMinutes) < Math.min(ogs.endMinutes, slot.endMinutes)) {
                 conflicts.push({ otherG: og, conflictSlot: ogs, conflictCell: ogc });
@@ -4814,7 +4871,7 @@ function runSingleScheduleAttempt(
           }
 
           if (shiftOk) {
-            const tList = c2.teacherCode.split('/').map((t) => t.trim()).filter(Boolean);
+            const tList = getAllCellTeacherCodes(c2, normalizedPemCode);
             const tFree = tList.every((t) => {
               const addedPkar = isKP2027Year1 && grade === 1 && slot.slotId === 'W4' ? 0.5 : 0;
               const newLoad = getEffectiveTeacherDayLoad(t, day) + 1 + addedPkar;
@@ -5425,7 +5482,7 @@ function runSingleScheduleAttempt(
                     let placedAll = tryComplete5EC();
                     if (!placedAll && dCell.teacherCode) {
                       // Check if `dCell` had a single cross-grade standalone unlocked [1]-block conflict on `day` at `vacatedFrontSlot`
-                      const dTeachers = dCell.teacherCode.split('/').map((t) => t.trim()).filter(Boolean);
+                      const dTeachers = getAllCellTeacherCodes(dCell, normalizedPemCode);
                       const confList: Array<{ otherG: number; cSlot: SlotTimeInfo; cCell: TimetableCell }> = [];
                       for (let og = 1; og <= 6; og++) {
                         if (og === grade) continue;
@@ -5437,7 +5494,7 @@ function runSingleScheduleAttempt(
                           if (!(os.startMinutes < vacatedFrontSlot.endMinutes && os.endMinutes > vacatedFrontSlot.startMinutes)) continue;
                           const oc = grid[og][day][os.slotId];
                           if (!oc) continue;
-                          const oTs = oc.teacherCode.split('/').map((t) => t.trim()).filter(Boolean);
+                          const oTs = getAllCellTeacherCodes(oc, normalizedPemCode);
                           if (oTs.some((t) => dTeachers.includes(t))) {
                             confList.push({ otherG: og, cSlot: os, cCell: oc });
                           }
@@ -6121,6 +6178,7 @@ function runSingleScheduleAttempt(
     if (!anyMoved) break;
   }
   };
+  syncTeacherTrackingFromGrid();
   runStep5Compaction();
 
   // --------------------------------------------------------------------------
@@ -6413,14 +6471,14 @@ function runSingleScheduleAttempt(
               const cellHigh = grid[grade]?.[highDay]?.[sHigh.slotId];
               if (!cellHigh || cellHigh.isLocked || cellHigh.subjectCode === 'PJ') continue;
               if (!isDayAllowedForSubject(grade, lowDay, cellHigh.subjectCode)) continue;
-              const highTeachers = cellHigh.teacherCode.split('/').map((x) => x.trim()).filter(Boolean);
+              const highTeachers = getAllCellTeacherCodes(cellHigh, normalizedPemCode);
               if (!highTeachers.includes(targetT)) continue;
 
               for (const sLow of lowSlots) {
                 const cellLow = grid[grade]?.[lowDay]?.[sLow.slotId];
                 if (!cellLow || cellLow.isLocked || cellLow.subjectCode === 'PJ') continue;
                 if (!isDayAllowedForSubject(grade, highDay, cellLow.subjectCode)) continue;
-                const lowTeachers = cellLow.teacherCode.split('/').map((x) => x.trim()).filter(Boolean);
+                const lowTeachers = getAllCellTeacherCodes(cellLow, normalizedPemCode);
                 if (lowTeachers.some((lt) => highTeachers.includes(lt))) continue;
 
                 // Keep Year 1 W4 PKAR diversity clean
@@ -6628,7 +6686,7 @@ function runSingleScheduleAttempt(
               }
               if (hi > 0 && grid[grade][highDay][highSlots[hi - 1].slotId]?.subjectCode === hc1.subjectCode) continue;
               if (hi + 2 < highSlots.length && grid[grade][highDay][highSlots[hi + 2].slotId]?.subjectCode === hc1.subjectCode) continue;
-              const highTeachers = hc1.teacherCode.split('/').map((x) => x.trim()).filter(Boolean);
+              const highTeachers = getAllCellTeacherCodes(hc1, normalizedPemCode);
               if (!highTeachers.includes(targetT)) continue;
 
               for (let li = 0; li < lowSlots.length - 1 && !swapped; li++) {
@@ -6644,7 +6702,7 @@ function runSingleScheduleAttempt(
                 if (lc1.subjectCode === hc1.subjectCode) continue;
                 if (li > 0 && grid[grade][lowDay][lowSlots[li - 1].slotId]?.subjectCode === lc1.subjectCode) continue;
                 if (li + 2 < lowSlots.length && grid[grade][lowDay][lowSlots[li + 2].slotId]?.subjectCode === lc1.subjectCode) continue;
-                const lowTeachers = lc1.teacherCode.split('/').map((x) => x.trim()).filter(Boolean);
+                const lowTeachers = getAllCellTeacherCodes(lc1, normalizedPemCode);
                 if (lowTeachers.some((lt) => highTeachers.includes(lt))) continue;
 
                 // If swapping a PM/PAI [2]-block, ensure destination day has 0 existing PM/PAI so [2,2,1]/[2,2]/[2,1] integrity holds strictly
@@ -6730,7 +6788,7 @@ function runSingleScheduleAttempt(
                   const fixSlots = highFitsOnLow ? [hs1, hs2] : [ls1, ls2];
                   const fixTeacherCode = highFitsOnLow ? lc1.teacherCode : hc1.teacherCode;
                   const fixSubjectCode = highFitsOnLow ? lc1.subjectCode : hc1.subjectCode;
-                  const fixTeachers = fixTeacherCode.split('/').map((t) => t.trim()).filter(Boolean);
+                  const fixTeachers = parseTeacherCodes(fixTeacherCode);
                   const minStart = Math.min(...fixSlots.map((s) => s.startMinutes));
                   const maxEnd = Math.max(...fixSlots.map((s) => s.endMinutes));
 
@@ -6743,7 +6801,7 @@ function runSingleScheduleAttempt(
                       if (!(s.startMinutes < maxEnd && s.endMinutes > minStart)) continue;
                       const oc = grid[og][fixDay][s.slotId];
                       if (!oc) continue;
-                      const oTs = oc.teacherCode.split('/').map((t) => t.trim()).filter(Boolean);
+                      const oTs = getAllCellTeacherCodes(oc, normalizedPemCode);
                       if (oTs.some((t) => fixTeachers.includes(t))) {
                         blockingGrades.add(og);
                       }
@@ -6912,7 +6970,7 @@ function runSingleScheduleAttempt(
                   if (!cellHigh || cellHigh.isLocked || cellHigh.subjectCode === 'PJ' || cellHigh.subjectCode === 'PM/PAI') continue;
                   if (!isDayAllowedForSubject(grade, lowDay, cellHigh.subjectCode)) continue;
                   if (isKP2027Year1 && grade === 1 && sHigh.slotId === 'W4') continue;
-                  const highTeachers = cellHigh.teacherCode.split('/').map((x) => x.trim()).filter(Boolean);
+                  const highTeachers = getAllCellTeacherCodes(cellHigh, normalizedPemCode);
                   if (!highTeachers.includes(targetT)) continue;
 
                   // Only detach standalone [1] or outer end of a same-session 3-block
@@ -7009,12 +7067,14 @@ function runSingleScheduleAttempt(
     if (!swapped) break;
   }
   };
+  syncTeacherTrackingFromGrid();
   runStep6Rebalance();
 
   // --------------------------------------------------------------------------
   // STEP 5.5: MANDATORY POST-COMPACTION & INTRA-CLASS SWAP REPAIR PASS (ZERO BLANK GUARANTEE)
   // Retries direct placement -> 1-hop intra-class swap (P -> E, unplaced -> P), then re-compacts gaps!
   // --------------------------------------------------------------------------
+  syncTeacherTrackingFromGrid();
   if (unplacedBlockItems.length > 0) {
     // Protect BC/SN/EST/ESD/AM [3] and core [2] (SN, PM/PAI, PSV, RBT, SEJ, AM) from fragmenting into [1] singles
     const expandedItems: Array<{ block: BlockToSchedule; origLabel: string }> = [];
@@ -7215,6 +7275,7 @@ function runSingleScheduleAttempt(
   // Final Zero-Gap Safety Net for Tahun 1 W4: if all strict compaction passes left an isolated W4 middle gap,
   // fill it via: (1) tail [1], (2) interior afternoon [1] + left-shift, or (3) 2-step P->gap + tail/interior->P,
   // while preserving >= 4 distinct Y1 W4 teachers & zero 3-consecutive!
+  syncTeacherTrackingFromGrid();
   const y1W4RemainingGaps = findGaps().filter((g) => g.grade === 1 && g.slot.slotId === 'W4');
   if (y1W4RemainingGaps.length > 0) {
     let fixedY1Gap = false;
@@ -7328,17 +7389,20 @@ function runSingleScheduleAttempt(
   }
 
   // Re-run daily workload rebalance after Step 5.5 repair & Y1 W4 fix so emergency placements are evenly balanced
+  syncTeacherTrackingFromGrid();
   runStep6Rebalance();
+  syncTeacherTrackingFromGrid();
   runStep5Compaction();
 
   // Finalize Year 1 auto-PKAR pairing
   autoPairPKARInGrid(grid, academicYear);
 
   // Strict post-generation hard-constraint repair pass (0 cross-recess, 0 >=5 consecutive, 0 clashes)
-  repairGridViolationsInPlace(grid, academicYear);
+  repairGridViolationsInPlace(grid, academicYear, normalizedPemCode);
+  autoPairPKARInGrid(grid, academicYear);
 
-  const clashes = detectScheduleClashes(grid, academicYear);
-  const audit = auditScheduleWorkload(grid, Array.from(allTeacherCodesSet), academicYear);
+  const clashes = detectScheduleClashes(grid, academicYear, normalizedPemCode);
+  const audit = auditScheduleWorkload(grid, Array.from(allTeacherCodesSet), academicYear, normalizedPemCode);
 
   return { grid, clashes, unplaced: unplacedBlocks, audit };
 }
@@ -7346,10 +7410,15 @@ function runSingleScheduleAttempt(
 /**
  * Standalone hard-constraint auto-repair engine:
  * Eliminates (1) Cross-Recess split blocks, (2) >=5 consecutive teacher periods in a half-day,
- * and (3) Teacher clock clashes via constrained intra-grade / cross-day / opposite-session swaps.
+ * and (3) Teacher clock clashes via constrained intra-grade / cross-day / opposite-session / 2-hop swaps.
  */
-function repairGridViolationsInPlace(grid: ScheduleGrid, academicYear: string = '2027'): number {
-  const isKP2027Year1 = academicYear === '2027' || academicYear === 'KP2027';
+function repairGridViolationsInPlace(
+  grid: ScheduleGrid,
+  academicYear: string = '2027',
+  guruPemulihanCode?: string
+): number {
+  const isKP2027Year1 = !academicYear || parseInt(academicYear, 10) >= 2027;
+  const normalizedPemCode = guruPemulihanCode?.trim().toUpperCase() || undefined;
   let totalFixed = 0;
 
   const getRegSlots = (grade: number, day: DayOfWeek): SlotTimeInfo[] =>
@@ -7369,7 +7438,7 @@ function repairGridViolationsInPlace(grid: ScheduleGrid, academicYear: string = 
       for (const s of daySlots) {
         const cell = grid[g]?.[day]?.[s.slotId];
         if (!cell || !cell.subjectCode || cell.subjectCode === 'PN') continue;
-        const teachers = getAllCellTeacherCodes(cell);
+        const teachers = getAllCellTeacherCodes(cell, normalizedPemCode);
         for (const t of teachers) {
           const list = map.get(t) || [];
           list.push({
@@ -7388,13 +7457,13 @@ function repairGridViolationsInPlace(grid: ScheduleGrid, academicYear: string = 
 
   const getTeacherDayRegularLoad = (teacherCode: string, day: DayOfWeek): number => {
     let total = 0;
-    const target = teacherCode.trim();
+    const target = teacherCode.trim().toUpperCase();
     for (let g = 1; g <= 6; g++) {
       const daySlots = getGradeDaySlots(g, day, academicYear).filter((s) => !s.isRecess);
       for (const s of daySlots) {
         const c = grid[g]?.[day]?.[s.slotId];
         if (!c || c.subjectCode === 'PN') continue;
-        if (getAllCellTeacherCodes(c).includes(target)) {
+        if (getAllCellTeacherCodes(c, normalizedPemCode).includes(target)) {
           total += c.periodLength ?? (s.slotId === 'PKAR' || s.slotId === 'MEMBACA' ? 0.5 : 1);
         }
       }
@@ -7406,12 +7475,24 @@ function repairGridViolationsInPlace(grid: ScheduleGrid, academicYear: string = 
     grade: number,
     day: DayOfWeek,
     destSlots: SlotTimeInfo[],
-    cells: TimetableCell[]
+    cells: TimetableCell[],
+    options?: { allowSingleSlotMismatch?: boolean; relaxDailySubjectSpread?: boolean }
   ): boolean => {
     if (destSlots.length !== cells.length || cells.length === 0) return false;
+    if (destSlots.some((ds) => grid[grade]?.[day]?.[ds.slotId] !== null)) return false;
+
     const subCode = cells[0].subjectCode;
     const subUpper = subCode.trim().toUpperCase();
-    const teachers = getAllCellTeacherCodes(cells[0]);
+
+    if (subUpper === 'PJ') {
+      if (destSlots.some((ds) => ds.slotId !== 'W1' && ds.slotId !== 'W2')) return false;
+      const existingPjDays = DAYS_OF_WEEK.filter((d) =>
+        Object.values(grid[grade]?.[d] || {}).some((c) => c && c.subjectCode.toUpperCase() === 'PJ')
+      );
+      if (existingPjDays.includes(day)) return false;
+      if (grade >= 2 && isPJConsecutiveDayViolated(grade, existingPjDays, day)) return false;
+    }
+
     if (subUpper === 'PK') {
       const gradeHasPj = DAYS_OF_WEEK.some((d) =>
         Object.values(grid[grade]?.[d] || {}).some((c) => c && c.subjectCode.toUpperCase() === 'PJ')
@@ -7457,22 +7538,31 @@ function repairGridViolationsInPlace(grid: ScheduleGrid, academicYear: string = 
       return false;
     }
     if (isDisallowedThreeConsecutive(subCode, existingPositions, candPositions)) return false;
-    if (mergedPositions.length === 2 && mergedPositions[1] - mergedPositions[0] !== 1) return false;
-    if (mergedPositions.length === 3) {
-      if (subUpper === 'BC' || subUpper === 'SN' || subUpper === 'EST' || subUpper === 'ESD') {
-        if (mergedPositions[1] - mergedPositions[0] !== 1 || mergedPositions[2] - mergedPositions[1] !== 1) return false;
-      } else if (mergedPositions[1] - mergedPositions[0] !== 1 && mergedPositions[2] - mergedPositions[1] !== 1) {
-        return false;
+    if (!options?.allowSingleSlotMismatch) {
+      if (mergedPositions.length === 2 && mergedPositions[1] - mergedPositions[0] !== 1) return false;
+      if (mergedPositions.length === 3) {
+        if (subUpper === 'BC' || subUpper === 'SN' || subUpper === 'EST' || subUpper === 'ESD') {
+          if (mergedPositions[1] - mergedPositions[0] !== 1 || mergedPositions[2] - mergedPositions[1] !== 1) return false;
+        } else if (mergedPositions[1] - mergedPositions[0] !== 1 && mergedPositions[2] - mergedPositions[1] !== 1) {
+          return false;
+        }
       }
     }
+    void lessonsList;
 
     const dayIntervals = collectTeacherIntervalsForDay(day);
-    for (const t of teachers) {
+    const runTeachers = Array.from(new Set(cells.flatMap((c) => getAllCellTeacherCodes(c, normalizedPemCode))));
+    for (const t of runTeachers) {
       const tIntervals = dayIntervals.get(t) || [];
       const currentLoad = getTeacherDayRegularLoad(t, day);
-      if (currentLoad + destSlots.length > MAX_TEACHER_DAILY_PERIODS + 1e-6) return false;
+      const slotsForTeacher = destSlots.filter((_, idx) =>
+        getAllCellTeacherCodes(cells[idx], normalizedPemCode).includes(t)
+      );
+      const addedPkar =
+        isKP2027Year1 && grade === 1 && slotsForTeacher.some((s) => s.slotId === 'W4') ? 0.5 : 0;
+      if (currentLoad + slotsForTeacher.length + addedPkar > MAX_TEACHER_DAILY_PERIODS + 1e-6) return false;
 
-      for (const ds of destSlots) {
+      for (const ds of slotsForTeacher) {
         for (const iv of tIntervals) {
           if (Math.max(iv.startMinutes, ds.startMinutes) < Math.min(iv.endMinutes, ds.endMinutes)) {
             if (
@@ -7483,6 +7573,15 @@ function repairGridViolationsInPlace(grid: ScheduleGrid, academicYear: string = 
             ) {
               return false;
             }
+          }
+          // When moving a teacher into Year 1 W4, their linked PKAR slot (570-585) must also be clash-free!
+          if (
+            isKP2027Year1 &&
+            grade === 1 &&
+            ds.slotId === 'W4' &&
+            Math.max(iv.startMinutes, 570) < Math.min(iv.endMinutes, 585)
+          ) {
+            return false;
           }
         }
       }
@@ -7495,7 +7594,7 @@ function repairGridViolationsInPlace(grid: ScheduleGrid, academicYear: string = 
             endMinutes: iv.endMinutes,
             subjectCode: iv.subjectCode,
           })),
-          destSlots.map((ds) => ({ startMinutes: ds.startMinutes, endMinutes: ds.endMinutes })),
+          slotsForTeacher.map((ds) => ({ startMinutes: ds.startMinutes, endMinutes: ds.endMinutes })),
           subCode
         )
       ) {
@@ -7506,28 +7605,32 @@ function repairGridViolationsInPlace(grid: ScheduleGrid, academicYear: string = 
     return true;
   };
 
-  const swapRuns = (
-    g1: number,
-    d1: DayOfWeek,
-    s1: SlotTimeInfo[],
-    c1: TimetableCell[],
-    g2: number,
-    d2: DayOfWeek,
-    s2: SlotTimeInfo[],
-    c2: TimetableCell[]
+  // Helper to clear or restore PKAR in Year 1 when mutating W4 during Pass 1/2/3 tests
+  const clearRunCells = (grade: number, day: DayOfWeek, slots: SlotTimeInfo[]): TimetableCell | null => {
+    let savedPkar: TimetableCell | null = null;
+    if (isKP2027Year1 && grade === 1 && slots.some((s) => s.slotId === 'W4')) {
+      savedPkar = grid[1]?.[day]?.['PKAR'] || null;
+      if (grid[1]?.[day]) grid[1][day]['PKAR'] = null;
+    }
+    slots.forEach((s) => {
+      grid[grade][day][s.slotId] = null;
+    });
+    return savedPkar;
+  };
+
+  const restoreRunCells = (
+    grade: number,
+    day: DayOfWeek,
+    slots: SlotTimeInfo[],
+    cells: TimetableCell[],
+    savedPkar: TimetableCell | null
   ) => {
-    s1.forEach((s) => {
-      grid[g1][d1][s.slotId] = null;
+    slots.forEach((s, idx) => {
+      grid[grade][day][s.slotId] = cells[idx];
     });
-    s2.forEach((s) => {
-      grid[g2][d2][s.slotId] = null;
-    });
-    s2.forEach((s, i) => {
-      grid[g2][d2][s.slotId] = c1[i];
-    });
-    s1.forEach((s, i) => {
-      grid[g1][d1][s.slotId] = c2[i];
-    });
+    if (isKP2027Year1 && grade === 1 && slots.some((s) => s.slotId === 'W4')) {
+      grid[1][day]['PKAR'] = savedPkar;
+    }
   };
 
   const getSessionRuns = (grade: number, day: DayOfWeek, isMorning: boolean) => {
@@ -7588,9 +7691,8 @@ function repairGridViolationsInPlace(grid: ScheduleGrid, academicYear: string = 
           for (const { srcRun, dstRuns } of tryCandidates) {
             if (fixedThis) break;
             for (const dstRun of dstRuns) {
-              // Temporarily clear both
-              srcRun.slots.forEach((s) => { grid[grade][day][s.slotId] = null; });
-              dstRun.slots.forEach((s) => { grid[grade][day][s.slotId] = null; });
+              const pkar1 = clearRunCells(grade, day, srcRun.slots);
+              const pkar2 = clearRunCells(grade, day, dstRun.slots);
 
               const ok1 = canBookRunAt(grade, day, dstRun.slots, srcRun.cells);
               if (ok1) {
@@ -7598,6 +7700,7 @@ function repairGridViolationsInPlace(grid: ScheduleGrid, academicYear: string = 
                 const ok2 = canBookRunAt(grade, day, srcRun.slots, dstRun.cells);
                 if (ok2) {
                   srcRun.slots.forEach((s, idx) => { grid[grade][day][s.slotId] = dstRun.cells[idx]; });
+                  if (grade === 1) autoPairPKARInGrid(grid, academicYear);
                   totalFixed++;
                   changed = true;
                   fixedThis = true;
@@ -7605,8 +7708,8 @@ function repairGridViolationsInPlace(grid: ScheduleGrid, academicYear: string = 
                 }
                 dstRun.slots.forEach((s) => { grid[grade][day][s.slotId] = null; });
               }
-              srcRun.slots.forEach((s, idx) => { grid[grade][day][s.slotId] = srcRun.cells[idx]; });
-              dstRun.slots.forEach((s, idx) => { grid[grade][day][s.slotId] = dstRun.cells[idx]; });
+              restoreRunCells(grade, day, srcRun.slots, srcRun.cells, pkar1);
+              restoreRunCells(grade, day, dstRun.slots, dstRun.cells, pkar2);
             }
           }
         }
@@ -7651,7 +7754,7 @@ function repairGridViolationsInPlace(grid: ScheduleGrid, academicYear: string = 
               ) {
                 continue;
               }
-              if (getAllCellTeacherCodes(run.cells[0]).includes(teacher)) {
+              if (getAllCellTeacherCodes(run.cells[0], normalizedPemCode).includes(teacher)) {
                 offenderRuns.push({ grade: g, slots: run.slots, cells: run.cells });
               }
             }
@@ -7667,12 +7770,12 @@ function repairGridViolationsInPlace(grid: ScheduleGrid, academicYear: string = 
                 r.subjectCode !== 'PJ' &&
                 r.subjectCode !== 'PM/PAI' &&
                 r.subjectCode !== offRun.cells[0].subjectCode &&
-                !getAllCellTeacherCodes(r.cells[0]).includes(teacher)
+                !getAllCellTeacherCodes(r.cells[0], normalizedPemCode).includes(teacher)
             );
 
             for (const oppRun of oppRuns) {
-              offRun.slots.forEach((s) => { grid[offRun.grade][day][s.slotId] = null; });
-              oppRun.slots.forEach((s) => { grid[offRun.grade][day][s.slotId] = null; });
+              const pkarOff = clearRunCells(offRun.grade, day, offRun.slots);
+              const pkarOpp = clearRunCells(offRun.grade, day, oppRun.slots);
 
               const ok1 = canBookRunAt(offRun.grade, day, oppRun.slots, offRun.cells);
               if (ok1) {
@@ -7680,14 +7783,15 @@ function repairGridViolationsInPlace(grid: ScheduleGrid, academicYear: string = 
                 const ok2 = canBookRunAt(offRun.grade, day, offRun.slots, oppRun.cells);
                 if (ok2) {
                   offRun.slots.forEach((s, idx) => { grid[offRun.grade][day][s.slotId] = oppRun.cells[idx]; });
+                  if (offRun.grade === 1) autoPairPKARInGrid(grid, academicYear);
                   totalFixed++;
                   repairedOne = true;
                   break;
                 }
                 oppRun.slots.forEach((s) => { grid[offRun.grade][day][s.slotId] = null; });
               }
-              offRun.slots.forEach((s, idx) => { grid[offRun.grade][day][s.slotId] = offRun.cells[idx]; });
-              oppRun.slots.forEach((s, idx) => { grid[offRun.grade][day][s.slotId] = oppRun.cells[idx]; });
+              restoreRunCells(offRun.grade, day, offRun.slots, offRun.cells, pkarOff);
+              restoreRunCells(offRun.grade, day, oppRun.slots, oppRun.cells, pkarOpp);
             }
           }
 
@@ -7706,24 +7810,25 @@ function repairGridViolationsInPlace(grid: ScheduleGrid, academicYear: string = 
                   r.subjectCode !== 'PJ' &&
                   r.subjectCode !== 'PM/PAI' &&
                   r.subjectCode !== offRun.cells[0].subjectCode &&
-                  !getAllCellTeacherCodes(r.cells[0]).includes(teacher)
+                  !getAllCellTeacherCodes(r.cells[0], normalizedPemCode).includes(teacher)
               );
 
               for (const cand of candRuns) {
-                offRun.slots.forEach((s) => { grid[offRun.grade][day][s.slotId] = null; });
-                cand.slots.forEach((s) => { grid[offRun.grade][otherDay][s.slotId] = null; });
+                const pkarOff = clearRunCells(offRun.grade, day, offRun.slots);
+                const pkarCand = clearRunCells(offRun.grade, otherDay, cand.slots);
 
                 const ok1 = canBookRunAt(offRun.grade, otherDay, cand.slots, offRun.cells);
                 const ok2 = ok1 && canBookRunAt(offRun.grade, day, offRun.slots, cand.cells);
                 if (ok1 && ok2) {
                   cand.slots.forEach((s, idx) => { grid[offRun.grade][otherDay][s.slotId] = offRun.cells[idx]; });
                   offRun.slots.forEach((s, idx) => { grid[offRun.grade][day][s.slotId] = cand.cells[idx]; });
+                  if (offRun.grade === 1) autoPairPKARInGrid(grid, academicYear);
                   totalFixed++;
                   repairedOne = true;
                   break;
                 }
-                offRun.slots.forEach((s, idx) => { grid[offRun.grade][day][s.slotId] = offRun.cells[idx]; });
-                cand.slots.forEach((s, idx) => { grid[offRun.grade][otherDay][s.slotId] = cand.cells[idx]; });
+                restoreRunCells(offRun.grade, day, offRun.slots, offRun.cells, pkarOff);
+                restoreRunCells(offRun.grade, otherDay, cand.slots, cand.cells, pkarCand);
               }
             }
           }
@@ -7734,66 +7839,315 @@ function repairGridViolationsInPlace(grid: ScheduleGrid, academicYear: string = 
     if (!repairedOne) break;
   }
 
-  // PASS 3: Resolve any residual teacher clock clash via safe equal-length swap
-  const clashes = detectScheduleClashes(grid, academicYear);
-  for (const clash of clashes) {
-    const day = clash.day as DayOfWeek;
-    const slotId = clash.slotB || clash.slotA;
-    const targetGrade = clash.gradeB || clash.gradeA;
-    if (!targetGrade || !slotId) continue;
-
-    const mRuns = getSessionRuns(targetGrade, day, true);
-    const aRuns = getSessionRuns(targetGrade, day, false);
-    const srcRun = [...mRuns, ...aRuns].find((r) => r.slots.some((s) => s.slotId === slotId));
-    if (!srcRun || srcRun.cells.some((c) => c.isLocked) || srcRun.subjectCode === 'PJ' || srcRun.subjectCode === 'PM/PAI') {
-      continue;
-    }
-
-    let fixedClash = false;
-    for (const d2 of [day, ...DAYS_OF_WEEK.filter((d) => d !== day)]) {
-      if (fixedClash) break;
-      const candRuns = [...getSessionRuns(targetGrade, d2, true), ...getSessionRuns(targetGrade, d2, false)].filter(
-        (r) =>
-          r !== srcRun &&
-          r.slots.length === srcRun.slots.length &&
-          !r.cells.some((c) => c.isLocked) &&
-          r.subjectCode !== 'PJ' &&
-          r.subjectCode !== 'PM/PAI' &&
-          r.subjectCode !== srcRun.subjectCode
-      );
-      for (const dstRun of candRuns) {
-        srcRun.slots.forEach((s) => { grid[targetGrade][day][s.slotId] = null; });
-        dstRun.slots.forEach((s) => { grid[targetGrade][d2][s.slotId] = null; });
-        const ok1 = canBookRunAt(targetGrade, d2, dstRun.slots, srcRun.cells);
-        if (ok1) {
-          dstRun.slots.forEach((s, idx) => { grid[targetGrade][d2][s.slotId] = srcRun.cells[idx]; });
-          const ok2 = canBookRunAt(targetGrade, day, srcRun.slots, dstRun.cells);
-          if (ok2) {
-            srcRun.slots.forEach((s, idx) => { grid[targetGrade][day][s.slotId] = dstRun.cells[idx]; });
-            totalFixed++;
-            fixedClash = true;
-            break;
-          }
-          dstRun.slots.forEach((s) => { grid[targetGrade][d2][s.slotId] = null; });
-        }
-        srcRun.slots.forEach((s, idx) => { grid[targetGrade][day][s.slotId] = srcRun.cells[idx]; });
-        dstRun.slots.forEach((s, idx) => { grid[targetGrade][d2][s.slotId] = dstRun.cells[idx]; });
+  // PASS 3: Iterative Zero-Clash Solver — resolves EVERY teacher clock clash using empty moves,
+  // 1-hop swaps (including PJ W1/W2 and PM/PAI intact-block swaps), same-day session slides,
+  // 2-hop swaps, and (as emergency fallback) splittable endpoint relocation.
+  const canSwapSubjectsAcrossDays = (
+    grade: number,
+    d1: DayOfWeek,
+    run1: { slots: SlotTimeInfo[]; cells: TimetableCell[]; subjectCode: string },
+    d2: DayOfWeek,
+    run2: { slots: SlotTimeInfo[]; cells: TimetableCell[]; subjectCode: string }
+  ): boolean => {
+    const s1Up = run1.subjectCode.trim().toUpperCase();
+    const s2Up = run2.subjectCode.trim().toUpperCase();
+    if (s1Up === s2Up || s1Up === 'PN' || s2Up === 'PN') return false;
+    if (d1 !== d2) {
+      // Protect PM/PAI intact block count per day: only move PM/PAI to a day with 0 existing PM/PAI
+      if (s1Up === 'PM/PAI') {
+        const d2HasPm = getRegSlots(grade, d2).some((s) => grid[grade]?.[d2]?.[s.slotId]?.subjectCode === 'PM/PAI');
+        if (d2HasPm) return false;
+      }
+      if (s2Up === 'PM/PAI') {
+        const d1HasPm = getRegSlots(grade, d1).some((s) => grid[grade]?.[d1]?.[s.slotId]?.subjectCode === 'PM/PAI');
+        if (d1HasPm) return false;
+      }
+      // Protect PK staying on a PJ day when PJ moves
+      if (s1Up === 'PJ') {
+        if (run2.slots.some((s) => s.slotId !== 'W1' && s.slotId !== 'W2')) return false;
+        const d1HasPk = getRegSlots(grade, d1).some((s) => grid[grade]?.[d1]?.[s.slotId]?.subjectCode === 'PK');
+        if (d1HasPk) return false;
+      }
+      if (s2Up === 'PJ') {
+        if (run1.slots.some((s) => s.slotId !== 'W1' && s.slotId !== 'W2')) return false;
+        const d2HasPk = getRegSlots(grade, d2).some((s) => grid[grade]?.[d2]?.[s.slotId]?.subjectCode === 'PK');
+        if (d2HasPk) return false;
       }
     }
+    return true;
+  };
+
+  for (let clashIter = 0; clashIter < 40; clashIter++) {
+    const clashes = detectScheduleClashes(grid, academicYear, normalizedPemCode);
+    if (clashes.length === 0) break;
+
+    let fixedAnyThisRound = false;
+
+    for (const clash of clashes) {
+      if (fixedAnyThisRound) break;
+      const day = clash.day as DayOfWeek;
+      const endpoints: Array<{ grade: number; slotId: string }> = [];
+      if (clash.gradeB && clash.slotB) endpoints.push({ grade: clash.gradeB, slotId: clash.slotB });
+      if (clash.gradeA && clash.slotA) endpoints.push({ grade: clash.gradeA, slotId: clash.slotA });
+
+      for (const ep of endpoints) {
+        if (fixedAnyThisRound) break;
+        const targetGrade = ep.grade;
+        const effectiveSlotId = targetGrade === 1 && ep.slotId === 'PKAR' ? 'W4' : ep.slotId;
+        if (effectiveSlotId === 'PKAR' || effectiveSlotId === 'MEMBACA' || effectiveSlotId === 'TASMIK') {
+          continue;
+        }
+
+        const mRuns = getSessionRuns(targetGrade, day, true);
+        const aRuns = getSessionRuns(targetGrade, day, false);
+        const srcRun = [...mRuns, ...aRuns].find((r) => r.slots.some((s) => s.slotId === effectiveSlotId));
+        if (!srcRun || srcRun.cells.some((c) => c.isLocked) || srcRun.subjectCode === 'PN') {
+          continue;
+        }
+
+        const srcIsMorning = srcRun.slots[0].endMinutes <= 585;
+
+        // Strategy 3A: Move `srcRun` to contiguous empty slot(s) in `targetGrade` (same day or other days)
+        for (const d2 of [day, ...DAYS_OF_WEEK.filter((d) => d !== day)]) {
+          if (fixedAnyThisRound) break;
+          const reg2 = getRegSlots(targetGrade, d2);
+          for (const halfSlots of [
+            reg2.filter((s) => s.endMinutes <= 585),
+            reg2.filter((s) => s.startMinutes >= 615),
+          ]) {
+            if (fixedAnyThisRound) break;
+            for (let si = 0; si + srcRun.slots.length <= halfSlots.length; si++) {
+              const candSlots = halfSlots.slice(si, si + srcRun.slots.length);
+              if (candSlots.some((s) => grid[targetGrade]?.[d2]?.[s.slotId] !== null)) continue;
+              // Prefer trailing/adjacent-to-occupied empty slots so we don't leave mid-day blanks
+              const hasOccupiedAfter = halfSlots
+                .slice(si + srcRun.slots.length)
+                .some((s) => grid[targetGrade]?.[d2]?.[s.slotId] !== null);
+              if (hasOccupiedAfter) continue;
+
+              const savedPkar = clearRunCells(targetGrade, day, srcRun.slots);
+              if (canBookRunAt(targetGrade, d2, candSlots, srcRun.cells)) {
+                candSlots.forEach((s, idx) => { grid[targetGrade][d2][s.slotId] = srcRun.cells[idx]; });
+                if (targetGrade === 1) autoPairPKARInGrid(grid, academicYear);
+                const afterClashes = detectScheduleClashes(grid, academicYear, normalizedPemCode);
+                if (afterClashes.length < clashes.length) {
+                  totalFixed++;
+                  fixedAnyThisRound = true;
+                  break;
+                }
+                candSlots.forEach((s) => { grid[targetGrade][d2][s.slotId] = null; });
+              }
+              restoreRunCells(targetGrade, day, srcRun.slots, srcRun.cells, savedPkar);
+              if (targetGrade === 1) autoPairPKARInGrid(grid, academicYear);
+            }
+          }
+        }
+        if (fixedAnyThisRound) break;
+
+        // Strategy 3B: Equal-length 1-hop swap within `targetGrade` (same day first, then cross-day)
+        const allDestCandidates: Array<{ d2: DayOfWeek; dstRun: { slots: SlotTimeInfo[]; cells: TimetableCell[]; subjectCode: string } }> = [];
+        for (const d2 of [day, ...DAYS_OF_WEEK.filter((d) => d !== day)]) {
+          const runs2 = [...getSessionRuns(targetGrade, d2, true), ...getSessionRuns(targetGrade, d2, false)].filter(
+            (r) =>
+              r !== srcRun &&
+              r.slots.length === srcRun.slots.length &&
+              !r.cells.some((c) => c.isLocked) &&
+              canSwapSubjectsAcrossDays(targetGrade, day, srcRun, d2, r)
+          );
+          runs2.forEach((dstRun) => allDestCandidates.push({ d2, dstRun }));
+        }
+
+        for (const { d2, dstRun } of allDestCandidates) {
+          const pkar1 = clearRunCells(targetGrade, day, srcRun.slots);
+          const pkar2 = clearRunCells(targetGrade, d2, dstRun.slots);
+          const ok1 = canBookRunAt(targetGrade, d2, dstRun.slots, srcRun.cells);
+          if (ok1) {
+            dstRun.slots.forEach((s, idx) => { grid[targetGrade][d2][s.slotId] = srcRun.cells[idx]; });
+            const ok2 = canBookRunAt(targetGrade, day, srcRun.slots, dstRun.cells);
+            if (ok2) {
+              srcRun.slots.forEach((s, idx) => { grid[targetGrade][day][s.slotId] = dstRun.cells[idx]; });
+              if (targetGrade === 1) autoPairPKARInGrid(grid, academicYear);
+              const afterClashes = detectScheduleClashes(grid, academicYear, normalizedPemCode);
+              if (afterClashes.length < clashes.length) {
+                totalFixed++;
+                fixedAnyThisRound = true;
+                break;
+              }
+              srcRun.slots.forEach((s) => { grid[targetGrade][day][s.slotId] = null; });
+            }
+            dstRun.slots.forEach((s) => { grid[targetGrade][d2][s.slotId] = null; });
+          }
+          restoreRunCells(targetGrade, day, srcRun.slots, srcRun.cells, pkar1);
+          restoreRunCells(targetGrade, d2, dstRun.slots, dstRun.cells, pkar2);
+          if (targetGrade === 1) autoPairPKARInGrid(grid, academicYear);
+        }
+        if (fixedAnyThisRound) break;
+
+        // Strategy 3C: Same-day session slide / reorder in `targetGrade` on `day`
+        const sameSess = getRegSlots(targetGrade, day).filter((s) =>
+          srcIsMorning ? s.endMinutes <= 585 : s.startMinutes >= 615
+        );
+        const sessRuns = (srcIsMorning ? mRuns : aRuns).filter(
+          (r) =>
+            !r.cells.some((c) => c.isLocked) &&
+            r.subjectCode !== 'PJ' &&
+            r.subjectCode !== 'PN' &&
+            !(isKP2027Year1 && targetGrade === 1 && r.slots.some((s) => s.slotId === 'W4'))
+        );
+        if (sessRuns.length >= 2 && sessRuns.length <= 5) {
+          const allSessRunSlots = sessRuns.flatMap((r) => r.slots);
+          const allSessRunCells = sessRuns.flatMap((r) => r.cells);
+          const unlockedSlotIds = new Set(allSessRunSlots.map((s) => s.slotId));
+          const writableSessSlots = sameSess.filter((s) => unlockedSlotIds.has(s.slotId) || grid[targetGrade]?.[day]?.[s.slotId] === null);
+          const totalLen = allSessRunCells.length;
+          // Only permute contiguous unlocked window cleanly
+          const contiguousTarget = writableSessSlots.slice(0, totalLen);
+          if (contiguousTarget.length === totalLen) {
+            allSessRunSlots.forEach((s) => { grid[targetGrade][day][s.slotId] = null; });
+            const trySessPerm = (usedMask: number, offset: number, prevSub?: string): boolean => {
+              if (usedMask === (1 << sessRuns.length) - 1) {
+                const afterClashes = detectScheduleClashes(grid, academicYear, normalizedPemCode);
+                return afterClashes.length < clashes.length;
+              }
+              for (let ri = 0; ri < sessRuns.length; ri++) {
+                if (usedMask & (1 << ri)) continue;
+                const run = sessRuns[ri];
+                if (prevSub && prevSub === run.subjectCode) continue;
+                const ds = contiguousTarget.slice(offset, offset + run.cells.length);
+                if (canBookRunAt(targetGrade, day, ds, run.cells)) {
+                  ds.forEach((dslot, idx) => { grid[targetGrade][day][dslot.slotId] = run.cells[idx]; });
+                  if (trySessPerm(usedMask | (1 << ri), offset + run.cells.length, run.subjectCode)) {
+                    return true;
+                  }
+                  ds.forEach((dslot) => { grid[targetGrade][day][dslot.slotId] = null; });
+                }
+              }
+              return false;
+            };
+            if (trySessPerm(0, 0)) {
+              if (targetGrade === 1) autoPairPKARInGrid(grid, academicYear);
+              totalFixed++;
+              fixedAnyThisRound = true;
+              break;
+            }
+            allSessRunSlots.forEach((s, idx) => { grid[targetGrade][day][s.slotId] = allSessRunCells[idx]; });
+          }
+        }
+        if (fixedAnyThisRound) break;
+
+        // Strategy 3D: 2-Hop intra-grade rotation (srcRun -> dstRun -> thirdRun -> srcRun)
+        for (const { d2, dstRun } of allDestCandidates.slice(0, 18)) {
+          if (fixedAnyThisRound) break;
+          for (const d3 of DAYS_OF_WEEK) {
+            if (fixedAnyThisRound) break;
+            const thirdRuns = [...getSessionRuns(targetGrade, d3, true), ...getSessionRuns(targetGrade, d3, false)].filter(
+              (r) =>
+                r !== srcRun &&
+                r !== dstRun &&
+                r.slots.length === srcRun.slots.length &&
+                !r.cells.some((c) => c.isLocked) &&
+                canSwapSubjectsAcrossDays(targetGrade, d2, dstRun, d3, r) &&
+                canSwapSubjectsAcrossDays(targetGrade, d3, r, day, srcRun)
+            );
+            for (const thirdRun of thirdRuns) {
+              const p1 = clearRunCells(targetGrade, day, srcRun.slots);
+              const p2 = clearRunCells(targetGrade, d2, dstRun.slots);
+              const p3 = clearRunCells(targetGrade, d3, thirdRun.slots);
+              const ok1 = canBookRunAt(targetGrade, d2, dstRun.slots, srcRun.cells);
+              if (ok1) {
+                dstRun.slots.forEach((s, idx) => { grid[targetGrade][d2][s.slotId] = srcRun.cells[idx]; });
+                const ok2 = canBookRunAt(targetGrade, d3, thirdRun.slots, dstRun.cells);
+                if (ok2) {
+                  thirdRun.slots.forEach((s, idx) => { grid[targetGrade][d3][s.slotId] = dstRun.cells[idx]; });
+                  const ok3 = canBookRunAt(targetGrade, day, srcRun.slots, thirdRun.cells);
+                  if (ok3) {
+                    srcRun.slots.forEach((s, idx) => { grid[targetGrade][day][s.slotId] = thirdRun.cells[idx]; });
+                    if (targetGrade === 1) autoPairPKARInGrid(grid, academicYear);
+                    const afterClashes = detectScheduleClashes(grid, academicYear, normalizedPemCode);
+                    if (afterClashes.length < clashes.length) {
+                      totalFixed++;
+                      fixedAnyThisRound = true;
+                      break;
+                    }
+                    srcRun.slots.forEach((s) => { grid[targetGrade][day][s.slotId] = null; });
+                  }
+                  thirdRun.slots.forEach((s) => { grid[targetGrade][d3][s.slotId] = null; });
+                }
+                dstRun.slots.forEach((s) => { grid[targetGrade][d2][s.slotId] = null; });
+              }
+              restoreRunCells(targetGrade, day, srcRun.slots, srcRun.cells, p1);
+              restoreRunCells(targetGrade, d2, dstRun.slots, dstRun.cells, p2);
+              restoreRunCells(targetGrade, d3, thirdRun.slots, thirdRun.cells, p3);
+              if (targetGrade === 1) autoPairPKARInGrid(grid, academicYear);
+            }
+          }
+        }
+        if (fixedAnyThisRound) break;
+
+        // Strategy 3E: Emergency splittable endpoint relocation (if `srcRun` has >= 2 slots and is NOT a protected core block)
+        const srcSubUp = srcRun.subjectCode.trim().toUpperCase();
+        const isProtectedMulti =
+          (srcRun.slots.length === 3 && ['BC', 'SN', 'EST', 'ESD', 'AM'].includes(srcSubUp)) ||
+          (srcRun.slots.length === 2 && ['SN', 'PM/PAI', 'PSV', 'RBT', 'SEJ', 'AM'].includes(srcSubUp));
+        const collidingSlotIdx = srcRun.slots.findIndex((s) => s.slotId === effectiveSlotId);
+        if (
+          !isProtectedMulti &&
+          srcRun.slots.length >= 2 &&
+          (collidingSlotIdx === 0 || collidingSlotIdx === srcRun.slots.length - 1)
+        ) {
+          const singleSlot = srcRun.slots[collidingSlotIdx];
+          const singleCell = srcRun.cells[collidingSlotIdx];
+          for (const d2 of [day, ...DAYS_OF_WEEK.filter((d) => d !== day)]) {
+            if (fixedAnyThisRound) break;
+            const singleCands = [...getSessionRuns(targetGrade, d2, true), ...getSessionRuns(targetGrade, d2, false)].filter(
+              (r) =>
+                r.slots.length === 1 &&
+                !r.cells[0].isLocked &&
+                r.subjectCode !== 'PJ' &&
+                r.subjectCode !== 'PM/PAI' &&
+                r.subjectCode !== srcRun.subjectCode
+            );
+            for (const dstSingle of singleCands) {
+              const p1 = clearRunCells(targetGrade, day, [singleSlot]);
+              const p2 = clearRunCells(targetGrade, d2, dstSingle.slots);
+              if (canBookRunAt(targetGrade, d2, dstSingle.slots, [singleCell])) {
+                grid[targetGrade][d2][dstSingle.slots[0].slotId] = singleCell;
+                if (canBookRunAt(targetGrade, day, [singleSlot], dstSingle.cells)) {
+                  grid[targetGrade][day][singleSlot.slotId] = dstSingle.cells[0];
+                  if (targetGrade === 1) autoPairPKARInGrid(grid, academicYear);
+                  const afterClashes = detectScheduleClashes(grid, academicYear, normalizedPemCode);
+                  if (afterClashes.length < clashes.length) {
+                    totalFixed++;
+                    fixedAnyThisRound = true;
+                    break;
+                  }
+                  grid[targetGrade][day][singleSlot.slotId] = null;
+                }
+                grid[targetGrade][d2][dstSingle.slots[0].slotId] = null;
+              }
+              restoreRunCells(targetGrade, day, [singleSlot], [singleCell], p1);
+              restoreRunCells(targetGrade, d2, dstSingle.slots, dstSingle.cells, p2);
+              if (targetGrade === 1) autoPairPKARInGrid(grid, academicYear);
+            }
+          }
+        }
+      }
+    }
+
+    if (!fixedAnyThisRound) break;
   }
 
-  // Keep reference to swapRuns unused warning away if TypeScript checks strict locals
-  void swapRuns;
   return totalFixed;
 }
 
 export function repairScheduleViolations(
   inputGrid: ScheduleGrid,
   academicYear: string = '2027',
-  _guruPemulihanCode?: string
+  guruPemulihanCode?: string
 ): { grid: ScheduleGrid; fixedCount: number; remainingViolations: string[] } {
   const clonedGrid: ScheduleGrid = JSON.parse(JSON.stringify(inputGrid));
-  const fixedCount = repairGridViolationsInPlace(clonedGrid, academicYear);
+  const normalizedPemCode = guruPemulihanCode?.trim().toUpperCase() || undefined;
+  const fixedCount = repairGridViolationsInPlace(clonedGrid, academicYear, normalizedPemCode);
   autoPairPKARInGrid(clonedGrid, academicYear);
 
   const teacherCodes = new Set<string>();
@@ -7803,14 +8157,14 @@ export function repairScheduleViolations(
       for (const s of daySlots) {
         const c = clonedGrid[g]?.[d]?.[s.slotId];
         if (c && c.teacherCode) {
-          getAllCellTeacherCodes(c).forEach((t) => teacherCodes.add(t));
+          getAllCellTeacherCodes(c, normalizedPemCode).forEach((t) => teacherCodes.add(t));
         }
       }
     }
   }
 
-  const audit = auditScheduleWorkload(clonedGrid, Array.from(teacherCodes), academicYear);
-  const clashes = detectScheduleClashes(clonedGrid, academicYear);
+  const audit = auditScheduleWorkload(clonedGrid, Array.from(teacherCodes), academicYear, normalizedPemCode);
+  const clashes = detectScheduleClashes(clonedGrid, academicYear, normalizedPemCode);
   const remainingViolations = [
     ...clashes.map(
       (cl) => `Pertembungan Guru ${cl.teacherCode} (${cl.day} T${cl.gradeA} ${cl.slotA} & T${cl.gradeB} ${cl.slotB})`
@@ -7830,9 +8184,9 @@ function scoreCandidateAttempt(
   const { clashes, unplaced, audit } = res;
   let score = 0;
 
-  // Hard validity gates
-  if (clashes.length === 0) score += 5_000_000;
-  else score -= clashes.length * 3_000_000;
+  // Non-negotiable #1 hard gate: ZERO teacher clock clashes
+  if (clashes.length === 0) score += 50_000_000;
+  else score -= clashes.length * 25_000_000;
 
   if (audit.crossRecessViolations === 0) score += 5_000_000;
   else score -= audit.crossRecessViolations * 3_000_000;
@@ -7916,8 +8270,8 @@ function scoreCandidateAttempt(
 
 /**
  * Multi-attempt stochastic solver (MAX_ATTEMPTS = 80)
- * Evaluates up to 80 seeds and picks the schedule that strictly satisfies <= 8 periods/day,
- * <= 2 days > 7.0 periods/week, PJ rules, compact subject grouping, 0 clashes, 0 gaps, and optimal daily balance.
+ * Evaluates up to 80 seeds and picks the schedule that strictly prioritizes ZERO clashes FIRST,
+ * then zero unplaced, zero cross-recess, zero >=5 consecutive, zero gaps, and optimal daily balance.
  */
 export const MAX_ATTEMPTS = 80;
 let autoVariationCounter = 0;
@@ -7926,11 +8280,13 @@ export function generateAutoSchedule(
   matrixData: SubjectAllocationRow[],
   classTeachers: Record<number, string> = {},
   academicYear: string = '2027',
-  variationSeed?: number
+  variationSeed?: number,
+  guruPemulihanCode?: string
 ): { grid: ScheduleGrid; clashes: TimetableClash[]; unplaced: string[] } {
   const effectiveVariationSeed = variationSeed !== undefined ? variationSeed : autoVariationCounter++;
   const cleanMatrix: SubjectAllocationRow[] = JSON.parse(JSON.stringify(matrixData));
   const prevSig = getPreviousScheduleSignature();
+  const normalizedPemCode = guruPemulihanCode?.trim().toUpperCase() || undefined;
 
   let bestCandidate: {
     grid: ScheduleGrid;
@@ -7942,10 +8298,10 @@ export function generateAutoSchedule(
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const seed = effectiveVariationSeed * 9973 + attempt * 613;
-    const candidate = runSingleScheduleAttempt(cleanMatrix, classTeachers, academicYear, seed);
+    const candidate = runSingleScheduleAttempt(cleanMatrix, classTeachers, academicYear, seed, normalizedPemCode);
     const score = scoreCandidateAttempt(candidate, prevSig);
 
-    // Zero unplaced, zero clashes, zero cross-recess, zero >=5 consecutive, and zero middle gaps strictly outrank
+    // Absolute Rule #1: ZERO teacher clock clashes (clashes.length === 0) outranks EVERYTHING!
     const candidateCleanCount =
       candidate.unplaced.length === 0 &&
       candidate.clashes.length === 0 &&
@@ -7963,13 +8319,21 @@ export function generateAutoSchedule(
       bestCandidate.audit.middleGaps === 0
         ? 1
         : 0;
-    if (
-      !bestCandidate ||
-      candidateCleanCount > bestCleanCount ||
-      (candidateCleanCount === bestCleanCount &&
-        (candidate.unplaced.length < bestCandidate.unplaced.length ||
-          (candidate.unplaced.length === bestCandidate.unplaced.length && score > bestCandidate.score)))
-    ) {
+
+    let isBetter = !bestCandidate;
+    if (bestCandidate) {
+      if (candidate.clashes.length !== bestCandidate.clashes.length) {
+        // Fewer clashes ALWAYS wins — never trade a clash-free schedule for a clashing one!
+        isBetter = candidate.clashes.length < bestCandidate.clashes.length;
+      } else if (candidateCleanCount !== bestCleanCount) {
+        isBetter = candidateCleanCount > bestCleanCount;
+      } else if (candidate.unplaced.length !== bestCandidate.unplaced.length) {
+        isBetter = candidate.unplaced.length < bestCandidate.unplaced.length;
+      } else {
+        isBetter = score > bestCandidate.score;
+      }
+    }
+    if (isBetter) {
       bestCandidate = { ...candidate, score };
     }
 
@@ -7997,7 +8361,7 @@ export function generateAutoSchedule(
       candidate.audit.spreadPenalty < 1500 &&
       distinctY1W4 >= 4
     ) {
-      if (!prevSig || score >= 42_000_000) {
+      if (!prevSig || score >= 87_000_000) {
         break;
       }
     }
@@ -8005,6 +8369,13 @@ export function generateAutoSchedule(
 
   const chosen = bestCandidate!;
   const sanitizedGrid: ScheduleGrid = JSON.parse(JSON.stringify(chosen.grid));
+
+  // Final guaranteed safety pass if any clash somehow survived
+  if (chosen.clashes.length > 0) {
+    repairGridViolationsInPlace(sanitizedGrid, academicYear, normalizedPemCode);
+    autoPairPKARInGrid(sanitizedGrid, academicYear);
+    chosen.clashes = detectScheduleClashes(sanitizedGrid, academicYear, normalizedPemCode);
+  }
 
   return {
     grid: sanitizedGrid,

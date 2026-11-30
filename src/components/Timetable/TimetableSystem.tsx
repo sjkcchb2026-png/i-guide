@@ -40,7 +40,8 @@ import {
   autoPairPKARInGrid,
   createEmptyScheduleGrid, 
   detectScheduleClashes, 
-  generateAutoSchedule 
+  generateAutoSchedule,
+  repairScheduleViolations
 } from './autoScheduler';
 import {
   TeacherDirectoryEntry,
@@ -571,12 +572,15 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
     try {
       setSaveStatus('Sedang menjana jadual waktu secara automatik...');
       const variationSeed = Math.floor(Math.random() * 10000) + 1;
-      const { grid, unplaced } = generateAutoSchedule(
+      const generated = generateAutoSchedule(
         currentMatrix,
         currentClassTeachers,
         selectedYear,
-        variationSeed
+        variationSeed,
+        guruPemulihanCode
       );
+      let grid = generated.grid;
+      const unplaced = generated.unplaced;
 
       // Preserve user-customized Tahun 1 07:15-07:30 morning program (e.g., renamed to Program Agama / 1-3 teachers)
       DAYS_OF_WEEK.forEach((day) => {
@@ -616,7 +620,13 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
       });
 
       hydrateSchedulePemulihanLinks(grid, guruPemulihanCode);
-      const newClashes = detectScheduleClashes(grid, selectedYear, guruPemulihanCode);
+      let newClashes = detectScheduleClashes(grid, selectedYear, guruPemulihanCode);
+      if (newClashes.length > 0) {
+        const repaired = repairScheduleViolations(grid, selectedYear, guruPemulihanCode);
+        grid = repaired.grid;
+        hydrateSchedulePemulihanLinks(grid, guruPemulihanCode);
+        newClashes = detectScheduleClashes(grid, selectedYear, guruPemulihanCode);
+      }
       setSchedule(grid);
       setClashes(newClashes);
 
@@ -635,8 +645,10 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
         console.warn('Auto-save schedule notice:', err)
       );
 
-      if (unplaced.length > 0) {
-        setSaveStatus(`Jadual waktu berjaya dijana! (${unplaced.length} waktu memerlukan pelarasan manual)`);
+      if (newClashes.length > 0) {
+        setSaveStatus(`Amaran: ${newClashes.length} pertembungan guru dikesan${unplaced.length > 0 ? ` dan ${unplaced.length} waktu tidak dapat ditempatkan` : ''}. Sila guna Baiki Auto.`);
+      } else if (unplaced.length > 0) {
+        setSaveStatus(`Jadual waktu berjaya dijana dengan sifar pertembungan! (${unplaced.length} waktu memerlukan pelarasan manual)`);
       } else {
         setSaveStatus('Jadual waktu berjaya dijana secara automatik dengan sifar pertembungan!');
       }

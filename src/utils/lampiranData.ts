@@ -227,8 +227,8 @@ export function formatPenggalSesi(academicYear: string): string {
 export function parseTeacherCodes(teacherCode?: string | null): string[] {
   if (!teacherCode) return [];
   return teacherCode
-    .split('/')
-    .map((c) => c.trim())
+    .split(/[/,&+]/)
+    .map((c) => c.trim().toUpperCase())
     .filter(Boolean);
 }
 
@@ -319,6 +319,7 @@ export function getAllCellTeacherCodes(
 ): string[] {
   if (!cell) return [];
   const codes = new Set<string>(parseTeacherCodes(cell.teacherCode));
+  parseTeacherCodes(cell.secondaryTeacherCode).forEach((c) => codes.add(c));
   const pemCode = resolveCellPemulihanTeacher(cell, designatedPemulihanCode);
   if (pemCode) {
     parseTeacherCodes(pemCode).forEach((c) => codes.add(c));
