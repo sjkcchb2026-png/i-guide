@@ -1,4 +1,5 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
+import * as XLSX from 'xlsx';
 import {
   ShieldCheck,
   Save,
@@ -15,6 +16,16 @@ import {
   CheckSquare,
   Square,
   Bell,
+  Upload,
+  Download,
+  FileSpreadsheet,
+  Building2,
+  Briefcase,
+  Edit3,
+  Trash2,
+  Check,
+  Link2,
+  Layers,
 } from 'lucide-react';
 import {
   collection,
@@ -34,9 +45,17 @@ import {
   MySGAhliItem,
   MySGPillar,
   MySGTahapBeban,
+  MySGSkpmBucket,
   MYSG_DEFAULT_CATALOG,
+  GroupedJKIndukCommittee,
+  MySGImportParseResult,
+  buildGroupedJKCommittees,
   computeTeacherWorkloadRadar,
+  downloadMySGImportTemplateExcel,
   mergeMySGCatalogWithSaved,
+  normalizeJawatankuasaIndukKey,
+  normalizeMySGItemsJKAhli,
+  parseMySGWorkbook,
 } from '../../utils/mysgJawatankuasaCatalog';
 import { belongsToSchool, scopedDocId } from '../../utils/schoolTenant';
 import { deepSanitizeFirestore } from '../../utils/sanitizeFirestore';
@@ -61,6 +80,14 @@ interface Props {
   ) => Promise<void>;
 }
 
+const PILLAR_TABS: { id: 'ALL' | MySGPillar; label: string }[] = [
+  { id: 'ALL', label: 'Semua' },
+  { id: 'PENTADBIRAN', label: '1. Pentadbiran' },
+  { id: 'KURIKULUM', label: '2. Kurikulum' },
+  { id: 'HEM', label: '3. HEM' },
+  { id: 'KOKURIKULUM', label: '4. Kokurikulum' },
+];
+
 export const MySGJawatankuasaTab: React.FC<Props> = ({
   activeSchoolCode,
   displaySchoolName,
@@ -75,8 +102,14 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
   onSynced,
   logAuditTrail,
 }) => {
+  // Active sub-tab: JR (Jawatan Rasmi & Penyelaras) vs JK (Jawatankuasa Induk & AJK)
+  const [activeSubMode, setActiveSubMode] = useState<'JR' | 'JK'>('JR');
+
+  // Shared & JR / JK Filters
   const [pillarFilter, setPillarFilter] = useState<'ALL' | MySGPillar>('ALL');
+  const [bebanFilter, setBebanFilter] = useState<'ALL' | MySGTahapBeban>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
+
   const [saving, setSaving] = useState<boolean>(false);
   const [cloning, setCloning] = useState<boolean>(false);
   const [syncToMakluman, setSyncToMakluman] = useState<boolean>(true);
@@ -88,16 +121,40 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
   const [showAddYearInput, setShowAddYearInput] = useState<boolean>(false);
   const [customYearInput, setCustomYearInput] = useState<string>('');
 
-  // Multi-select Ahli Jawatankuasa (AJK) Modal/Popover state
-  const [activeAhliModalKod, setActiveAhliModalKod] = useState<string | null>(null);
+  // Multi-select Ahli Jawatankuasa (AJK) Modal state (anchored by normalized indukKey)
+  const [activeAhliIndukKey, setActiveAhliIndukKey] = useState<string | null>(null);
   const [ahliSearchQuery, setAhliSearchQuery] = useState<string>('');
 
-  // Add custom jawatankuasa state
+  // Add custom JR jawatan state
+  const [showAddJrForm, setShowAddJrForm] = useState<boolean>(false);
   const [newKod, setNewKod] = useState<string>('');
   const [newPillar, setNewPillar] = useState<MySGPillar>('KURIKULUM');
   const [newInduk, setNewInduk] = useState<string>('');
   const [newJawatan, setNewJawatan] = useState<string>('');
   const [newBeban, setNewBeban] = useState<MySGTahapBeban>('SEDERHANA');
+  const [newDeskripsi, setNewDeskripsi] = useState<string>('');
+
+  // Inline Edit JR jawatan state
+  const [editingJrKod, setEditingJrKod] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<{
+    kodMySG: string;
+    pillar: MySGPillar;
+    jawatankuasaInduk: string;
+    jawatanRasmi: string;
+    tahapBeban: MySGTahapBeban;
+    deskripsiTugas: string;
+  } | null>(null);
+
+  // Import Jawatankuasa Modal & Preview state
+  const [showImportModal, setShowImportModal] = useState<boolean>(false);
+  const [importSheetUrl, setImportSheetUrl] = useState<string>('');
+  const [importingFile, setImportingFile] = useState<boolean>(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importSourceFileName, setImportSourceFileName] = useState<string>('');
+  const [importParseResult, setImportParseResult] = useState<MySGImportParseResult | null>(null);
+  const [importPreviewTab, setImportPreviewTab] = useState<'JR' | 'JK' | 'TAKWIM'>('JR');
+  const [syncImportedTakwim, setSyncImportedTakwim] = useState<boolean>(true);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const effectiveSession = selectedAcademicYear || '2026';
   const isCurrentSession =
@@ -111,106 +168,95 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
     return merged.sort((a, b) => a.localeCompare(b));
   }, [availableYears, effectiveSession]);
 
+  // Grouped & Deduplicated JK Induk committees
+  const groupedJKCommittees = useMemo(
+    () => buildGroupedJKCommittees(items),
+    [items]
+  );
+
+  // Unified Teacher Workload Radar: JR points (3/2/1m) + JK Pure AJK points (1m/JK)
   const radarList = useMemo(
     () => computeTeacherWorkloadRadar(items, personnel),
     [items, personnel]
   );
 
   const totalPenyelarasAssigned = useMemo(
-    () => items.filter((i) => Boolean(i.assignedTeacherId)).length,
+    () => items.filter((i) => Boolean(i.assignedTeacherId || i.assignedTeacherName)).length,
     [items]
   );
 
   const totalAhliAssigned = useMemo(
-    () => items.reduce((acc, i) => acc + (Array.isArray(i.ahliList) ? i.ahliList.length : 0), 0),
-    [items]
+    () => groupedJKCommittees.reduce((acc, g) => acc + g.ahliList.length, 0),
+    [groupedJKCommittees]
   );
 
-  const filteredItems = useMemo(() => {
+  // Filtered JR positions for Sub-tab 1
+  const filteredJrItems = useMemo(() => {
     return items.filter((item) => {
       if (pillarFilter !== 'ALL' && item.pillar !== pillarFilter) return false;
+      if (bebanFilter !== 'ALL' && item.tahapBeban !== bebanFilter) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
-        const ahliMatch = (item.ahliList || []).some((a) =>
-          (a.teacherName || '').toLowerCase().includes(q)
-        );
         return (
           item.kodMySG.toLowerCase().includes(q) ||
           item.jawatankuasaInduk.toLowerCase().includes(q) ||
           item.jawatanRasmi.toLowerCase().includes(q) ||
-          (item.assignedTeacherName || '').toLowerCase().includes(q) ||
+          (item.deskripsiTugas || '').toLowerCase().includes(q) ||
+          (item.skpmStandardRef || '').toLowerCase().includes(q) ||
+          (item.assignedTeacherName || '').toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [items, pillarFilter, bebanFilter, searchQuery]);
+
+  // Filtered JK Induk committees for Sub-tab 2
+  const filteredJkCommittees = useMemo(() => {
+    return groupedJKCommittees.filter((group) => {
+      if (pillarFilter !== 'ALL' && group.pillar !== pillarFilter) return false;
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase().trim();
+        const jrMatch = group.jrPositions.some(
+          (jr) =>
+            jr.jawatanRasmi.toLowerCase().includes(q) ||
+            jr.kodMySG.toLowerCase().includes(q) ||
+            (jr.assignedTeacherName || '').toLowerCase().includes(q)
+        );
+        const ahliMatch = group.ahliList.some((a) =>
+          (a.teacherName || '').toLowerCase().includes(q)
+        );
+        return (
+          group.jawatankuasaInduk.toLowerCase().includes(q) ||
+          jrMatch ||
           ahliMatch
         );
       }
       return true;
     });
-  }, [items, pillarFilter, searchQuery]);
+  }, [groupedJKCommittees, pillarFilter, searchQuery]);
 
-  const handleAssignTeacher = (kodMySG: string, teacherId: string) => {
+  // Distinct Jawatankuasa Induk names for autocomplete when creating/editing JR
+  const distinctIndukNames = useMemo(
+    () => Array.from(new Set(groupedJKCommittees.map((g) => g.jawatankuasaInduk))),
+    [groupedJKCommittees]
+  );
+
+  // Assign teacher to a JR position & automatically remove that teacher from AJK of the same Jawatankuasa Induk
+  const handleAssignJrTeacher = (kodMySG: string, teacherId: string) => {
     const matchedTeacher = personnel.find((p) => p.id === teacherId);
+    const assignedName = matchedTeacher ? matchedTeacher.name.toUpperCase() : '';
+
     const updated = items.map((it) =>
       it.kodMySG === kodMySG
         ? {
             ...it,
             assignedTeacherId: teacherId,
-            assignedTeacherName: matchedTeacher ? matchedTeacher.name.toUpperCase() : '',
+            assignedTeacherName: assignedName,
           }
         : it
     );
-    onItemsChange(updated);
-  };
-
-  const handleToggleAhliMember = (kodMySG: string, teacher: PersonnelProfile) => {
-    const tId = teacher.id;
-    const tName = (teacher.name || '').toUpperCase();
-    const updated = items.map((it) => {
-      if (it.kodMySG !== kodMySG) return it;
-      const currentAhli: MySGAhliItem[] = Array.isArray(it.ahliList) ? [...it.ahliList] : [];
-      const existsIdx = currentAhli.findIndex(
-        (a) => a.teacherId === tId || a.teacherName.toUpperCase() === tName
-      );
-      if (existsIdx >= 0) {
-        currentAhli.splice(existsIdx, 1);
-      } else {
-        currentAhli.push({ teacherId: tId, teacherName: tName });
-      }
-      return {
-        ...it,
-        ahliList: currentAhli,
-      };
-    });
-    onItemsChange(updated);
-  };
-
-  const handleRemoveAhliMember = (kodMySG: string, teacherIdOrName: string) => {
-    const updated = items.map((it) => {
-      if (it.kodMySG !== kodMySG) return it;
-      const currentAhli = Array.isArray(it.ahliList) ? it.ahliList : [];
-      return {
-        ...it,
-        ahliList: currentAhli.filter(
-          (a) => a.teacherId !== teacherIdOrName && a.teacherName !== teacherIdOrName
-        ),
-      };
-    });
-    onItemsChange(updated);
-  };
-
-  const handleSelectAllAhliInModal = (kodMySG: string, selectAll: boolean) => {
-    const updated = items.map((it) => {
-      if (it.kodMySG !== kodMySG) return it;
-      if (!selectAll) {
-        return { ...it, ahliList: [] };
-      }
-      const allAhli: MySGAhliItem[] = personnel
-        .filter((p) => p.id !== it.assignedTeacherId)
-        .map((p) => ({
-          teacherId: p.id,
-          teacherName: (p.name || '').toUpperCase(),
-        }));
-      return { ...it, ahliList: allAhli };
-    });
-    onItemsChange(updated);
+    // Normalize so if this teacher was previously an AJK in this same JK Induk, they are auto-filtered out
+    onItemsChange(normalizeMySGItemsJKAhli(updated));
   };
 
   const handleChangeBeban = (kodMySG: string, tahap: MySGTahapBeban) => {
@@ -221,13 +267,82 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
     onItemsChange(updated);
   };
 
-  const handleAddCustomItem = () => {
+  const handleStartEditJr = (item: MySGJawatankuasaItem) => {
+    setEditingJrKod(item.kodMySG);
+    setEditDraft({
+      kodMySG: item.kodMySG,
+      pillar: item.pillar,
+      jawatankuasaInduk: item.jawatankuasaInduk,
+      jawatanRasmi: item.jawatanRasmi,
+      tahapBeban: item.tahapBeban,
+      deskripsiTugas: item.deskripsiTugas || item.skpmStandardRef || '',
+    });
+  };
+
+  const handleSaveEditJr = (originalKod: string) => {
+    if (!editDraft || !editDraft.jawatankuasaInduk.trim() || !editDraft.jawatanRasmi.trim()) {
+      return;
+    }
+    const mata =
+      editDraft.tahapBeban === 'BERAT' ? 3 : editDraft.tahapBeban === 'SEDERHANA' ? 2 : 1;
+    const skpmBucket: MySGSkpmBucket =
+      editDraft.pillar === 'PENTADBIRAN'
+        ? 'Std 1 & 2'
+        : editDraft.pillar === 'KURIKULUM'
+        ? 'Std 3.1'
+        : editDraft.pillar === 'KOKURIKULUM'
+        ? 'Std 3.2'
+        : 'Std 3.3';
+
+    const updated = items.map((it) =>
+      it.kodMySG === originalKod
+        ? {
+            ...it,
+            kodMySG: editDraft.kodMySG.trim().toUpperCase() || originalKod,
+            pillar: editDraft.pillar,
+            jawatankuasaInduk: editDraft.jawatankuasaInduk.trim(),
+            jawatanRasmi: editDraft.jawatanRasmi.trim(),
+            tahapBeban: editDraft.tahapBeban,
+            mataBeban: mata,
+            skpmBucket,
+            deskripsiTugas: editDraft.deskripsiTugas.trim(),
+            skpmStandardRef:
+              editDraft.deskripsiTugas.trim() ||
+              `SKPM ${skpmBucket} — ${editDraft.jawatankuasaInduk.trim()}`,
+          }
+        : it
+    );
+    onItemsChange(normalizeMySGItemsJKAhli(updated));
+    setEditingJrKod(null);
+    setEditDraft(null);
+  };
+
+  const handleDeleteJrItem = (kodMySG: string) => {
+    const target = items.find((i) => i.kodMySG === kodMySG);
+    if (!target) return;
+    // Preserve committee AJKs on remaining items of the same JK Induk before removing
+    const targetGroup = groupedJKCommittees.find(
+      (g) => g.indukKey === normalizeJawatankuasaIndukKey(target.jawatankuasaInduk)
+    );
+    const remaining = items.filter((i) => i.kodMySG !== kodMySG);
+    if (targetGroup && targetGroup.ahliList.length > 0) {
+      const nextSibling = remaining.find(
+        (i) => normalizeJawatankuasaIndukKey(i.jawatankuasaInduk) === targetGroup.indukKey
+      );
+      if (nextSibling) {
+        nextSibling.ahliList = targetGroup.ahliList;
+      }
+    }
+    onItemsChange(normalizeMySGItemsJKAhli(remaining));
+  };
+
+  const handleAddCustomJrItem = () => {
     if (!newInduk.trim() || !newJawatan.trim()) return;
     const code = (
-      newKod.trim() || `JK-CUSTOM-${Date.now().toString().slice(-4)}`
+      newKod.trim() || `JR-${newPillar.slice(0, 4)}-${Date.now().toString().slice(-4)}`
     ).toUpperCase();
     const mata = newBeban === 'BERAT' ? 3 : newBeban === 'SEDERHANA' ? 2 : 1;
-    const skpmBucket =
+    const skpmBucket: MySGSkpmBucket =
       newPillar === 'PENTADBIRAN'
         ? 'Std 1 & 2'
         : newPillar === 'KURIKULUM'
@@ -244,16 +359,275 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
       tahapBeban: newBeban,
       mataBeban: mata,
       skpmBucket,
-      skpmStandardRef: `SKPM ${skpmBucket} — ${newInduk.trim()}`,
+      skpmStandardRef:
+        newDeskripsi.trim() || `SKPM ${skpmBucket} — ${newInduk.trim()}`,
+      deskripsiTugas: newDeskripsi.trim(),
       assignedTeacherId: '',
       assignedTeacherName: '',
       ahliList: [],
     };
 
-    onItemsChange([...items, nextItem]);
+    onItemsChange(normalizeMySGItemsJKAhli([...items, nextItem]));
     setNewKod('');
     setNewInduk('');
     setNewJawatan('');
+    setNewDeskripsi('');
+    setShowAddJrForm(false);
+  };
+
+  // JK Sub-tab: Toggle AJK member for a specific Jawatankuasa Induk group
+  const updateGroupAhliList = (indukKey: string, nextAhliList: MySGAhliItem[]) => {
+    let assignedToPrimary = false;
+    const updated = items.map((it) => {
+      if (normalizeJawatankuasaIndukKey(it.jawatankuasaInduk) !== indukKey) {
+        return it;
+      }
+      if (!assignedToPrimary) {
+        assignedToPrimary = true;
+        return { ...it, ahliList: nextAhliList };
+      }
+      return { ...it, ahliList: [] };
+    });
+    onItemsChange(normalizeMySGItemsJKAhli(updated));
+  };
+
+  const handleToggleJkAhliMember = (group: GroupedJKIndukCommittee, teacher: PersonnelProfile) => {
+    const tId = teacher.id;
+    const tName = (teacher.name || '').toUpperCase();
+
+    // Prevent adding if teacher is already Setiausaha / Penyelaras / Ketua in this JK Induk
+    const isAlreadyJrInGroup = group.appointedJrTeachers.some(
+      (jr) => jr.teacherId === tId || (tName && jr.teacherName.toUpperCase() === tName)
+    );
+    if (isAlreadyJrInGroup) return;
+
+    const currentAhli = [...group.ahliList];
+    const existsIdx = currentAhli.findIndex(
+      (a) => a.teacherId === tId || a.teacherName.toUpperCase() === tName
+    );
+    if (existsIdx >= 0) {
+      currentAhli.splice(existsIdx, 1);
+    } else {
+      currentAhli.push({ teacherId: tId, teacherName: tName });
+    }
+    updateGroupAhliList(group.indukKey, currentAhli);
+  };
+
+  const handleRemoveJkAhliMember = (group: GroupedJKIndukCommittee, teacherIdOrName: string) => {
+    const filtered = group.ahliList.filter(
+      (a) => a.teacherId !== teacherIdOrName && a.teacherName !== teacherIdOrName
+    );
+    updateGroupAhliList(group.indukKey, filtered);
+  };
+
+  const handleSelectAllJkAhliInModal = (group: GroupedJKIndukCommittee, selectAll: boolean) => {
+    if (!selectAll) {
+      updateGroupAhliList(group.indukKey, []);
+      return;
+    }
+    const jrIds = new Set(group.appointedJrTeachers.map((t) => t.teacherId).filter(Boolean));
+    const jrNames = new Set(
+      group.appointedJrTeachers.map((t) => t.teacherName.toUpperCase()).filter(Boolean)
+    );
+
+    const eligibleAhli: MySGAhliItem[] = personnel
+      .filter((p) => {
+        const pName = (p.name || '').toUpperCase();
+        return !jrIds.has(p.id) && !jrNames.has(pName);
+      })
+      .map((p) => ({
+        teacherId: p.id,
+        teacherName: (p.name || '').toUpperCase(),
+      }));
+
+    updateGroupAhliList(group.indukKey, eligibleAhli);
+  };
+
+  // ============================================================================
+  // IMPORT JAWATANKUASA (.XLSX / .CSV / GOOGLE SHEETS)
+  // ============================================================================
+  const handleFileUploadImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportingFile(true);
+    setImportError(null);
+    setImportSourceFileName(file.name);
+
+    try {
+      const arrayBuffer = await file.arrayBuffer();
+      const workbook = XLSX.read(arrayBuffer, { type: 'array' });
+      const parsed = parseMySGWorkbook(workbook, personnel, effectiveSession);
+
+      if (parsed.jrItems.length === 0) {
+        setImportError(
+          'Tiada rekod Jawatan Rasmi (JR) atau Jawatankuasa Induk (JK) ditemui dalam fail ini. Sila pastikan fail mempunyai lajur "Jawatankuasa Induk" dan "Jawatan Rasmi".'
+        );
+      } else {
+        setImportParseResult(parsed);
+        setImportPreviewTab('JR');
+      }
+    } catch (err: any) {
+      setImportError(`Gagal membaca fail Excel/CSV: ${err?.message || 'Format tidak sah'}`);
+    } finally {
+      setImportingFile(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleGoogleSheetsImport = async () => {
+    const url = importSheetUrl.trim();
+    if (!url) return;
+    setImportingFile(true);
+    setImportError(null);
+
+    try {
+      const match = url.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+      if (!match) {
+        throw new Error('Pautan Google Sheets tidak sah. Sila tampal URL penuh Google Sheets.');
+      }
+      const sheetId = match[1];
+      const exportXlsxUrl = `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=xlsx`;
+      const response = await fetch(exportXlsxUrl);
+      if (!response.ok) {
+        throw new Error(
+          'Tidak dapat memuat turun Google Sheets. Pastikan akses ditetapkan kepada "Anyone with the link can view".'
+        );
+      }
+      const arrayBuffer = await response.arrayBuffer();
+      const workbook = XLSX.read(arrayBuffer, { type: 'array' });
+      const parsed = parseMySGWorkbook(workbook, personnel, effectiveSession);
+
+      if (parsed.jrItems.length === 0) {
+        throw new Error('Tiada rekod Jawatan Rasmi (JR) ditemui dalam Google Sheets tersebut.');
+      }
+      setImportSourceFileName(`Google Sheets (${sheetId.slice(0, 8)}...)`);
+      setImportParseResult(parsed);
+      setImportPreviewTab('JR');
+    } catch (err: any) {
+      setImportError(err?.message || 'Gagal menarik data daripada Google Sheets.');
+    } finally {
+      setImportingFile(false);
+    }
+  };
+
+  const syncImportedTakwimToFirestore = async (
+    result: MySGImportParseResult
+  ): Promise<number> => {
+    if (!syncImportedTakwim || result.takwimReminders.length === 0) return 0;
+    try {
+      const aySlug = effectiveSession.replace(/\//g, '-');
+      const nowIso = new Date().toISOString();
+      const batch = writeBatch(db);
+
+      result.takwimReminders.forEach((rem, idx) => {
+        const docId = scopedDocId(
+          activeSchoolCode,
+          `makluman_takwim_mysg_${aySlug}_${idx + 1}`
+        );
+        batch.set(
+          doc(db, 'makluman_tasks', docId),
+          deepSanitizeFirestore({
+            id: docId,
+            schoolCode: activeSchoolCode,
+            academicYear: effectiveSession,
+            title: `[Sesi ${effectiveSession}] ${rem.title}`,
+            description: `Jawatankuasa: ${rem.jawatankuasaInduk} · Tindakan: ${rem.tindakanLabel}`,
+            domain: rem.pillar,
+            category: 'MESYUARAT',
+            source: 'MYSG_TAKWIM_IMPORT',
+            jawatankuasaInduk: rem.jawatankuasaInduk,
+            tindakanLabel: rem.tindakanLabel,
+            dueDate: rem.dueDate,
+            priority: rem.priority,
+            status: 'PENDING',
+            updatedAt: nowIso,
+          }),
+          { merge: true }
+        );
+      });
+      await batch.commit();
+      return result.takwimReminders.length;
+    } catch (e) {
+      console.warn('Sync Takwim Peringatan Sistem notice:', e);
+      return 0;
+    }
+  };
+
+  const handleConfirmImport = async (mode: 'CATALOG_ONLY' | 'REPLACE_ALL') => {
+    if (!importParseResult) return;
+
+    let nextItems: MySGJawatankuasaItem[] = [];
+
+    if (mode === 'REPLACE_ALL') {
+      // Full batch overwrite using imported JR & JK catalog + teacher assignments matched from file
+      nextItems = normalizeMySGItemsJKAhli(importParseResult.jrItems);
+    } else {
+      // Kemas Kini Katalog Sahaja: Update JR/JK catalog structure while preserving existing teacher & AJK appointments
+      const existingByKod = new Map<string, MySGJawatankuasaItem>();
+      const existingByComposite = new Map<string, MySGJawatankuasaItem>();
+      const existingGroupAhliByInduk = new Map<string, MySGAhliItem[]>();
+
+      groupedJKCommittees.forEach((g) => {
+        if (g.ahliList.length > 0) {
+          existingGroupAhliByInduk.set(g.indukKey, g.ahliList);
+        }
+      });
+
+      items.forEach((it) => {
+        existingByKod.set(it.kodMySG.toUpperCase(), it);
+        const compKey = `${normalizeJawatankuasaIndukKey(it.jawatankuasaInduk)}__${it.jawatanRasmi
+          .toUpperCase()
+          .trim()}`;
+        existingByComposite.set(compKey, it);
+      });
+
+      const merged = importParseResult.jrItems.map((imported) => {
+        const compKey = `${normalizeJawatankuasaIndukKey(
+          imported.jawatankuasaInduk
+        )}__${imported.jawatanRasmi.toUpperCase().trim()}`;
+        const prev =
+          existingByKod.get(imported.kodMySG.toUpperCase()) ||
+          existingByComposite.get(compKey);
+        const indukKey = normalizeJawatankuasaIndukKey(imported.jawatankuasaInduk);
+        const prevAhli = existingGroupAhliByInduk.get(indukKey) || [];
+
+        return {
+          ...imported,
+          assignedTeacherId: prev?.assignedTeacherId || imported.assignedTeacherId || '',
+          assignedTeacherName: prev?.assignedTeacherName || imported.assignedTeacherName || '',
+          ahliList: prevAhli.length > 0 ? prevAhli : imported.ahliList || [],
+        };
+      });
+
+      nextItems = normalizeMySGItemsJKAhli(merged);
+    }
+
+    onItemsChange(nextItems);
+    const syncedTakwimCount = await syncImportedTakwimToFirestore(importParseResult);
+
+    if (logAuditTrail) {
+      await logAuditTrail(
+        'IMPORT',
+        3,
+        `${activeSchoolCode}_${effectiveSession}`,
+        `Import Jawatankuasa MySG (${mode === 'REPLACE_ALL' ? 'Ganti Semua' : 'Kemas Kini Katalog Sahaja'}): ${nextItems.length} JR, ${importParseResult.groupedJK.length} JK Induk, ${syncedTakwimCount} Takwim Peringatan`
+      );
+    }
+
+    const jrAssigned = nextItems.filter((i) => Boolean(i.assignedTeacherId)).length;
+    setBanner({
+      type: 'success',
+      text: `📥 Berjaya mengimport ${nextItems.length} Jawatan Rasmi (JR) & ${
+        importParseResult.groupedJK.length
+      } Jawatankuasa Induk (JK) (${
+        mode === 'REPLACE_ALL' ? 'Ganti Semua' : 'Kemas Kini Katalog Sahaja'
+      } · ${jrAssigned} guru dipadankan${
+        syncedTakwimCount > 0 ? ` · ${syncedTakwimCount} Takwim Peringatan diselaraskan` : ''
+      }). Sila klik "Simpan & Segerak 4-Arah" untuk menyimpan ke pangkalan data.`,
+    });
+
+    setShowImportModal(false);
+    setImportParseResult(null);
   };
 
   // Clone from Sesi 2026 (or previous year) into current selectedAcademicYear
@@ -271,12 +645,19 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
       ]);
 
       let sourceItems: MySGJawatankuasaItem[] | null = null;
-      if (assignSnap?.exists() && Array.isArray(assignSnap.data()?.items) && assignSnap.data().items.length > 0) {
+      if (
+        assignSnap?.exists() &&
+        Array.isArray(assignSnap.data()?.items) &&
+        assignSnap.data().items.length > 0
+      ) {
         sourceItems = assignSnap.data().items as MySGJawatankuasaItem[];
-      } else if (govSnap?.exists() && Array.isArray(govSnap.data()?.items) && govSnap.data().items.length > 0) {
+      } else if (
+        govSnap?.exists() &&
+        Array.isArray(govSnap.data()?.items) &&
+        govSnap.data().items.length > 0
+      ) {
         sourceItems = govSnap.data().items as MySGJawatankuasaItem[];
       } else if (sourceYear === '2026') {
-        // Also check legacy unscoped or 2026-2027 doc if present
         const altGovId = scopedDocId(activeSchoolCode, 'mysg_jawatankuasa_2026-2027');
         const altSnap = await getDoc(doc(db, 'school_governance', altGovId)).catch(() => null);
         if (altSnap?.exists() && Array.isArray(altSnap.data()?.items)) {
@@ -297,14 +678,14 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
       onItemsChange(clonedMerged);
 
       const pCount = clonedMerged.filter((i) => i.assignedTeacherId).length;
-      const aCount = clonedMerged.reduce(
-        (acc, i) => acc + (Array.isArray(i.ahliList) ? i.ahliList.length : 0),
+      const aCount = buildGroupedJKCommittees(clonedMerged).reduce(
+        (acc, g) => acc + g.ahliList.length,
         0
       );
 
       setBanner({
         type: 'info',
-        text: `📋 Berjaya menyalin ${pCount} lantikan Penyelaras & ${aCount} keahlian AJK dari Sesi ${sourceYear} ke draf Sesi ${effectiveSession}! Sila kemas kini jawatan yang berubah dan klik "Simpan & Segerak 4-Arah".`,
+        text: `📋 Berjaya menyalin ${pCount} lantikan JR (Penyelaras/Setiausaha) & ${aCount} keahlian JK (AJK) dari Sesi ${sourceYear} ke draf Sesi ${effectiveSession}! Sila klik "Simpan & Segerak 4-Arah".`,
       });
     } catch (err: any) {
       setBanner({
@@ -326,12 +707,14 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
       const govDocId = scopedDocId(activeSchoolCode, `mysg_jawatankuasa_${aySlug}`);
       const nowIso = new Date().toISOString();
 
+      const normalizedItems = normalizeMySGItemsJKAhli(items);
+
       const payload = deepSanitizeFirestore({
         id: assignDocId,
         schoolCode: activeSchoolCode,
         academicYear: ay,
         type: 'MYSG_JAWATANKUASA_V5',
-        items,
+        items: normalizedItems,
         updatedBy: currentUser?.email || currentUser?.uid || 'admin',
         updatedAt: nowIso,
       });
@@ -347,7 +730,6 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
       ]);
 
       // 2. Sync to `governance_assignments` strictly scoped to `academicYear === ay`
-      // First remove old MySG-generated governance_assignments for this school & session
       try {
         const oldGovQuery = query(
           collection(db, 'governance_assignments'),
@@ -367,8 +749,8 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
       }
 
       const govBatch = writeBatch(db);
-      items.forEach((it) => {
-        // 2A: Primary Coordinator / Penyelaras / Ketua / Setiausaha (carries Mata Beban)
+      normalizedItems.forEach((it) => {
+        // 2A: JR — Jawatan Rasmi & Penyelaras (Berat=3m, Sederhana=2m, Ringan=1m)
         if (it.assignedTeacherId && it.assignedTeacherName) {
           const gaId = scopedDocId(
             activeSchoolCode,
@@ -407,7 +789,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
           );
         }
 
-        // 2B: Ahli Jawatankuasa (AJK) — 1 Mata Beban, role: 'COMMITTEE_MEMBER'
+        // 2B: JK — Ahli Jawatankuasa (AJK) — 1 Mata Beban per unique Jawatankuasa Induk
         if (Array.isArray(it.ahliList)) {
           it.ahliList.forEach((ahli) => {
             if (!ahli.teacherId && !ahli.teacherName) return;
@@ -445,7 +827,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
       });
       await govBatch.commit();
 
-      // 3. Sync teacher workload summaries into personnel docs (isolated by session so 2027 planning never overwrites 2026 active fields)
+      // 3. Sync teacher workload summaries into personnel docs
       const pBatch = writeBatch(db);
       radarList.forEach((r) => {
         if (r.teacherId) {
@@ -457,6 +839,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
           );
           const sessionSummary = {
             totalMata: r.totalMata,
+            jrMata: r.jrMata,
             positionCount: r.positionCount,
             ahliCount: r.ahliCount,
             penyelarasPositions: penyelarasTitles,
@@ -468,7 +851,6 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
             [`mysgBySession.${aySlug}`]: sessionSummary,
           };
 
-          // Only overwrite top-level 2026 active summary if saving current 2026 session
           if (isCurrentSession) {
             updatePayload.mataBebanMySG = r.totalMata;
             updatePayload.mysgPositionCount = r.positionCount;
@@ -488,13 +870,18 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
       // 4. Optional Sync to `makluman_tasks` tagged strictly with `academicYear: ay`
       if (syncToMakluman) {
         const mBatch = writeBatch(db);
-        items
+        normalizedItems
           .filter((it) => it.assignedTeacherId && it.tahapBeban === 'BERAT')
           .forEach((it) => {
             const taskDocId = scopedDocId(
               activeSchoolCode,
               `makluman_mysg_${aySlug}_${it.kodMySG}`
             );
+            const group = groupedJKCommittees.find(
+              (g) => g.indukKey === normalizeJawatankuasaIndukKey(it.jawatankuasaInduk)
+            );
+            const groupAhli = group ? group.ahliList : it.ahliList || [];
+
             mBatch.set(
               doc(db, 'makluman_tasks', taskDocId),
               deepSanitizeFirestore({
@@ -508,18 +895,16 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                 jawatanRasmi: it.jawatanRasmi,
                 assignedTeacherId: it.assignedTeacherId,
                 assignedTeacherName: it.assignedTeacherName,
-                ahliList: it.ahliList || [],
+                ahliList: groupAhli,
                 invitedTeachers: [
-                  ...(it.assignedTeacherId
-                    ? [
-                        {
-                          teacherId: it.assignedTeacherId,
-                          teacherName: it.assignedTeacherName || '',
-                          committeeRole: it.jawatanRasmi,
-                        },
-                      ]
+                  ...(group
+                    ? group.appointedJrTeachers.map((jr) => ({
+                        teacherId: jr.teacherId,
+                        teacherName: jr.teacherName,
+                        committeeRole: jr.jawatanRasmi,
+                      }))
                     : []),
-                  ...(it.ahliList || []).map((a) => ({
+                  ...groupAhli.map((a) => ({
                     teacherId: a.teacherId,
                     teacherName: a.teacherName,
                     committeeRole: 'Ahli Jawatankuasa (AJK)',
@@ -540,7 +925,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
           'UPDATE',
           3,
           assignDocId,
-          `Simpan & Segerak 4-Arah Katalog Jawatankuasa MySG Sesi ${ay} (${totalPenyelarasAssigned} Penyelaras, ${totalAhliAssigned} Ahli AJK)`
+          `Simpan & Segerak 4-Arah Katalog JR & JK MySG Sesi ${ay} (${totalPenyelarasAssigned} JR, ${groupedJKCommittees.length} JK Induk, ${totalAhliAssigned} AJK)`
         );
       }
 
@@ -550,7 +935,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
 
       setBanner({
         type: 'success',
-        text: `Berjaya menyimpan & menyegerakkan ${totalPenyelarasAssigned} Penyelaras & ${totalAhliAssigned} Ahli Jawatankuasa (AJK) bagi ${displaySchoolName} (Sesi ${ay})! Rekod sesi lain kekal terasing & selamat.`,
+        text: `Berjaya menyimpan & menyegerakkan ${totalPenyelarasAssigned} Jawatan Rasmi (JR) & ${totalAhliAssigned} Ahli Jawatankuasa (JK) merentasi ${groupedJKCommittees.length} Jawatankuasa Induk bagi ${displaySchoolName} (Sesi ${ay})!`,
       });
     } catch (err: any) {
       setBanner({
@@ -562,32 +947,52 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
     }
   };
 
-  const activeModalItem = useMemo(
-    () => (activeAhliModalKod ? items.find((i) => i.kodMySG === activeAhliModalKod) || null : null),
-    [activeAhliModalKod, items]
+  // Active JK group for the AJK selection modal
+  const activeModalJkGroup = useMemo(
+    () =>
+      activeAhliIndukKey
+        ? groupedJKCommittees.find((g) => g.indukKey === activeAhliIndukKey) || null
+        : null,
+    [activeAhliIndukKey, groupedJKCommittees]
   );
 
-  const filteredModalPersonnel = useMemo(() => {
-    if (!ahliSearchQuery.trim()) return personnel;
-    const q = ahliSearchQuery.toLowerCase().trim();
-    return personnel.filter(
-      (p) =>
+  // Eligible personnel for AJK modal (automatically filters out teachers who already hold a JR role in this committee!)
+  const eligibleModalPersonnel = useMemo(() => {
+    if (!activeModalJkGroup) return [];
+    const jrIds = new Set(
+      activeModalJkGroup.appointedJrTeachers.map((t) => t.teacherId).filter(Boolean)
+    );
+    const jrNames = new Set(
+      activeModalJkGroup.appointedJrTeachers
+        .map((t) => t.teacherName.toUpperCase())
+        .filter(Boolean)
+    );
+
+    return personnel.filter((p) => {
+      const pName = (p.name || '').toUpperCase();
+      // Exclude teachers already serving as Setiausaha / Penyelaras / Ketua in this JK Induk
+      if (jrIds.has(p.id) || jrNames.has(pName)) return false;
+
+      if (!ahliSearchQuery.trim()) return true;
+      const q = ahliSearchQuery.toLowerCase().trim();
+      return (
         (p.name || '').toLowerCase().includes(q) ||
         (p.email || '').toLowerCase().includes(q) ||
         (p.position || '').toLowerCase().includes(q)
-    );
-  }, [personnel, ahliSearchQuery]);
+      );
+    });
+  }, [personnel, activeModalJkGroup, ahliSearchQuery]);
 
   return (
     <div className="space-y-6">
-      {/* Header Card with Interactive Session Switcher & Clone Button */}
+      {/* Header Card with Interactive Session Switcher, Clone Button & Import Jawatankuasa Button */}
       <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex items-center gap-1.5 text-indigo-600 font-black text-xs uppercase tracking-wider">
                 <ShieldCheck className="w-4 h-4" />
-                <span>MySG KPM &amp; SKPM Kualiti@Sekolah (V5 SSOT)</span>
+                <span>MySG KPM &amp; SKPM Kualiti@Sekolah (V5 SSOT · Dwi-Tab JR &amp; JK)</span>
               </div>
 
               {/* Interactive Session Switcher Badge */}
@@ -615,7 +1020,6 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                 </select>
               </div>
 
-              {/* Clear Status Indicator */}
               {isCurrentSession ? (
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-black">
                   <span>🟢 Sesi Semasa ({effectiveSession})</span>
@@ -623,7 +1027,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
               ) : (
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-black">
                   <span>
-                    🟡 Mod Perancangan Sesi Baharu ({effectiveSession}) — Data Sesi 2026 Kekal Selamat
+                    🟡 Mod Perancangan Sesi ({effectiveSession}) — Data Sesi 2026 Kekal Selamat
                   </span>
                 </span>
               )}
@@ -666,46 +1070,67 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
             )}
 
             <h3 className="text-xl font-black text-slate-900 mt-2">
-              Agihan Jawatankuasa (Penyelaras &amp; AJK) &amp; Radar Beban Tugas Guru (Sesi {effectiveSession})
+              Pengurusan JR (Jawatan Rasmi) &amp; JK (Jawatankuasa Induk) MySG (Sesi {effectiveSession})
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              <strong>Penyelaras / Setiausaha / Ketua:</strong> Berat = 3m · Sederhana = 2m · Ringan = 1m (Sasaran Ideal: 10–12 Mata / Guru) ·{' '}
-              <strong>Ahli Jawatankuasa (AJK):</strong> 1 Mata Beban setiap jawatankuasa (Tertera dalam Surat Lantikan &amp; Memo Mesyuarat).
+              <strong>Formula Beban MySG:</strong> Jumlah Mata ={' '}
+              <span className="text-indigo-700 font-bold">
+                JR · Jawatan Rasmi (Berat = 3m · Sederhana = 2m · Ringan = 1m)
+              </span>{' '}
+              +{' '}
+              <span className="text-teal-700 font-bold">
+                JK · Ahli Jawatankuasa (1m / JK Induk)
+              </span>{' '}
+              · Sasaran Ideal: <strong>10–12 Mata / Guru</strong>.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* 1-Click Clone from Sesi 2026 when viewing 2027/2028+ */}
-            {!isCurrentSession && (
-              <button
-                type="button"
-                disabled={cloning}
-                onClick={() => handleCloneFromPreviousSession('2026')}
-                className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-slate-950 text-xs font-black uppercase tracking-wider flex items-center gap-1.5 shadow-sm cursor-pointer"
-              >
-                <Copy className="w-4 h-4" />
-                <span>
-                  {cloning ? 'Menyalin...' : '📋 Salin Lantikan dari Sesi 2026'}
-                </span>
-              </button>
-            )}
+            {/* 1. SALIN LANTIKAN DARI SESI 2026 */}
+            <button
+              type="button"
+              disabled={cloning}
+              onClick={() => handleCloneFromPreviousSession('2026')}
+              className="px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-slate-950 text-xs font-black uppercase tracking-wider flex items-center gap-1.5 shadow-sm cursor-pointer transition"
+            >
+              <Copy className="w-4 h-4" />
+              <span>
+                {cloning ? 'Menyalin...' : '📋 Salin Lantikan dari Sesi 2026'}
+              </span>
+            </button>
+
+            {/* 2. PROMINENT IMPORT JAWATANKUASA BUTTON */}
+            <button
+              type="button"
+              onClick={() => {
+                setImportError(null);
+                setShowImportModal(true);
+              }}
+              className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black uppercase tracking-wider flex items-center gap-1.5 shadow-md cursor-pointer transition"
+            >
+              <Upload className="w-4 h-4" />
+              <span>📥 Import Jawatankuasa</span>
+            </button>
 
             <button
               type="button"
               onClick={() =>
                 onItemsChange(
-                  MYSG_DEFAULT_CATALOG.map((i) => ({ ...i, ahliList: [] }))
+                  normalizeMySGItemsJKAhli(
+                    MYSG_DEFAULT_CATALOG.map((i) => ({ ...i, ahliList: [] }))
+                  )
                 )
               }
-              className="px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+              className="px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer transition"
             >
               Reset Katalog Asal
             </button>
+
             <button
               type="button"
               disabled={saving}
               onClick={handleSaveAndSyncAll}
-              className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-black uppercase tracking-wider flex items-center gap-2 shadow-md cursor-pointer"
+              className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-black uppercase tracking-wider flex items-center gap-2 shadow-md cursor-pointer transition"
             >
               {saving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
               <span>
@@ -733,12 +1158,12 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
             </span>
           </label>
 
-          <div className="flex items-center gap-3 font-bold text-slate-600">
+          <div className="flex flex-wrap items-center gap-2.5 font-bold text-slate-600">
             <span className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200">
-              Penyelaras Dilantik: {totalPenyelarasAssigned} / {items.length}
+              📌 JR (Jawatan Rasmi Dilantik): {totalPenyelarasAssigned} / {items.length}
             </span>
             <span className="px-2.5 py-1 rounded-lg bg-teal-50 text-teal-800 border border-teal-200">
-              Jumlah Keahlian AJK (1 Mata / AJK): {totalAhliAssigned}
+              🏛️ JK (Jawatankuasa Induk Unik): {groupedJKCommittees.length} JK · {totalAhliAssigned} AJK (1m/JK)
             </span>
           </div>
         </div>
@@ -772,17 +1197,19 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Teacher Workload Radar */}
+      {/* ===================================================================== */}
+      {/* TOP UNIFIED WORKLOAD RADAR (Radar Mata Beban Guru)                    */}
+      {/* ===================================================================== */}
       <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h4 className="text-xs font-black uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
             <Award className="w-4 h-4 text-indigo-600" />
             <span>
-              Radar Mata Beban Guru (Sesi {effectiveSession}) — Penyelaras + AJK (1 Mata / AJK)
+              Radar Mata Beban Guru (Sesi {effectiveSession}) — Jumlah = Mata JR (3m/2m/1m) + Mata JK AJK (1m/JK)
             </span>
           </h4>
           <span className="text-[11px] font-bold text-slate-500">
-            Hijau (10–12 Mata: Seimbang) · Merah (&gt;12 Mata: Lebih Beban) · Biru (&lt;10 Mata: Boleh Ditambah)
+            Hijau (10–12m: Ideal Seimbang) · Merah (&gt;12m: Lebih Beban) · Biru (&lt;10m: Boleh Ditambah)
           </span>
         </div>
 
@@ -800,14 +1227,14 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                 className="p-3 rounded-2xl border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2"
               >
                 <div className="min-w-0">
-                  <div className="text-xs font-black text-slate-900 truncate">
+                  <div className="text-xs font-black text-slate-900 break-words leading-tight">
                     {r.teacherName}
                   </div>
-                  <div className="text-[10px] text-slate-500 font-semibold">
-                    {r.positionCount} Penyelaras (B:{r.beratCount} S:{r.sederhanaCount} R:{r.ringanCount})
+                  <div className="text-[10px] text-indigo-700 font-bold mt-0.5">
+                    📌 JR: {r.positionCount} Jawatan (B:{r.beratCount} S:{r.sederhanaCount} R:{r.ringanCount} = {r.jrMata}m)
                   </div>
                   <div className="text-[10px] text-teal-700 font-bold">
-                    + {r.ahliCount || 0} Ahli Jawatankuasa ({r.ahliCount || 0}m)
+                    🏛️ JK: + {r.ahliCount || 0} AJK ({r.ahliCount || 0}m)
                   </div>
                 </div>
                 <span
@@ -821,231 +1248,681 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Filters & Table of MySG Positions */}
-      <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(['ALL', 'PENTADBIRAN', 'KURIKULUM', 'HEM', 'KOKURIKULUM'] as const).map((p) => (
-              <button
-                key={p}
-                type="button"
-                onClick={() => setPillarFilter(p)}
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-black uppercase cursor-pointer transition ${
-                  pillarFilter === p
-                    ? 'bg-indigo-600 text-white shadow'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+      {/* ===================================================================== */}
+      {/* DEDICATED DUAL SUB-TAB SWITCHER: JR vs JK                             */}
+      {/* ===================================================================== */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <button
+          type="button"
+          onClick={() => setActiveSubMode('JR')}
+          className={`p-4 rounded-3xl border text-left transition flex items-center justify-between gap-3 cursor-pointer ${
+            activeSubMode === 'JR'
+              ? 'bg-indigo-600 border-indigo-600 text-white shadow-lg shadow-indigo-600/20'
+              : 'bg-white border-slate-200 text-slate-800 hover:border-indigo-300'
+          }`}
+        >
+          <div className="flex items-center gap-3">
+            <div
+              className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
+                activeSubMode === 'JR' ? 'bg-white/20 text-white' : 'bg-indigo-50 text-indigo-600'
+              }`}
+            >
+              <Briefcase className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-black uppercase tracking-wide">
+                📌 JR · Jawatan Rasmi &amp; Penyelaras
+              </div>
+              <div
+                className={`text-xs font-medium mt-0.5 ${
+                  activeSubMode === 'JR' ? 'text-indigo-100' : 'text-slate-500'
                 }`}
               >
-                {p === 'ALL' ? 'Semua Bidang' : p}
+                Lantikan individu (Setiausaha, Penyelaras, Ketua Panitia · Berat 3m / Sederhana 2m / Ringan 1m)
+              </div>
+            </div>
+          </div>
+          <span
+            className={`px-3 py-1 rounded-xl text-xs font-black shrink-0 ${
+              activeSubMode === 'JR'
+                ? 'bg-white text-indigo-700'
+                : 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+            }`}
+          >
+            {totalPenyelarasAssigned} / {items.length} JR
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveSubMode('JK')}
+          className={`p-4 rounded-3xl border text-left transition flex items-center justify-between gap-3 cursor-pointer ${
+            activeSubMode === 'JK'
+              ? 'bg-teal-600 border-teal-600 text-white shadow-lg shadow-teal-600/20'
+              : 'bg-white border-slate-200 text-slate-800 hover:border-teal-300'
+          }`}
+        >
+          <div className="flex items-center gap-3">
+            <div
+              className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
+                activeSubMode === 'JK' ? 'bg-white/20 text-white' : 'bg-teal-50 text-teal-600'
+              }`}
+            >
+              <Building2 className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-black uppercase tracking-wide">
+                🏛️ JK · Jawatankuasa Induk &amp; AJK
+              </div>
+              <div
+                className={`text-xs font-medium mt-0.5 ${
+                  activeSubMode === 'JK' ? 'text-teal-100' : 'text-slate-500'
+                }`}
+              >
+                Struktur Jawatankuasa Induk (Auto-segerak SU/Penyelaras JR + Lantikan AJK · 1m / JK)
+              </div>
+            </div>
+          </div>
+          <span
+            className={`px-3 py-1 rounded-xl text-xs font-black shrink-0 ${
+              activeSubMode === 'JK'
+                ? 'bg-white text-teal-700'
+                : 'bg-teal-50 text-teal-700 border border-teal-200'
+            }`}
+          >
+            {groupedJKCommittees.length} JK · {totalAhliAssigned} AJK
+          </span>
+        </button>
+      </div>
+
+      {/* ===================================================================== */}
+      {/* SUB-TAB 1: 📌 JR · JAWATAN RASMI & PENYELARAS                         */}
+      {/* ===================================================================== */}
+      {activeSubMode === 'JR' && (
+        <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm space-y-4">
+          {/* Top Filters Bar: Pillar Filter + Tahap Beban Filter + Search + Add New JR Button */}
+          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {PILLAR_TABS.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setPillarFilter(p.id)}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-black cursor-pointer transition ${
+                    pillarFilter === p.id
+                      ? 'bg-indigo-600 text-white shadow'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+
+              <div className="h-5 w-px bg-slate-200 mx-1 hidden sm:block" />
+
+              {/* Workload Level Filter (Berat 3m / Sederhana 2m / Ringan 1m) */}
+              {(
+                [
+                  { id: 'ALL', label: 'Semua Beban' },
+                  { id: 'BERAT', label: 'Berat (3m)' },
+                  { id: 'SEDERHANA', label: 'Sederhana (2m)' },
+                  { id: 'RINGAN', label: 'Ringan (1m)' },
+                ] as const
+              ).map((b) => (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => setBebanFilter(b.id)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-black cursor-pointer transition ${
+                    bebanFilter === b.id
+                      ? 'bg-slate-900 text-amber-300 shadow'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {b.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-full sm:w-64">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Cari Jawatan Rasmi / Kod / Guru..."
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-9 pr-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowAddJrForm((prev) => !prev)}
+                className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black uppercase flex items-center gap-1.5 cursor-pointer shadow-sm"
+              >
+                <Plus className="w-4 h-4" />
+                <span>+ Tambah Jawatan Rasmi (JR)</span>
               </button>
-            ))}
+            </div>
           </div>
 
-          <div className="relative w-full sm:w-72">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Cari jawatan / kod / penyelaras / AJK..."
-              className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-9 pr-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-indigo-500"
-            />
-          </div>
-        </div>
+          {/* Collapsible Add New JR Form */}
+          {showAddJrForm && (
+            <div className="p-4 rounded-2xl bg-indigo-50/70 border border-indigo-200 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-black uppercase text-indigo-900">
+                  + Tambah Jawatan Rasmi &amp; Penyelaras Baharu (JR)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowAddJrForm(false)}
+                  className="text-xs font-bold text-slate-500 hover:text-slate-800"
+                >
+                  Tutup ✕
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-6 gap-2.5 items-end">
+                <div>
+                  <label className="text-[10px] font-black uppercase text-slate-600 block mb-1">
+                    Kod MySG
+                  </label>
+                  <input
+                    type="text"
+                    value={newKod}
+                    onChange={(e) => setNewKod(e.target.value)}
+                    placeholder="cth: JR-KURI-17"
+                    className="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-2 text-xs font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-black uppercase text-slate-600 block mb-1">
+                    Bidang
+                  </label>
+                  <select
+                    value={newPillar}
+                    onChange={(e) => setNewPillar(e.target.value as MySGPillar)}
+                    className="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-2 text-xs font-bold"
+                  >
+                    <option value="PENTADBIRAN">1. PENTADBIRAN</option>
+                    <option value="KURIKULUM">2. KURIKULUM</option>
+                    <option value="HEM">3. HEM</option>
+                    <option value="KOKURIKULUM">4. KOKURIKULUM</option>
+                  </select>
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="text-[10px] font-black uppercase text-slate-600 block mb-1">
+                    Jawatankuasa Induk (JK)
+                  </label>
+                  <input
+                    type="text"
+                    list="mysg-induk-suggestions"
+                    value={newInduk}
+                    onChange={(e) => setNewInduk(e.target.value)}
+                    placeholder="cth: JK Panitia Mata Pelajaran"
+                    className="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-2 text-xs font-bold"
+                  />
+                  <datalist id="mysg-induk-suggestions">
+                    {distinctIndukNames.map((name) => (
+                      <option key={name} value={name} />
+                    ))}
+                  </datalist>
+                </div>
+                <div>
+                  <label className="text-[10px] font-black uppercase text-slate-600 block mb-1">
+                    Jawatan Rasmi (JR)
+                  </label>
+                  <input
+                    type="text"
+                    value={newJawatan}
+                    onChange={(e) => setNewJawatan(e.target.value)}
+                    placeholder="cth: Ketua Panitia RBT"
+                    className="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-2 text-xs font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-black uppercase text-slate-600 block mb-1">
+                    Tahap Beban
+                  </label>
+                  <select
+                    value={newBeban}
+                    onChange={(e) => setNewBeban(e.target.value as MySGTahapBeban)}
+                    className="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-2 text-xs font-bold"
+                  >
+                    <option value="BERAT">BERAT (3m)</option>
+                    <option value="SEDERHANA">SEDERHANA (2m)</option>
+                    <option value="RINGAN">RINGAN (1m)</option>
+                  </select>
+                </div>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2.5 items-end">
+                <div className="flex-1 w-full">
+                  <label className="text-[10px] font-black uppercase text-slate-600 block mb-1">
+                    Deskripsi Tugas &amp; Rujukan SKPM (Pilihan)
+                  </label>
+                  <input
+                    type="text"
+                    value={newDeskripsi}
+                    onChange={(e) => setNewDeskripsi(e.target.value)}
+                    placeholder="cth: SKPM Standard 3.1.2.1 — Memimpin Panitia RBT dan penyelarasan PBD"
+                    className="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-2 text-xs font-bold"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAddCustomJrItem}
+                  className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black uppercase flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Simpan Jawatan Rasmi</span>
+                </button>
+              </div>
+            </div>
+          )}
 
-        {/* Table of MySG Positions */}
-        <div className="overflow-x-auto border border-slate-200 rounded-2xl">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="bg-slate-100 text-slate-600 font-black uppercase text-[10px] border-b border-slate-200">
-                <th className="py-3 px-4">Kod MySG &amp; SKPM</th>
-                <th className="py-3 px-4">Bidang</th>
-                <th className="py-3 px-4">Jawatankuasa Induk &amp; Jawatan Rasmi</th>
-                <th className="py-3 px-4">Tahap Beban (Penyelaras)</th>
-                <th className="py-3 px-4 min-w-[320px]">
-                  Pelantikan Guru (Penyelaras + Ahli Jawatankuasa AJK)
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 font-semibold text-slate-800">
-              {filteredItems.map((item, idx) => {
-                const ahliList = Array.isArray(item.ahliList) ? item.ahliList : [];
-                return (
-                  <tr key={`${item.kodMySG}_${idx}`} className="hover:bg-slate-50 align-top">
-                    <td className="py-3.5 px-4 font-mono text-[11px]">
-                      <div className="font-bold text-indigo-700">{item.kodMySG}</div>
-                      <div className="text-[10px] text-slate-400">{item.skpmBucket}</div>
-                    </td>
-                    <td className="py-3.5 px-4">
-                      <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-black">
-                        {item.pillar}
-                      </span>
-                    </td>
-                    <td className="py-3.5 px-4">
-                      <div className="font-black text-slate-900">{item.jawatanRasmi}</div>
-                      <div className="text-[11px] text-slate-500">{item.jawatankuasaInduk}</div>
-                    </td>
-                    <td className="py-3.5 px-4">
-                      <select
-                        value={item.tahapBeban}
-                        onChange={(e) =>
-                          handleChangeBeban(item.kodMySG, e.target.value as MySGTahapBeban)
-                        }
-                        className="bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-[11px] font-bold"
-                      >
-                        <option value="BERAT">BERAT (3m)</option>
-                        <option value="SEDERHANA">SEDERHANA (2m)</option>
-                        <option value="RINGAN">RINGAN (1m)</option>
-                      </select>
-                    </td>
-                    <td className="py-3.5 px-4 space-y-2.5">
-                      {/* 1. Primary Penyelaras / Ketua / Setiausaha (Load-bearing) */}
-                      <div>
-                        <div className="flex items-center justify-between mb-1">
-                          <span className="text-[10px] font-black uppercase text-indigo-700">
-                            1. Penyelaras / Ketua / Setiausaha ({item.mataBeban} Mata Beban)
-                          </span>
+          {/* Clean JR Table (NO AJK clutter here) */}
+          <div className="overflow-x-auto border border-slate-200 rounded-2xl">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-100 text-slate-600 font-black uppercase text-[10px] border-b border-slate-200">
+                  <th className="py-3 px-4 w-36">Kod MySG &amp; SKPM</th>
+                  <th className="py-3 px-3 w-32">Bidang</th>
+                  <th className="py-3 px-4">Jawatan Rasmi (JR) &amp; Jawatankuasa Induk (JK)</th>
+                  <th className="py-3 px-3 w-40">Tahap Beban (JR)</th>
+                  <th className="py-3 px-4 min-w-[260px]">
+                    Guru Dilantik (Setiausaha / Penyelaras / Ketua)
+                  </th>
+                  <th className="py-3 px-3 w-24 text-center">Tindakan</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 font-semibold text-slate-800">
+                {filteredJrItems.map((item, idx) => {
+                  const isEditing = editingJrKod === item.kodMySG && editDraft !== null;
+                  const bebanBadge =
+                    item.tahapBeban === 'BERAT'
+                      ? 'bg-rose-50 text-rose-800 border-rose-200'
+                      : item.tahapBeban === 'SEDERHANA'
+                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                      : 'bg-sky-50 text-sky-800 border-sky-200';
+
+                  if (isEditing && editDraft) {
+                    return (
+                      <tr key={`${item.kodMySG}_${idx}`} className="bg-indigo-50/50 align-middle">
+                        <td className="py-3 px-4">
+                          <input
+                            type="text"
+                            value={editDraft.kodMySG}
+                            onChange={(e) =>
+                              setEditDraft({ ...editDraft, kodMySG: e.target.value })
+                            }
+                            className="w-full bg-white border border-indigo-300 rounded-lg px-2 py-1 text-xs font-mono font-bold"
+                          />
+                        </td>
+                        <td className="py-3 px-3">
+                          <select
+                            value={editDraft.pillar}
+                            onChange={(e) =>
+                              setEditDraft({
+                                ...editDraft,
+                                pillar: e.target.value as MySGPillar,
+                              })
+                            }
+                            className="w-full bg-white border border-indigo-300 rounded-lg px-2 py-1 text-[11px] font-bold"
+                          >
+                            <option value="PENTADBIRAN">PENTADBIRAN</option>
+                            <option value="KURIKULUM">KURIKULUM</option>
+                            <option value="HEM">HEM</option>
+                            <option value="KOKURIKULUM">KOKURIKULUM</option>
+                          </select>
+                        </td>
+                        <td className="py-3 px-4 space-y-1.5">
+                          <input
+                            type="text"
+                            value={editDraft.jawatanRasmi}
+                            onChange={(e) =>
+                              setEditDraft({ ...editDraft, jawatanRasmi: e.target.value })
+                            }
+                            placeholder="Jawatan Rasmi (JR)"
+                            className="w-full bg-white border border-indigo-300 rounded-lg px-2.5 py-1 text-xs font-black"
+                          />
+                          <input
+                            type="text"
+                            list="mysg-induk-suggestions"
+                            value={editDraft.jawatankuasaInduk}
+                            onChange={(e) =>
+                              setEditDraft({
+                                ...editDraft,
+                                jawatanRasmi: editDraft.jawatanRasmi,
+                                jawatankuasaInduk: e.target.value,
+                              })
+                            }
+                            placeholder="Jawatankuasa Induk (JK)"
+                            className="w-full bg-white border border-indigo-300 rounded-lg px-2.5 py-1 text-[11px] font-bold text-slate-700"
+                          />
+                          <input
+                            type="text"
+                            value={editDraft.deskripsiTugas}
+                            onChange={(e) =>
+                              setEditDraft({ ...editDraft, deskripsiTugas: e.target.value })
+                            }
+                            placeholder="Deskripsi tugas / Rujukan SKPM"
+                            className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1 text-[10px] text-slate-600"
+                          />
+                        </td>
+                        <td className="py-3 px-3">
+                          <select
+                            value={editDraft.tahapBeban}
+                            onChange={(e) =>
+                              setEditDraft({
+                                ...editDraft,
+                                tahapBeban: e.target.value as MySGTahapBeban,
+                              })
+                            }
+                            className="w-full bg-white border border-indigo-300 rounded-lg px-2 py-1 text-[11px] font-bold"
+                          >
+                            <option value="BERAT">BERAT (3m)</option>
+                            <option value="SEDERHANA">SEDERHANA (2m)</option>
+                            <option value="RINGAN">RINGAN (1m)</option>
+                          </select>
+                        </td>
+                        <td className="py-3 px-4 text-[11px] text-slate-500">
+                          {item.assignedTeacherName || 'Belum Dilantik'}
+                        </td>
+                        <td className="py-3 px-3 text-center">
+                          <div className="flex items-center justify-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleSaveEditJr(item.kodMySG)}
+                              className="p-1.5 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer"
+                              title="Simpan Perubahan"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingJrKod(null);
+                                setEditDraft(null);
+                              }}
+                              className="p-1.5 rounded-lg bg-slate-200 text-slate-700 hover:bg-slate-300 cursor-pointer"
+                              title="Batal"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  }
+
+                  return (
+                    <tr key={`${item.kodMySG}_${idx}`} className="hover:bg-slate-50 align-middle">
+                      <td className="py-3 px-4 font-mono text-[11px]">
+                        <div className="font-bold text-indigo-700">{item.kodMySG}</div>
+                        <div className="text-[10px] text-slate-400">{item.skpmBucket}</div>
+                      </td>
+                      <td className="py-3 px-3">
+                        <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-black">
+                          {item.pillar}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="font-black text-slate-900 text-xs">{item.jawatanRasmi}</div>
+                        <div className="text-[11px] text-indigo-600 font-bold mt-0.5 flex items-center gap-1">
+                          <Building2 className="w-3 h-3 shrink-0" />
+                          <span>{item.jawatankuasaInduk}</span>
                         </div>
+                        {(item.deskripsiTugas || item.skpmStandardRef) && (
+                          <div className="text-[10px] text-slate-500 mt-0.5">
+                            {item.deskripsiTugas || item.skpmStandardRef}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-3">
+                        <select
+                          value={item.tahapBeban}
+                          onChange={(e) =>
+                            handleChangeBeban(item.kodMySG, e.target.value as MySGTahapBeban)
+                          }
+                          className={`border rounded-lg px-2.5 py-1 text-[11px] font-black cursor-pointer ${bebanBadge}`}
+                        >
+                          <option value="BERAT">BERAT (3m)</option>
+                          <option value="SEDERHANA">SEDERHANA (2m)</option>
+                          <option value="RINGAN">RINGAN (1m)</option>
+                        </select>
+                      </td>
+                      <td className="py-3 px-4">
                         <select
                           value={item.assignedTeacherId || ''}
-                          onChange={(e) => handleAssignTeacher(item.kodMySG, e.target.value)}
-                          className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-900 outline-none focus:border-indigo-500"
+                          onChange={(e) => handleAssignJrTeacher(item.kodMySG, e.target.value)}
+                          className={`w-full border rounded-xl px-3 py-2 text-xs font-bold outline-none transition ${
+                            item.assignedTeacherId
+                              ? 'bg-indigo-50/70 border-indigo-300 text-indigo-950'
+                              : 'bg-slate-50 border-slate-200 text-slate-600 focus:border-indigo-500'
+                          }`}
                         >
-                          <option value="">-- Pilih Penyelaras / Setiausaha --</option>
+                          <option value="">-- Pilih Guru Dilantik (JR · {item.mataBeban}m) --</option>
                           {personnel.map((p, pIdx) => (
                             <option key={`${p.id}_${pIdx}`} value={p.id}>
                               {p.name}
                             </option>
                           ))}
                         </select>
-                      </div>
-
-                      {/* 2. Ahli Jawatankuasa (AJK) Multi-Select Chips & Button (1 Mata Beban) */}
-                      <div className="pt-1 border-t border-slate-100">
-                        <div className="flex items-center justify-between gap-2 mb-1.5">
-                          <span className="text-[10px] font-black uppercase text-teal-700 flex items-center gap-1">
-                            <Users className="w-3 h-3" />
-                            <span>
-                              2. Ahli Jawatankuasa / AJK ({ahliList.length} Guru · 1 Mata Beban)
-                            </span>
-                          </span>
+                      </td>
+                      <td className="py-3 px-3 text-center">
+                        <div className="flex items-center justify-center gap-1">
                           <button
                             type="button"
-                            onClick={() => {
-                              setAhliSearchQuery('');
-                              setActiveAhliModalKod(item.kodMySG);
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-[10px] font-black uppercase flex items-center gap-1 cursor-pointer transition"
+                            onClick={() => handleStartEditJr(item)}
+                            className="p-1.5 rounded-lg bg-slate-100 hover:bg-indigo-100 text-slate-600 hover:text-indigo-700 cursor-pointer transition"
+                            title="Sunting Jawatan Rasmi"
                           >
-                            <Plus className="w-3 h-3" />
-                            <span>+ Tambah Ahli</span>
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteJrItem(item.kodMySG)}
+                            className="p-1.5 rounded-lg bg-slate-100 hover:bg-rose-100 text-slate-600 hover:text-rose-700 cursor-pointer transition"
+                            title="Padam Jawatan Rasmi"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         </div>
-
-                        {ahliList.length > 0 ? (
-                          <div className="flex flex-wrap gap-1.5">
-                            {ahliList.map((ahli, aIdx) => (
-                              <span
-                                key={`${item.kodMySG}_ahli_${ahli.teacherId || aIdx}`}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-teal-50 border border-teal-200 text-teal-900 text-[10px] font-bold"
-                              >
-                                <span>{ahli.teacherName}</span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleRemoveAhliMember(
-                                      item.kodMySG,
-                                      ahli.teacherId || ahli.teacherName
-                                    )
-                                  }
-                                  className="text-teal-600 hover:text-rose-600 ml-0.5 cursor-pointer"
-                                  title="Keluarkan daripada AJK"
-                                >
-                                  ×
-                                </button>
-                              </span>
-                            ))}
-                          </div>
-                        ) : (
-                          <div className="text-[10px] text-slate-400 italic">
-                            Tiada Ahli Jawatankuasa (AJK) dipilih. Klik &ldquo;+ Tambah Ahli&rdquo; untuk memilih guru.
-                          </div>
-                        )}
-                      </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {filteredJrItems.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-slate-400 text-xs font-bold">
+                      Tiada Jawatan Rasmi (JR) sepadan dengan tapisan semasa.
                     </td>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
+      )}
 
-        {/* Add Custom Jawatan Row */}
-        <div className="pt-3 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-6 gap-2 items-end">
-          <div>
-            <label className="text-[10px] font-black uppercase text-slate-500 block mb-1">
-              Kod MySG
-            </label>
-            <input
-              type="text"
-              value={newKod}
-              onChange={(e) => setNewKod(e.target.value)}
-              placeholder="JK-BARU"
-              className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 text-xs font-bold"
-            />
+      {/* ===================================================================== */}
+      {/* SUB-TAB 2: 🏛️ JK · JAWATANKUASA INDUK & AJK (DEDUPLICATED CARDS)      */}
+      {/* ===================================================================== */}
+      {activeSubMode === 'JK' && (
+        <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm space-y-5">
+          {/* Pillar & Search Filter for JK Induk Cards */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {PILLAR_TABS.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setPillarFilter(p.id)}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-black cursor-pointer transition ${
+                    pillarFilter === p.id
+                      ? 'bg-teal-600 text-white shadow'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative w-full sm:w-72">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Cari Jawatankuasa Induk / Penyelaras / AJK..."
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-9 pr-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-teal-500"
+              />
+            </div>
           </div>
-          <div>
-            <label className="text-[10px] font-black uppercase text-slate-500 block mb-1">
-              Bidang
-            </label>
-            <select
-              value={newPillar}
-              onChange={(e) => setNewPillar(e.target.value as MySGPillar)}
-              className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 text-xs font-bold"
-            >
-              <option value="PENTADBIRAN">PENTADBIRAN</option>
-              <option value="KURIKULUM">KURIKULUM</option>
-              <option value="HEM">HEM</option>
-              <option value="KOKURIKULUM">KOKURIKULUM</option>
-            </select>
+
+          <div className="p-3.5 rounded-2xl bg-teal-50/70 border border-teal-200 text-xs text-teal-900 font-semibold flex flex-wrap items-center justify-between gap-2">
+            <span>
+              🏛️ Setiap kad mewakili <strong>1 Jawatankuasa Induk Unik</strong> (Telah dinyah-pendua secara automatik). Barisan Setiausaha &amp; Penyelaras disegerakkan secara baca-sahaja daripada tab <strong>JR</strong>, dan guru tersebut ditapis keluar secara automatik daripada senarai pilihan <strong>AJK (1m)</strong> untuk mengelakkan pertindihan mata.
+            </span>
+            <span className="font-black text-teal-800 shrink-0">
+              Dipaparkan: {filteredJkCommittees.length} Jawatankuasa Induk
+            </span>
           </div>
-          <div className="sm:col-span-2">
-            <label className="text-[10px] font-black uppercase text-slate-500 block mb-1">
-              Jawatankuasa Induk
-            </label>
-            <input
-              type="text"
-              value={newInduk}
-              onChange={(e) => setNewInduk(e.target.value)}
-              placeholder="cth: JK Bulan Kebangsaan"
-              className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 text-xs font-bold"
-            />
+
+          {/* Grid of Deduplicated JK Induk Cards */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {filteredJkCommittees.map((group) => {
+              return (
+                <div
+                  key={group.indukKey}
+                  className="rounded-3xl border border-slate-200 bg-slate-50/50 p-5 flex flex-col justify-between gap-4 hover:border-teal-300 transition shadow-xs"
+                >
+                  <div className="space-y-3">
+                    {/* Card Header */}
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white text-[10px] font-black uppercase">
+                            {group.pillar}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-slate-200/80 text-slate-700 text-[10px] font-bold">
+                            {group.skpmBucket}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-black">
+                            {group.jrPositions.length} Jawatan Rasmi (JR)
+                          </span>
+                        </div>
+                        <h4 className="text-sm sm:text-base font-black text-slate-900 mt-1.5">
+                          {group.jawatankuasaInduk}
+                        </h4>
+                      </div>
+                    </div>
+
+                    {/* Section 1: Read-only Synced Setiausaha / Penyelaras from JR tab */}
+                    <div className="p-3 rounded-2xl bg-white border border-slate-200 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] font-black uppercase tracking-wider text-indigo-700 flex items-center gap-1">
+                          <Briefcase className="w-3 h-3" />
+                          <span>
+                            Setiausaha / Penyelaras / Ketua (Auto-Segerak dari Tab JR)
+                          </span>
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {group.jrPositions.map((jr) => {
+                          const hasTeacher = Boolean(
+                            jr.assignedTeacherId || jr.assignedTeacherName
+                          );
+                          return (
+                            <div
+                              key={jr.kodMySG}
+                              className={`px-2.5 py-1.5 rounded-xl border text-[11px] flex flex-col ${
+                                hasTeacher
+                                  ? 'bg-indigo-50/70 border-indigo-200 text-indigo-950'
+                                  : 'bg-slate-50 border-slate-200 text-slate-400'
+                              }`}
+                            >
+                              <span className="text-[10px] font-bold text-slate-500">
+                                {jr.jawatanRasmi} ({jr.mataBeban}m)
+                              </span>
+                              <span className="font-black">
+                                {hasTeacher
+                                  ? jr.assignedTeacherName
+                                  : 'Belum Dilantik (Lantik di Tab JR)'}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Section 2: Clean Ahli Jawatankuasa (AJK · 1m) Multi-Select */}
+                  <div className="p-3.5 rounded-2xl bg-white border border-teal-200/80 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-teal-800 flex items-center gap-1">
+                        <Users className="w-3.5 h-3.5 text-teal-600" />
+                        <span>
+                          Ahli Jawatankuasa (AJK · 1m) — {group.ahliList.length} Guru
+                        </span>
+                      </span>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAhliSearchQuery('');
+                          setActiveAhliIndukKey(group.indukKey);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-[10px] font-black uppercase flex items-center gap-1 cursor-pointer shadow-xs transition"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>+ Tambah Ahli Jawatankuasa (AJK · 1m)</span>
+                      </button>
+                    </div>
+
+                    {group.ahliList.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {group.ahliList.map((ahli, aIdx) => (
+                          <span
+                            key={`${group.indukKey}_ahli_${ahli.teacherId || aIdx}`}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-teal-50 border border-teal-200 text-teal-950 text-[11px] font-bold"
+                          >
+                            <span>{ahli.teacherName}</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleRemoveJkAhliMember(
+                                  group,
+                                  ahli.teacherId || ahli.teacherName
+                                )
+                              }
+                              className="text-teal-600 hover:text-rose-600 font-black cursor-pointer"
+                              title="Keluarkan daripada AJK"
+                            >
+                              ×
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-slate-400 italic">
+                        Tiada AJK biasa dipilih. Klik &ldquo;+ Tambah Ahli Jawatankuasa (AJK · 1m)&rdquo; untuk memilih guru.
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
-          <div>
-            <label className="text-[10px] font-black uppercase text-slate-500 block mb-1">
-              Jawatan Rasmi
-            </label>
-            <input
-              type="text"
-              value={newJawatan}
-              onChange={(e) => setNewJawatan(e.target.value)}
-              placeholder="cth: Penyelaras"
-              className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 text-xs font-bold"
-            />
-          </div>
-          <button
-            type="button"
-            onClick={handleAddCustomItem}
-            className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-black uppercase flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Tambah</span>
-          </button>
         </div>
-      </div>
+      )}
 
-      {/* Multi-Select Ahli Jawatankuasa (AJK) Modal */}
-      {activeModalItem && (
+      {/* ===================================================================== */}
+      {/* MODAL 1: MULTI-SELECT AHLI JAWATANKUASA (AJK · 1m) FOR A JK INDUK     */}
+      {/* ===================================================================== */}
+      {activeModalJkGroup && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl max-w-lg w-full overflow-hidden animate-in fade-in zoom-in-95 duration-150">
             <div className="bg-slate-900 text-white p-5 flex items-start justify-between gap-3">
@@ -1054,18 +1931,15 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                   Pilih Ahli Jawatankuasa (AJK · 1 Mata Beban) — Sesi {effectiveSession}
                 </div>
                 <h4 className="text-base font-black mt-0.5">
-                  {activeModalItem.jawatankuasaInduk}
+                  {activeModalJkGroup.jawatankuasaInduk}
                 </h4>
-                <p className="text-xs text-slate-300 mt-0.5">
-                  Penyelaras Utama:{' '}
-                  <strong className="text-amber-300">
-                    {activeModalItem.assignedTeacherName || 'Belum Dilantik'}
-                  </strong>
+                <p className="text-[11px] text-slate-300 mt-1">
+                  Guru yang telah memegang Jawatan Rasmi (Setiausaha / Penyelaras / Ketua) dalam jawatankuasa ini telah <strong>ditapis keluar secara automatik</strong> bagi mengelakkan kiraan mata berganda.
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setActiveAhliModalKod(null)}
+                onClick={() => setActiveAhliIndukKey(null)}
                 className="text-slate-400 hover:text-white p-1 cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -1073,6 +1947,25 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
             </div>
 
             <div className="p-5 space-y-4">
+              {/* Show read-only excluded JR holders of this committee */}
+              {activeModalJkGroup.appointedJrTeachers.length > 0 && (
+                <div className="p-2.5 rounded-2xl bg-indigo-50 border border-indigo-200 text-[11px]">
+                  <div className="font-black text-indigo-900 uppercase text-[10px] mb-1">
+                    📌 Dikecualikan Automatik (Sudah Dilantik sebagai Setiausaha / Penyelaras JR):
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {activeModalJkGroup.appointedJrTeachers.map((jr, idx) => (
+                      <span
+                        key={`${jr.kodMySG}_${idx}`}
+                        className="px-2 py-0.5 rounded-lg bg-white border border-indigo-200 text-indigo-900 font-bold text-[10px]"
+                      >
+                        {jr.teacherName} ({jr.jawatanRasmi} · {jr.mataBeban}m)
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="flex items-center justify-between gap-2">
                 <div className="relative flex-1">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
@@ -1080,20 +1973,20 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                     type="text"
                     value={ahliSearchQuery}
                     onChange={(e) => setAhliSearchQuery(e.target.value)}
-                    placeholder="Cari nama guru..."
+                    placeholder="Cari nama guru untuk AJK..."
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-9 pr-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-teal-500"
                   />
                 </div>
                 <button
                   type="button"
-                  onClick={() => handleSelectAllAhliInModal(activeModalItem.kodMySG, true)}
+                  onClick={() => handleSelectAllJkAhliInModal(activeModalJkGroup, true)}
                   className="px-2.5 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-[10px] font-black uppercase cursor-pointer"
                 >
                   Pilih Semua
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleSelectAllAhliInModal(activeModalItem.kodMySG, false)}
+                  onClick={() => handleSelectAllJkAhliInModal(activeModalJkGroup, false)}
                   className="px-2.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-black uppercase cursor-pointer"
                 >
                   Kosongkan
@@ -1101,9 +1994,8 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
               </div>
 
               <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-2xl">
-                {filteredModalPersonnel.map((p, idx) => {
-                  const isPenyelaras = p.id === activeModalItem.assignedTeacherId;
-                  const isSelected = (activeModalItem.ahliList || []).some(
+                {eligibleModalPersonnel.map((p, idx) => {
+                  const isSelected = activeModalJkGroup.ahliList.some(
                     (a) =>
                       a.teacherId === p.id ||
                       a.teacherName.toUpperCase() === (p.name || '').toUpperCase()
@@ -1111,64 +2003,461 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                   return (
                     <div
                       key={`${p.id}_${idx}`}
-                      onClick={() => {
-                        if (!isPenyelaras) {
-                          handleToggleAhliMember(activeModalItem.kodMySG, p);
-                        }
-                      }}
-                      className={`p-3 flex items-center justify-between gap-3 text-xs transition ${
-                        isPenyelaras
-                          ? 'bg-amber-50/70 text-slate-500 cursor-not-allowed'
-                          : isSelected
-                          ? 'bg-teal-50/70 text-teal-950 font-bold cursor-pointer'
-                          : 'hover:bg-slate-50 text-slate-800 cursor-pointer'
+                      onClick={() => handleToggleJkAhliMember(activeModalJkGroup, p)}
+                      className={`p-3 flex items-center justify-between gap-3 text-xs transition cursor-pointer ${
+                        isSelected
+                          ? 'bg-teal-50/70 text-teal-950 font-bold'
+                          : 'hover:bg-slate-50 text-slate-800'
                       }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        {isPenyelaras ? (
-                          <Award className="w-4 h-4 text-amber-600 shrink-0" />
-                        ) : isSelected ? (
+                        {isSelected ? (
                           <CheckSquare className="w-4 h-4 text-teal-600 shrink-0" />
                         ) : (
                           <Square className="w-4 h-4 text-slate-300 shrink-0" />
                         )}
-                        <div className="truncate">
-                          <div className="font-bold uppercase truncate">{p.name}</div>
+                        <div className="min-w-0">
+                          <div className="font-bold uppercase break-words">{p.name}</div>
                           <div className="text-[10px] text-slate-400">
                             {p.position || 'GURU'} {p.grade ? `· ${p.grade}` : ''}
                           </div>
                         </div>
                       </div>
 
-                      {isPenyelaras ? (
-                        <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-black shrink-0">
-                          PENYELARAS UTAMA
-                        </span>
-                      ) : isSelected ? (
+                      {isSelected && (
                         <span className="px-2 py-0.5 rounded-md bg-teal-100 text-teal-800 border border-teal-300 text-[10px] font-black shrink-0">
-                          AHLI (AJK)
+                          AHLI (AJK · 1m)
                         </span>
-                      ) : null}
+                      )}
                     </div>
                   );
                 })}
+                {eligibleModalPersonnel.length === 0 && (
+                  <div className="p-6 text-center text-xs text-slate-400 font-bold">
+                    Tiada guru lain yang layak untuk dipilih.
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center justify-between pt-2">
                 <span className="text-xs font-bold text-slate-600">
                   Terpilih:{' '}
                   <strong className="text-teal-700">
-                    {(activeModalItem.ahliList || []).length} Guru AJK
+                    {activeModalJkGroup.ahliList.length} Guru AJK ({activeModalJkGroup.ahliList.length} Mata Beban)
                   </strong>
                 </span>
                 <button
                   type="button"
-                  onClick={() => setActiveAhliModalKod(null)}
+                  onClick={() => setActiveAhliIndukKey(null)}
                   className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-black uppercase cursor-pointer"
                 >
                   Selesai
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL 2: 📥 IMPORT JAWATANKUASA (.XLSX / .CSV / GOOGLE SHEETS)        */}
+      {/* ===================================================================== */}
+      {showImportModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl max-w-4xl w-full overflow-hidden my-8">
+            {/* Modal Header */}
+            <div className="bg-slate-900 text-white p-5 flex items-start justify-between gap-3">
+              <div>
+                <div className="text-[10px] font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>
+                    Pusat Import Jawatankuasa &amp; Takwim Peringatan MySG (Sesi {effectiveSession})
+                  </span>
+                </div>
+                <h4 className="text-lg font-black mt-0.5">
+                  📥 Import Jawatankuasa (.xlsx / .csv / Google Sheets)
+                </h4>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  Serasi sepenuhnya dengan format berbilang helaian{' '}
+                  <code className="text-amber-300 font-mono">
+                    iSEPADU_MySG_Jawatankuasa_Tugas_Dan_Peringatan-v3.xlsx
+                  </code>{' '}
+                  (Imbas automatik <strong>1. Pentadbiran</strong>, <strong>2. Kurikulum</strong>,{' '}
+                  <strong>3. Hal Ehwal Murid</strong>, <strong>4. Kokurikulum</strong> &amp;{' '}
+                  <strong>Takwim Peringatan Sistem</strong> · Abai <em>Ringkasan</em> &amp; baris{' '}
+                  <em>JUMLAH</em>).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowImportModal(false);
+                  setImportParseResult(null);
+                  setImportError(null);
+                }}
+                className="text-slate-400 hover:text-white p-1 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-5 max-h-[80vh] overflow-y-auto">
+              {/* Step 1: Upload File, Google Sheets URL, or Download Template */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+                {/* Local Excel / CSV File Upload */}
+                <div className="lg:col-span-5 p-4 rounded-2xl border-2 border-dashed border-emerald-300 bg-emerald-50/50 flex flex-col justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-black text-emerald-950 uppercase flex items-center gap-1.5">
+                      <Upload className="w-4 h-4 text-emerald-600" />
+                      <span>1. Muat Naik Fail Excel (.xlsx) / CSV</span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 mt-1">
+                      Pilih fail jadual jawatankuasa sekolah anda. Sistem akan memisahkan{' '}
+                      <strong>Jawatan Rasmi (JR)</strong> dan menyah-pendua{' '}
+                      <strong>Jawatankuasa Induk (JK)</strong> secara automatik.
+                    </p>
+                  </div>
+                  <div>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept=".xlsx,.xls,.csv"
+                      onChange={handleFileUploadImport}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={importingFile}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-black uppercase flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+                    >
+                      <FileSpreadsheet className="w-4 h-4" />
+                      <span>
+                        {importingFile ? 'Sedang Membaca Fail...' : 'Pilih Fail .xlsx / .csv'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Google Sheets URL Sync */}
+                <div className="lg:col-span-4 p-4 rounded-2xl border border-slate-200 bg-slate-50 flex flex-col justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-black text-slate-900 uppercase flex items-center gap-1.5">
+                      <Link2 className="w-4 h-4 text-indigo-600" />
+                      <span>2. Pautan Google Sheets</span>
+                    </div>
+                    <input
+                      type="text"
+                      value={importSheetUrl}
+                      onChange={(e) => setImportSheetUrl(e.target.value)}
+                      placeholder="https://docs.google.com/spreadsheets/d/..."
+                      className="w-full mt-2 bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={importingFile || !importSheetUrl.trim()}
+                    onClick={handleGoogleSheetsImport}
+                    className="w-full py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-black uppercase flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${importingFile ? 'animate-spin' : ''}`} />
+                    <span>Tarik &amp; Analisis Google Sheets</span>
+                  </button>
+                </div>
+
+                {/* Download Standard Multi-sheet Template */}
+                <div className="lg:col-span-3 p-4 rounded-2xl border border-slate-200 bg-slate-50 flex flex-col justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-black text-slate-900 uppercase flex items-center gap-1.5">
+                      <Download className="w-4 h-4 text-amber-600" />
+                      <span>3. Templat Standard v3</span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 mt-1">
+                      Muat turun templat rasmi 6-helaian (Ringkasan, 1–4 Bidang &amp; Takwim Peringatan).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadMySGImportTemplateExcel(
+                        items,
+                        displaySchoolName,
+                        effectiveSession
+                      )
+                    }
+                    className="w-full py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-300 text-xs font-black uppercase flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Muat Turun Templat</span>
+                  </button>
+                </div>
+              </div>
+
+              {importError && (
+                <div className="p-4 rounded-2xl bg-rose-50 border border-rose-300 text-rose-900 text-xs font-bold flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>{importError}</span>
+                </div>
+              )}
+
+              {/* Step 2: Pre-Import Preview & Deduplication Verification */}
+              {importParseResult && (
+                <div className="space-y-4 pt-3 border-t border-slate-200">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="text-[10px] font-black uppercase tracking-wider text-emerald-700">
+                        Pratonton &amp; Pengesahan Nyah-Pendua Sebelum Import
+                      </span>
+                      <h5 className="text-sm font-black text-slate-900">
+                        Fail Dianalisis: {importSourceFileName} (Helaian Diimbas:{' '}
+                        {importParseResult.scannedSheets.join(', ')})
+                      </h5>
+                    </div>
+                    {importParseResult.ignoredSheets.length > 0 && (
+                      <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 text-[11px] font-bold">
+                        Diabaikan Automatik: {importParseResult.ignoredSheets.join(', ')} &amp;{' '}
+                        {importParseResult.ignoredSummaryRows} baris JUMLAH
+                      </span>
+                    )}
+                  </div>
+
+                  {/* 4 Summary Metrics Cards */}
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                    <div className="p-3.5 rounded-2xl bg-indigo-50 border border-indigo-200">
+                      <div className="text-[10px] font-black uppercase text-indigo-700">
+                        📌 Jumlah Jawatan Rasmi (JR)
+                      </div>
+                      <div className="text-2xl font-black text-indigo-950 mt-0.5">
+                        {importParseResult.jrItems.length}
+                      </div>
+                      <div className="text-[10px] text-indigo-800 font-bold mt-0.5">
+                        Dipadankan Guru: {importParseResult.matchedTeacherCount} jawatan
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 rounded-2xl bg-teal-50 border border-teal-200">
+                      <div className="text-[10px] font-black uppercase text-teal-700">
+                        🏛️ Jawatankuasa Induk Unik (JK)
+                      </div>
+                      <div className="text-2xl font-black text-teal-950 mt-0.5">
+                        {importParseResult.groupedJK.length}
+                      </div>
+                      <div className="text-[10px] text-teal-800 font-bold mt-0.5">
+                        Telah dinyah-pendua automatik
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200">
+                      <div className="text-[10px] font-black uppercase text-amber-800">
+                        ⚡ Semakan Jawatan Pendua
+                      </div>
+                      <div className="text-2xl font-black text-amber-950 mt-0.5">
+                        {importParseResult.duplicateWarnings.length}
+                      </div>
+                      <div className="text-[10px] text-amber-800 font-bold mt-0.5">
+                        {importParseResult.duplicateWarnings.length === 0
+                          ? 'Tiada pendua (100% Bersih)'
+                          : 'Pendua digabungkan automatik'}
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 rounded-2xl bg-purple-50 border border-purple-200">
+                      <div className="text-[10px] font-black uppercase text-purple-800">
+                        🔔 Takwim Peringatan Sistem
+                      </div>
+                      <div className="text-2xl font-black text-purple-950 mt-0.5">
+                        {importParseResult.takwimReminders.length}
+                      </div>
+                      <label className="inline-flex items-center gap-1.5 text-[10px] font-bold text-purple-900 mt-0.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={syncImportedTakwim}
+                          onChange={(e) => setSyncImportedTakwim(e.target.checked)}
+                          className="rounded text-purple-600"
+                        />
+                        <span>Segerak ke Makluman</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  {/* Duplicate Warnings Alert if any */}
+                  {importParseResult.duplicateWarnings.length > 0 && (
+                    <div className="p-3 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-1">
+                      <div className="font-black flex items-center gap-1.5">
+                        <AlertTriangle className="w-4 h-4 text-amber-600" />
+                        <span>
+                          Peringatan Nyah-Pendua Automatik ({importParseResult.duplicateWarnings.length} item):
+                        </span>
+                      </div>
+                      <ul className="list-disc list-inside text-[11px] font-semibold space-y-0.5 max-h-24 overflow-y-auto">
+                        {importParseResult.duplicateWarnings.map((w, i) => (
+                          <li key={i}>{w}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* Preview Switcher Tabs */}
+                  <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
+                    <button
+                      type="button"
+                      onClick={() => setImportPreviewTab('JR')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-black cursor-pointer ${
+                        importPreviewTab === 'JR'
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      📌 Pratonton JR ({importParseResult.jrItems.length} Jawatan Rasmi)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setImportPreviewTab('JK')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-black cursor-pointer ${
+                        importPreviewTab === 'JK'
+                          ? 'bg-teal-600 text-white'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      🏛️ Pratonton JK Induk ({importParseResult.groupedJK.length} Jawatankuasa)
+                    </button>
+                    {importParseResult.takwimReminders.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setImportPreviewTab('TAKWIM')}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-black cursor-pointer ${
+                          importPreviewTab === 'TAKWIM'
+                            ? 'bg-purple-600 text-white'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        🔔 Takwim Peringatan ({importParseResult.takwimReminders.length})
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Preview Table Content */}
+                  <div className="max-h-60 overflow-y-auto border border-slate-200 rounded-2xl">
+                    {importPreviewTab === 'JR' && (
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-slate-100 text-slate-600 font-black uppercase text-[10px] border-b border-slate-200">
+                            <th className="py-2 px-3">Kod</th>
+                            <th className="py-2 px-3">Bidang</th>
+                            <th className="py-2 px-3">Jawatankuasa Induk (JK)</th>
+                            <th className="py-2 px-3">Jawatan Rasmi (JR)</th>
+                            <th className="py-2 px-3">Beban</th>
+                            <th className="py-2 px-3">Padanan Guru Dilantik</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 font-semibold">
+                          {importParseResult.jrItems.map((it, idx) => (
+                            <tr key={`${it.kodMySG}_${idx}`}>
+                              <td className="py-2 px-3 font-mono text-[11px] text-indigo-700 font-bold">
+                                {it.kodMySG}
+                              </td>
+                              <td className="py-2 px-3 text-[10px] font-black">{it.pillar}</td>
+                              <td className="py-2 px-3 text-slate-700">{it.jawatankuasaInduk}</td>
+                              <td className="py-2 px-3 font-black text-slate-900">
+                                {it.jawatanRasmi}
+                              </td>
+                              <td className="py-2 px-3 text-[11px]">
+                                {it.tahapBeban} ({it.mataBeban}m)
+                              </td>
+                              <td className="py-2 px-3">
+                                {it.assignedTeacherName ? (
+                                  <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-black">
+                                    ✓ {it.assignedTeacherName}
+                                  </span>
+                                ) : it.catatan ? (
+                                  <span className="text-[10px] text-amber-700">
+                                    Catatan: {it.catatan}
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] text-slate-400">-</span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+
+                    {importPreviewTab === 'JK' && (
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-slate-100 text-slate-600 font-black uppercase text-[10px] border-b border-slate-200">
+                            <th className="py-2 px-3">Bil</th>
+                            <th className="py-2 px-3">Bidang</th>
+                            <th className="py-2 px-3">Jawatankuasa Induk Unik (JK)</th>
+                            <th className="py-2 px-3">Senarai Jawatan Rasmi (JR) Di Bawah JK Ini</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 font-semibold">
+                          {importParseResult.groupedJK.map((g, idx) => (
+                            <tr key={g.indukKey}>
+                              <td className="py-2 px-3 font-bold text-slate-500">{idx + 1}</td>
+                              <td className="py-2 px-3 text-[10px] font-black">{g.pillar}</td>
+                              <td className="py-2 px-3 font-black text-teal-900">
+                                {g.jawatankuasaInduk}
+                              </td>
+                              <td className="py-2 px-3 text-[11px] text-slate-700">
+                                {g.jrPositions.map((j) => j.jawatanRasmi).join(' · ')}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+
+                    {importPreviewTab === 'TAKWIM' && (
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-slate-100 text-slate-600 font-black uppercase text-[10px] border-b border-slate-200">
+                            <th className="py-2 px-3">Tarikh</th>
+                            <th className="py-2 px-3">Bidang</th>
+                            <th className="py-2 px-3">Tajuk Peringatan</th>
+                            <th className="py-2 px-3">Jawatankuasa Induk</th>
+                            <th className="py-2 px-3">Tindakan</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 font-semibold">
+                          {importParseResult.takwimReminders.map((rem) => (
+                            <tr key={rem.id}>
+                              <td className="py-2 px-3 font-mono text-[11px]">{rem.dueDate}</td>
+                              <td className="py-2 px-3 text-[10px] font-black">{rem.pillar}</td>
+                              <td className="py-2 px-3 font-bold text-slate-900">{rem.title}</td>
+                              <td className="py-2 px-3 text-slate-700">{rem.jawatankuasaInduk}</td>
+                              <td className="py-2 px-3 text-indigo-700">{rem.tindakanLabel}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+
+                  {/* Two Confirmation Buttons: Kemas Kini Katalog Sahaja vs Ganti Semua */}
+                  <div className="pt-2 flex flex-col sm:flex-row items-center justify-end gap-3">
+                    <button
+                      type="button"
+                      onClick={() => handleConfirmImport('CATALOG_ONLY')}
+                      className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer shadow-md"
+                    >
+                      <Layers className="w-4 h-4" />
+                      <span>Kemas Kini Katalog Sahaja (Kekalkan Lantikan Sedia Ada)</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleConfirmImport('REPLACE_ALL')}
+                      className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer shadow-md"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>Ganti Semua (Import Penuh Katalog &amp; Lantikan)</span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
