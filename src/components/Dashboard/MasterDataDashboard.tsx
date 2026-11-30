@@ -274,17 +274,18 @@ export default function MasterDataDashboard({
 
   const fetchMySGCatalog = async (ay: string) => {
     try {
+      const resolvedSchoolCode = (activeSchoolCode || 'YCC3404').trim() || 'YCC3404';
       const aySlug = (ay || '2026').replace(/\//g, '-');
-      const assignDocId = `${activeSchoolCode}_${aySlug}`;
-      const govDocId = scopedDocId(activeSchoolCode, `mysg_jawatankuasa_${aySlug}`);
+      const catalogDocId = `mysg_catalog_${resolvedSchoolCode}_${aySlug}`;
+      const govDocId = scopedDocId(resolvedSchoolCode, `mysg_jawatankuasa_${aySlug}`);
 
-      const [assignSnap, govSnap] = await Promise.all([
-        getDoc(doc(db, 'mysg_jawatankuasa_assignments', assignDocId)).catch(() => null),
+      const [configSnap, govSnap] = await Promise.all([
+        getDoc(doc(db, 'school_config', catalogDocId)).catch(() => null),
         getDoc(doc(db, 'school_governance', govDocId)).catch(() => null),
       ]);
 
-      if (assignSnap?.exists() && Array.isArray(assignSnap.data()?.items) && assignSnap.data().items.length > 0) {
-        setMysgItems(mergeMySGCatalogWithSaved(assignSnap.data().items as MySGJawatankuasaItem[]));
+      if (configSnap?.exists() && Array.isArray(configSnap.data()?.items) && configSnap.data().items.length > 0) {
+        setMysgItems(mergeMySGCatalogWithSaved(configSnap.data().items as MySGJawatankuasaItem[]));
       } else if (govSnap?.exists() && Array.isArray(govSnap.data()?.items) && govSnap.data().items.length > 0) {
         setMysgItems(mergeMySGCatalogWithSaved(govSnap.data().items as MySGJawatankuasaItem[]));
       } else {

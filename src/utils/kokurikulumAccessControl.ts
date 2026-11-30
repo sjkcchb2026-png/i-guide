@@ -91,12 +91,16 @@ export function useKokurikulumAccessControl(
 
     unsubs.push(
       onSnapshot(
-        collection(db, 'mysg_jawatankuasa_assignments'),
+        collection(db, 'school_config'),
         (snap) => {
           setMysgAssignments(
             snap.docs
-              .map((d) => ({ id: d.id, ...d.data() }))
-              .filter((d) => belongsToSchool(d, resolvedSchoolCode))
+              .map((d) => ({ id: d.id, ...(d.data() as any) }))
+              .filter(
+                (d) =>
+                  (d.id.startsWith('mysg_catalog_') || d.type === 'MYSG_JAWATANKUASA_V5') &&
+                  belongsToSchool(d, resolvedSchoolCode)
+              )
           );
           setLoading(false);
         },

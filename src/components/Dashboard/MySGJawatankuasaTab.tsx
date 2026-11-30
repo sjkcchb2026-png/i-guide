@@ -635,22 +635,23 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
     setCloning(true);
     setBanner(null);
     try {
+      const resolvedSchoolCode = (activeSchoolCode || 'YCC3404').trim() || 'YCC3404';
       const sourceSlug = sourceYear.replace(/\//g, '-');
-      const assignDocId = `${activeSchoolCode}_${sourceSlug}`;
-      const govDocId = scopedDocId(activeSchoolCode, `mysg_jawatankuasa_${sourceSlug}`);
+      const catalogDocId = `mysg_catalog_${resolvedSchoolCode}_${sourceSlug}`;
+      const govDocId = scopedDocId(resolvedSchoolCode, `mysg_jawatankuasa_${sourceSlug}`);
 
-      const [assignSnap, govSnap] = await Promise.all([
-        getDoc(doc(db, 'mysg_jawatankuasa_assignments', assignDocId)).catch(() => null),
+      const [configSnap, govSnap] = await Promise.all([
+        getDoc(doc(db, 'school_config', catalogDocId)).catch(() => null),
         getDoc(doc(db, 'school_governance', govDocId)).catch(() => null),
       ]);
 
       let sourceItems: MySGJawatankuasaItem[] | null = null;
       if (
-        assignSnap?.exists() &&
-        Array.isArray(assignSnap.data()?.items) &&
-        assignSnap.data().items.length > 0
+        configSnap?.exists() &&
+        Array.isArray(configSnap.data()?.items) &&
+        configSnap.data().items.length > 0
       ) {
-        sourceItems = assignSnap.data().items as MySGJawatankuasaItem[];
+        sourceItems = configSnap.data().items as MySGJawatankuasaItem[];
       } else if (
         govSnap?.exists() &&
         Array.isArray(govSnap.data()?.items) &&
@@ -658,9 +659,15 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
       ) {
         sourceItems = govSnap.data().items as MySGJawatankuasaItem[];
       } else if (sourceYear === '2026') {
-        const altGovId = scopedDocId(activeSchoolCode, 'mysg_jawatankuasa_2026-2027');
-        const altSnap = await getDoc(doc(db, 'school_governance', altGovId)).catch(() => null);
-        if (altSnap?.exists() && Array.isArray(altSnap.data()?.items)) {
+        const altConfigId = `mysg_catalog_${resolvedSchoolCode}_2026-2027`;
+        const altGovId = scopedDocId(resolvedSchoolCode, 'mysg_jawatankuasa_2026-2027');
+        const [altConfigSnap, altSnap] = await Promise.all([
+          getDoc(doc(db, 'school_config', altConfigId)).catch(() => null),
+          getDoc(doc(db, 'school_governance', altGovId)).catch(() => null),
+        ]);
+        if (altConfigSnap?.exists() && Array.isArray(altConfigSnap.data()?.items)) {
+          sourceItems = altConfigSnap.data().items as MySGJawatankuasaItem[];
+        } else if (altSnap?.exists() && Array.isArray(altSnap.data()?.items)) {
           sourceItems = altSnap.data().items as MySGJawatankuasaItem[];
         }
       }
@@ -701,35 +708,37 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
     setSaving(true);
     setBanner(null);
     try {
-      const ay = effectiveSession;
+      const resolvedSchoolCode = (activeSchoolCode || 'YCC3404').trim() || 'YCC3404';
+      const ay = (effectiveSession || '2026').trim();
       const aySlug = ay.replace(/\//g, '-');
-      const assignDocId = `${activeSchoolCode}_${aySlug}`;
-      const govDocId = scopedDocId(activeSchoolCode, `mysg_jawatankuasa_${aySlug}`);
+      const catalogDocId = `mysg_catalog_${resolvedSchoolCode}_${aySlug}`;
+      const govDocId = scopedDocId(resolvedSchoolCode, `mysg_jawatankuasa_${aySlug}`);
       const nowIso = new Date().toISOString();
 
       const normalizedItems = normalizeMySGItemsJKAhli(items);
 
       const payload = deepSanitizeFirestore({
-        id: assignDocId,
-        schoolCode: activeSchoolCode,
+        id: catalogDocId,
+        schoolCode: resolvedSchoolCode,
         academicYear: ay,
+        sesi: aySlug,
         type: 'MYSG_JAWATANKUASA_V5',
         items: normalizedItems,
         updatedBy: currentUser?.email || currentUser?.uid || 'admin',
         updatedAt: nowIso,
       });
 
-      // 1. Save strictly isolated by `${schoolCode}_${selectedAcademicYear}` in both collections
-      await Promise.all([
-        setDoc(doc(db, 'mysg_jawatankuasa_assignments', assignDocId), payload, { merge: true }),
-        setDoc(
-          doc(db, 'school_governance', govDocId),
-          { ...payload, id: govDocId },
-          { merge: true }
-        ),
-      ]);
+      // 1. Primary SSOT save to authorized `school_config` collection (`mysg_catalog_${schoolCode}_${sesi}`)
+      await setDoc(doc(db, 'school_config', catalogDocId), payload, { merge: true });
 
-      // 2. Sync to `governance_assignments` strictly scoped to `academicYear === ay`
+      // Mirror to `school_governance` as best-effort secondary copy
+      await setDoc(
+        doc(db, 'school_governance', govDocId),
+        { ...payload, id: govDocId, schoolCode: resolvedSchoolCode },
+        { merge: true }
+      ).catch((e) => console.warn('Mirror school_governance notice:', e));
+
+      // 2. Sync to `governance_assignments` strictly scoped to `academicYear === ay` & `schoolCode`
       try {
         const oldGovQuery = query(
           collection(db, 'governance_assignments'),
@@ -739,203 +748,213 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
         const oldMySGDocs = oldGovSnap.docs.filter((d) => {
           const data = d.data() as any;
           return (
-            belongsToSchool(data, activeSchoolCode) &&
+            belongsToSchool(data, resolvedSchoolCode) &&
             (data.sourceModule === 'MYSG_JAWATANKUASA' || d.id.includes('_MYSG_'))
           );
         });
-        await Promise.all(oldMySGDocs.map((d) => deleteDoc(d.ref)));
-      } catch (cleanupErr) {
-        console.warn('Cleanup old MySG governance_assignments notice:', cleanupErr);
-      }
+        await Promise.all(oldMySGDocs.map((d) => deleteDoc(d.ref).catch(() => null)));
 
-      const govBatch = writeBatch(db);
-      normalizedItems.forEach((it) => {
-        // 2A: JR — Jawatan Rasmi & Penyelaras (Berat=3m, Sederhana=2m, Ringan=1m)
-        if (it.assignedTeacherId && it.assignedTeacherName) {
-          const gaId = scopedDocId(
-            activeSchoolCode,
-            `${aySlug}_MYSG_${it.kodMySG}_PENYELARAS_${it.assignedTeacherId}`
-          );
-          const isSecretary =
-            it.jawatanRasmi.toUpperCase().includes('SETIAUSAHA') ||
-            it.kodMySG.includes('-SU-');
-          const isChair =
-            it.jawatanRasmi.toUpperCase().includes('KETUA') ||
-            it.kodMySG.includes('-KP-');
-
-          govBatch.set(
-            doc(db, 'governance_assignments', gaId),
-            deepSanitizeFirestore({
-              id: gaId,
-              schoolCode: activeSchoolCode,
-              academicYear: ay,
-              sourceModule: 'MYSG_JAWATANKUASA',
-              kodMySG: it.kodMySG,
-              pillar: it.pillar,
-              personnelId: it.assignedTeacherId,
-              personnelName: it.assignedTeacherName.toUpperCase(),
-              governanceType: 'COORDINATOR',
-              entityName: `${it.jawatanRasmi} (${it.jawatankuasaInduk})`,
-              jawatankuasaInduk: it.jawatankuasaInduk,
-              jawatanRasmi: it.jawatanRasmi,
-              role: isSecretary ? 'SECRETARY' : isChair ? 'CHAIR' : 'COORDINATOR_LEAD',
-              raciRole: 'R',
-              mataBeban: it.mataBeban,
-              tahapBeban: it.tahapBeban,
-              effectiveDate: `${ay.slice(0, 4)}-01-01`,
-              status: 'ACTIVE',
-              updatedAt: nowIso,
-            })
-          );
-        }
-
-        // 2B: JK — Ahli Jawatankuasa (AJK) — 1 Mata Beban per unique Jawatankuasa Induk
-        if (Array.isArray(it.ahliList)) {
-          it.ahliList.forEach((ahli) => {
-            if (!ahli.teacherId && !ahli.teacherName) return;
-            const cleanId = ahli.teacherId || ahli.teacherName.replace(/\s+/g, '_');
-            const gaAhliId = scopedDocId(
-              activeSchoolCode,
-              `${aySlug}_MYSG_${it.kodMySG}_AHLI_${cleanId}`
+        const govBatch = writeBatch(db);
+        normalizedItems.forEach((it) => {
+          // 2A: JR — Jawatan Rasmi & Penyelaras (Berat=3m, Sederhana=2m, Ringan=1m)
+          if (it.assignedTeacherId && it.assignedTeacherName) {
+            const gaId = scopedDocId(
+              resolvedSchoolCode,
+              `${aySlug}_MYSG_${it.kodMySG}_PENYELARAS_${it.assignedTeacherId}`
             );
+            const isSecretary =
+              it.jawatanRasmi.toUpperCase().includes('SETIAUSAHA') ||
+              it.kodMySG.includes('-SU-');
+            const isChair =
+              it.jawatanRasmi.toUpperCase().includes('KETUA') ||
+              it.kodMySG.includes('-KP-');
+
             govBatch.set(
-              doc(db, 'governance_assignments', gaAhliId),
+              doc(db, 'governance_assignments', gaId),
               deepSanitizeFirestore({
-                id: gaAhliId,
-                schoolCode: activeSchoolCode,
+                id: gaId,
+                schoolCode: resolvedSchoolCode,
                 academicYear: ay,
                 sourceModule: 'MYSG_JAWATANKUASA',
                 kodMySG: it.kodMySG,
                 pillar: it.pillar,
-                personnelId: ahli.teacherId,
-                personnelName: ahli.teacherName.toUpperCase(),
-                governanceType: 'COMMITTEE',
-                entityName: `AJK ${it.jawatankuasaInduk}`,
+                personnelId: it.assignedTeacherId,
+                personnelName: it.assignedTeacherName.toUpperCase(),
+                governanceType: 'COORDINATOR',
+                entityName: `${it.jawatanRasmi} (${it.jawatankuasaInduk})`,
                 jawatankuasaInduk: it.jawatankuasaInduk,
-                jawatanRasmi: `Ahli Jawatankuasa (${it.jawatankuasaInduk})`,
-                role: 'COMMITTEE_MEMBER',
-                raciRole: 'C',
-                mataBeban: 1,
-                tahapBeban: 'RINGAN',
+                jawatanRasmi: it.jawatanRasmi,
+                role: isSecretary ? 'SECRETARY' : isChair ? 'CHAIR' : 'COORDINATOR_LEAD',
+                raciRole: 'R',
+                mataBeban: it.mataBeban,
+                tahapBeban: it.tahapBeban,
                 effectiveDate: `${ay.slice(0, 4)}-01-01`,
                 status: 'ACTIVE',
                 updatedAt: nowIso,
               })
             );
-          });
-        }
-      });
-      await govBatch.commit();
-
-      // 3. Sync teacher workload summaries into personnel docs
-      const pBatch = writeBatch(db);
-      radarList.forEach((r) => {
-        if (r.teacherId) {
-          const penyelarasTitles = r.positions.map(
-            (p) => `${p.jawatanRasmi} (${p.jawatankuasaInduk})`
-          );
-          const ahliTitles = r.ahliPositions.map(
-            (p) => `AJK ${p.jawatankuasaInduk}`
-          );
-          const sessionSummary = {
-            totalMata: r.totalMata,
-            jrMata: r.jrMata,
-            positionCount: r.positionCount,
-            ahliCount: r.ahliCount,
-            penyelarasPositions: penyelarasTitles,
-            ahliPositions: ahliTitles,
-            updatedAt: nowIso,
-          };
-
-          const updatePayload: Record<string, any> = {
-            [`mysgBySession.${aySlug}`]: sessionSummary,
-          };
-
-          if (isCurrentSession) {
-            updatePayload.mataBebanMySG = r.totalMata;
-            updatePayload.mysgPositionCount = r.positionCount;
-            updatePayload.mysgAhliCount = r.ahliCount;
-            updatePayload.committees = [...penyelarasTitles, ...ahliTitles];
           }
 
-          pBatch.set(
-            doc(db, 'personnel', r.teacherId),
-            deepSanitizeFirestore(updatePayload),
-            { merge: true }
-          );
-        }
-      });
-      await pBatch.commit();
+          // 2B: JK — Ahli Jawatankuasa (AJK) — 1 Mata Beban per unique Jawatankuasa Induk
+          if (Array.isArray(it.ahliList)) {
+            it.ahliList.forEach((ahli) => {
+              if (!ahli.teacherId && !ahli.teacherName) return;
+              const cleanId = ahli.teacherId || ahli.teacherName.replace(/\s+/g, '_');
+              const gaAhliId = scopedDocId(
+                resolvedSchoolCode,
+                `${aySlug}_MYSG_${it.kodMySG}_AHLI_${cleanId}`
+              );
+              govBatch.set(
+                doc(db, 'governance_assignments', gaAhliId),
+                deepSanitizeFirestore({
+                  id: gaAhliId,
+                  schoolCode: resolvedSchoolCode,
+                  academicYear: ay,
+                  sourceModule: 'MYSG_JAWATANKUASA',
+                  kodMySG: it.kodMySG,
+                  pillar: it.pillar,
+                  personnelId: ahli.teacherId,
+                  personnelName: ahli.teacherName.toUpperCase(),
+                  governanceType: 'COMMITTEE',
+                  entityName: `AJK ${it.jawatankuasaInduk}`,
+                  jawatankuasaInduk: it.jawatankuasaInduk,
+                  jawatanRasmi: `Ahli Jawatankuasa (${it.jawatankuasaInduk})`,
+                  role: 'COMMITTEE_MEMBER',
+                  raciRole: 'C',
+                  mataBeban: 1,
+                  tahapBeban: 'RINGAN',
+                  effectiveDate: `${ay.slice(0, 4)}-01-01`,
+                  status: 'ACTIVE',
+                  updatedAt: nowIso,
+                })
+              );
+            });
+          }
+        });
+        await govBatch.commit();
+      } catch (govErr) {
+        console.warn('Sync governance_assignments notice:', govErr);
+      }
 
-      // 4. Optional Sync to `makluman_tasks` tagged strictly with `academicYear: ay`
-      if (syncToMakluman) {
-        const mBatch = writeBatch(db);
-        normalizedItems
-          .filter((it) => it.assignedTeacherId && it.tahapBeban === 'BERAT')
-          .forEach((it) => {
-            const taskDocId = scopedDocId(
-              activeSchoolCode,
-              `makluman_mysg_${aySlug}_${it.kodMySG}`
+      // 3. Sync teacher workload summaries into existing personnel docs (with schoolCode)
+      try {
+        const knownPersonnelIds = new Set(personnel.map((p) => p.id).filter(Boolean));
+        const pBatch = writeBatch(db);
+        radarList.forEach((r) => {
+          if (r.teacherId && knownPersonnelIds.has(r.teacherId)) {
+            const penyelarasTitles = r.positions.map(
+              (p) => `${p.jawatanRasmi} (${p.jawatankuasaInduk})`
             );
-            const group = groupedJKCommittees.find(
-              (g) => g.indukKey === normalizeJawatankuasaIndukKey(it.jawatankuasaInduk)
+            const ahliTitles = r.ahliPositions.map(
+              (p) => `AJK ${p.jawatankuasaInduk}`
             );
-            const groupAhli = group ? group.ahliList : it.ahliList || [];
+            const sessionSummary = {
+              totalMata: r.totalMata,
+              jrMata: r.jrMata,
+              positionCount: r.positionCount,
+              ahliCount: r.ahliCount,
+              penyelarasPositions: penyelarasTitles,
+              ahliPositions: ahliTitles,
+              updatedAt: nowIso,
+            };
 
-            mBatch.set(
-              doc(db, 'makluman_tasks', taskDocId),
-              deepSanitizeFirestore({
-                id: taskDocId,
-                schoolCode: activeSchoolCode,
-                academicYear: ay,
-                title: `[Sesi ${ay}] Mesyuarat & Pelaporan ${it.jawatankuasaInduk}`,
-                category: it.pillar,
-                kodMySG: it.kodMySG,
-                jawatankuasaInduk: it.jawatankuasaInduk,
-                jawatanRasmi: it.jawatanRasmi,
-                assignedTeacherId: it.assignedTeacherId,
-                assignedTeacherName: it.assignedTeacherName,
-                ahliList: groupAhli,
-                invitedTeachers: [
-                  ...(group
-                    ? group.appointedJrTeachers.map((jr) => ({
-                        teacherId: jr.teacherId,
-                        teacherName: jr.teacherName,
-                        committeeRole: jr.jawatanRasmi,
-                      }))
-                    : []),
-                  ...groupAhli.map((a) => ({
-                    teacherId: a.teacherId,
-                    teacherName: a.teacherName,
-                    committeeRole: 'Ahli Jawatankuasa (AJK)',
-                  })),
-                ],
-                dueDate: it.customDueDate || `${ay.slice(0, 4)}-03-31`,
-                status: 'PENDING',
-                updatedAt: nowIso,
-              }),
+            const updatePayload: Record<string, any> = {
+              schoolCode: resolvedSchoolCode,
+              [`mysgBySession.${aySlug}`]: sessionSummary,
+            };
+
+            if (isCurrentSession) {
+              updatePayload.mataBebanMySG = r.totalMata;
+              updatePayload.mysgPositionCount = r.positionCount;
+              updatePayload.mysgAhliCount = r.ahliCount;
+              updatePayload.committees = [...penyelarasTitles, ...ahliTitles];
+            }
+
+            pBatch.set(
+              doc(db, 'personnel', r.teacherId),
+              deepSanitizeFirestore(updatePayload),
               { merge: true }
             );
-          });
-        await mBatch.commit().catch((e) => console.warn('Makluman sync notice:', e));
+          }
+        });
+        await pBatch.commit();
+      } catch (pErr) {
+        console.warn('Sync personnel workload radar notice:', pErr);
+      }
+
+      // 4. Optional Sync to `makluman_tasks` tagged strictly with `academicYear: ay` & `schoolCode`
+      if (syncToMakluman) {
+        try {
+          const mBatch = writeBatch(db);
+          normalizedItems
+            .filter((it) => it.assignedTeacherId && it.tahapBeban === 'BERAT')
+            .forEach((it) => {
+              const taskDocId = scopedDocId(
+                resolvedSchoolCode,
+                `makluman_mysg_${aySlug}_${it.kodMySG}`
+              );
+              const group = groupedJKCommittees.find(
+                (g) => g.indukKey === normalizeJawatankuasaIndukKey(it.jawatankuasaInduk)
+              );
+              const groupAhli = group ? group.ahliList : it.ahliList || [];
+
+              mBatch.set(
+                doc(db, 'makluman_tasks', taskDocId),
+                deepSanitizeFirestore({
+                  id: taskDocId,
+                  schoolCode: resolvedSchoolCode,
+                  academicYear: ay,
+                  title: `[Sesi ${ay}] Mesyuarat & Pelaporan ${it.jawatankuasaInduk}`,
+                  category: it.pillar,
+                  kodMySG: it.kodMySG,
+                  jawatankuasaInduk: it.jawatankuasaInduk,
+                  jawatanRasmi: it.jawatanRasmi,
+                  assignedTeacherId: it.assignedTeacherId,
+                  assignedTeacherName: it.assignedTeacherName,
+                  ahliList: groupAhli,
+                  invitedTeachers: [
+                    ...(group
+                      ? group.appointedJrTeachers.map((jr) => ({
+                          teacherId: jr.teacherId,
+                          teacherName: jr.teacherName,
+                          committeeRole: jr.jawatanRasmi,
+                        }))
+                      : []),
+                    ...groupAhli.map((a) => ({
+                      teacherId: a.teacherId,
+                      teacherName: a.teacherName,
+                      committeeRole: 'Ahli Jawatankuasa (AJK)',
+                    })),
+                  ],
+                  dueDate: it.customDueDate || `${ay.slice(0, 4)}-03-31`,
+                  status: 'PENDING',
+                  updatedAt: nowIso,
+                }),
+                { merge: true }
+              );
+            });
+          await mBatch.commit();
+        } catch (mErr) {
+          console.warn('Makluman sync notice:', mErr);
+        }
       }
 
       if (logAuditTrail) {
         await logAuditTrail(
           'UPDATE',
           3,
-          assignDocId,
+          catalogDocId,
           `Simpan & Segerak 4-Arah Katalog JR & JK MySG Sesi ${ay} (${totalPenyelarasAssigned} JR, ${groupedJKCommittees.length} JK Induk, ${totalAhliAssigned} AJK)`
-        );
+        ).catch(() => null);
       }
 
       if (onSynced) {
-        await onSynced();
+        await onSynced().catch(() => null);
       }
 
       setBanner({
         type: 'success',
-        text: `Berjaya menyimpan & menyegerakkan ${totalPenyelarasAssigned} Jawatan Rasmi (JR) & ${totalAhliAssigned} Ahli Jawatankuasa (JK) merentasi ${groupedJKCommittees.length} Jawatankuasa Induk bagi ${displaySchoolName} (Sesi ${ay})!`,
+        text: `Berjaya menyimpan & menyegerakkan ${totalPenyelarasAssigned} Jawatan Rasmi (JR) & ${totalAhliAssigned} Ahli Jawatankuasa (JK) ke school_config (${catalogDocId}) bagi ${displaySchoolName} (Sesi ${ay})!`,
       });
     } catch (err: any) {
       setBanner({

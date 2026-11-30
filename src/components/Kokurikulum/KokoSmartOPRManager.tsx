@@ -687,10 +687,13 @@ export default function KokoSmartOPRManager({
 
     async function loadMySGKoakademik() {
       try {
-        const gSnap = await getDocs(collection(db, 'school_governance'));
-        const docs = gSnap.docs.filter((d) => {
+        const cSnap = await getDocs(collection(db, 'school_config')).catch(() => null);
+        const docs = (cSnap?.docs || []).filter((d) => {
           const data = d.data() as any;
-          return belongsToSchool(data, activeSchoolCode) && data.type === 'MYSG_JAWATANKUASA_V5';
+          return (
+            belongsToSchool(data, activeSchoolCode) &&
+            (d.id.startsWith('mysg_catalog_') || data.type === 'MYSG_JAWATANKUASA_V5')
+          );
         });
         const latest = docs[docs.length - 1]?.data();
         if (latest && Array.isArray(latest.items)) {

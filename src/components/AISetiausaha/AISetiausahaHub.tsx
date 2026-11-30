@@ -2354,18 +2354,19 @@ export const AISetiausahaHub: React.FC<Props> = ({
     return list;
   }, [selectedPortfolio]);
 
-  // Load all data from Firestore (`academic_years`, `personnel`, `mysg_jawatankuasa_assignments`, `ai_setiausaha_documents`, `makluman_tasks`)
+  // Load all data from Firestore (`academic_years`, `personnel`, `school_config`, `ai_setiausaha_documents`, `makluman_tasks`)
   const loadHubData = async () => {
     setLoadingData(true);
     try {
+      const resolvedSchool = (effectiveSchoolCode || 'YCC3404').trim() || 'YCC3404';
       const aySlug = (selectedAcademicYear || '2026').replace(/\//g, '-');
-      const assignDocId = `${effectiveSchoolCode}_${aySlug}`;
-      const govDocId = scopedDocId(effectiveSchoolCode, `mysg_jawatankuasa_${aySlug}`);
+      const catalogDocId = `mysg_catalog_${resolvedSchool}_${aySlug}`;
+      const govDocId = scopedDocId(resolvedSchool, `mysg_jawatankuasa_${aySlug}`);
 
       const [yrSnap, pSnap, assignSnap, govSnap, docsSnap, maklumanSnap] = await Promise.all([
         getDocs(collection(db, 'academic_years')).catch(() => null),
         getDocs(collection(db, 'personnel')).catch(() => null),
-        getDoc(doc(db, 'mysg_jawatankuasa_assignments', assignDocId)).catch(() => null),
+        getDoc(doc(db, 'school_config', catalogDocId)).catch(() => null),
         getDoc(doc(db, 'school_governance', govDocId)).catch(() => null),
         getDocs(collection(db, 'ai_setiausaha_documents')).catch(() => null),
         getDocs(collection(db, 'makluman_tasks')).catch(() => null),

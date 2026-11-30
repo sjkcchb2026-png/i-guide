@@ -865,7 +865,7 @@ export async function resolveAcademicAccessControl(
         () => null
       ),
       getDoc(doc(db, 'school_timetables', `${cleanSchool}_${cleanYear}`)).catch(() => null),
-      getDoc(doc(db, 'mysg_jawatankuasa_assignments', `${cleanSchool}_${cleanYear}`)).catch(
+      getDoc(doc(db, 'school_config', `mysg_catalog_${cleanSchool}_${cleanYear.replace(/\//g, '-')}`)).catch(
         () => null
       ),
     ]);
@@ -881,7 +881,7 @@ export async function resolveAcademicAccessControl(
       mysgAssignments = mysgSnap.data()!.items;
     } else if (cleanYear !== '2026') {
       const mysg2026Snap = await getDoc(
-        doc(db, 'mysg_jawatankuasa_assignments', `${cleanSchool}_2026`)
+        doc(db, 'school_config', `mysg_catalog_${cleanSchool}_2026`)
       ).catch(() => null);
       if (mysg2026Snap?.exists() && Array.isArray(mysg2026Snap.data()?.items)) {
         mysgAssignments = mysg2026Snap.data()!.items;
@@ -932,7 +932,11 @@ export function useAcademicAccessControl(
 
     // Subscribe to timetable & MySG assignments for live reactivity
     const ttDocRef = doc(db, 'school_timetables', `${cleanSchool}_${cleanYear}`);
-    const mysgDocRef = doc(db, 'mysg_jawatankuasa_assignments', `${cleanSchool}_${cleanYear}`);
+    const mysgDocRef = doc(
+      db,
+      'school_config',
+      `mysg_catalog_${cleanSchool}_${cleanYear.replace(/\//g, '-')}`
+    );
 
     const unsubTimetable = onSnapshot(
       ttDocRef,
@@ -965,7 +969,7 @@ export function useAcademicAccessControl(
           setMysgAssignments(snap.data()!.items);
         } else {
           const fallback2026 = await getDoc(
-            doc(db, 'mysg_jawatankuasa_assignments', `${cleanSchool}_2026`)
+            doc(db, 'school_config', `mysg_catalog_${cleanSchool}_2026`)
           ).catch(() => null);
           if (active && fallback2026?.exists() && Array.isArray(fallback2026.data()?.items)) {
             setMysgAssignments(fallback2026.data()!.items);
