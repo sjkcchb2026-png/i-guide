@@ -406,335 +406,261 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
         </div>
       )}
 
-      {/* ================= TOP NAVIGATION BAR ================= */}
-      <header className={`print:hidden bg-slate-900 border-b border-slate-800 sticky ${isInspector ? 'top-10' : 'top-0'} z-40 shadow-xl`}>
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between h-16 sm:h-20">
-            {/* Branding */}
-            <div className="flex items-center space-x-3">
-              <div
-                className="relative group cursor-pointer"
-                onClick={() => {
-                  if (isPrincipal) {
-                    setIsLogoModalOpen(true);
-                  } else {
-                    setActiveWorkspace('dashboard');
-                  }
-                }}
-                title={isPrincipal ? 'Klik untuk Tukar Logo Sekolah (Upload / URL)' : 'Kembali ke Dashboard'}
-              >
-                <SchoolLogo className="w-10 h-10 sm:w-11 sm:h-11" src={displayLogo} schoolCode={displaySchoolCode} />
-                {isPrincipal && (
-                  <div className="absolute inset-0 bg-black/60 rounded-2xl opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity text-white">
-                    <Camera className="w-4 h-4 text-white" />
-                  </div>
-                )}
-              </div>
-              <div className="cursor-pointer" onClick={() => setActiveWorkspace('dashboard')}>
-                <div className="flex items-center gap-2">
-                  <span className="font-black text-lg sm:text-xl tracking-tight text-white flex items-center gap-1.5">
-                    iSEPADU <span className="text-blue-500 font-extrabold">AI</span>
-                  </span>
-                  <span className="hidden sm:inline-block px-2 py-0.5 text-[10px] bg-blue-950 text-blue-300 border border-blue-800/80 rounded-md font-mono font-bold">
-                    {displaySchoolCode}
-                  </span>
+      {/* ================= TOP NAVIGATION BAR (2-TIER FULL-WIDTH ARCHITECTURE) ================= */}
+      <header
+        className={`print:hidden bg-slate-900/95 backdrop-blur-md border-b border-slate-800 sticky ${
+          isInspector ? 'top-10' : 'top-0'
+        } z-40 shadow-xl`}
+      >
+        {/* ROW 1: Top Utility Bar (Left: School Branding | Right: User Name, Role Badge, Single-Line Tukar Kata Laluan & Logout) */}
+        <div className="w-full px-4 sm:px-6 lg:px-8 py-2.5 sm:py-3 flex items-center justify-between gap-4">
+          {/* Left: Branding */}
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className="relative group cursor-pointer shrink-0"
+              onClick={() => {
+                if (isPrincipal) {
+                  setIsLogoModalOpen(true);
+                } else {
+                  setActiveWorkspace('dashboard');
+                }
+              }}
+              title={
+                isPrincipal
+                  ? 'Klik untuk Tukar Logo Sekolah (Upload / URL)'
+                  : 'Kembali ke Dashboard'
+              }
+            >
+              <SchoolLogo
+                className="w-10 h-10 sm:w-11 sm:h-11"
+                src={displayLogo}
+                schoolCode={displaySchoolCode}
+              />
+              {isPrincipal && (
+                <div className="absolute inset-0 bg-black/60 rounded-2xl opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity text-white">
+                  <Camera className="w-4 h-4 text-white" />
                 </div>
-                <p className="text-[11px] text-slate-400 font-medium">
-                  {displaySchoolName}
-                  <span className="text-slate-600 mx-1.5 hidden md:inline">|</span>
-                  <span className="hidden md:inline text-slate-500">{displaySlogan}</span>
-                </p>
-              </div>
+              )}
             </div>
 
-            {/* Navigation Workspace Links */}
-            <nav className="hidden md:flex items-center space-x-1 lg:space-x-2 overflow-x-auto">
-              <button
-                onClick={() => setActiveWorkspace('dashboard')}
-                className={`flex items-center space-x-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all shrink-0 ${
-                  activeWorkspace === 'dashboard'
-                    ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
-                }`}
-              >
-                <LayoutDashboard className="w-4 h-4" />
-                <span>Dashboard</span>
-              </button>
-
-              {/* Kawalan Program (PInTaS · OPPM · PDCA) — Displayed in menu, locked when !isOppmPdcaOpen */}
-              <button
-                onClick={() => setActiveWorkspace('kawalan-program')}
-                className={`flex items-center space-x-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all shrink-0 ${
-                  activeWorkspace === 'kawalan-program'
-                    ? 'bg-amber-600 text-white shadow-lg shadow-amber-600/30'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
-                }`}
-                title="Modul OPPM & PDCA (Ditutup Sementara)"
-              >
-                <Target className="w-4 h-4 text-blue-400" />
-                <span>Kawalan Program (PInTaS · OPPM · PDCA)</span>
-                {!isOppmPdcaOpen && <Lock className="w-3.5 h-3.5 text-amber-400 ml-1" />}
-              </button>
-
-              {/* Makluman & Tugasan WhatsApp (Semua Warga Sekolah) */}
-              <button
-                onClick={() => setActiveWorkspace('makluman')}
-                className={`flex items-center space-x-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all shrink-0 ${
-                  activeWorkspace === 'makluman'
-                    ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
-                }`}
-              >
-                <Bell className="w-4 h-4 text-indigo-400" />
-                <span>Makluman</span>
-              </button>
-
-              {/* Surat Masuk (PO / Pembantu Operasi & Semua Pentadbir) */}
-              <button
-                onClick={() => setActiveWorkspace('surat-masuk')}
-                className={`flex items-center space-x-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all shrink-0 ${
-                  activeWorkspace === 'surat-masuk'
-                    ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
-                    : isAkp
-                    ? 'bg-blue-950/70 text-blue-300 border border-blue-700/60 hover:bg-blue-900/60 hover:text-white'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
-                }`}
-              >
-                <Mail className="w-4 h-4 text-blue-400" />
-                <span>Surat Masuk (PO)</span>
-              </button>
-
-              {/* AI Setiausaha (OPR SKPM, Memo, Minit PKPA & Lantikan MySG) */}
-              <button
-                onClick={() => setActiveWorkspace('ai-setiausaha')}
-                className={`flex items-center space-x-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all shrink-0 ${
-                  activeWorkspace === 'ai-setiausaha'
-                    ? 'bg-teal-600 text-white shadow-lg shadow-teal-600/30'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
-                }`}
-              >
-                <Bot className="w-4 h-4 text-teal-400" />
-                <span>AI Setiausaha</span>
-              </button>
-
-              {/* Akademik (Guru & Principal only) */}
-              {isGuru && !isAkp && (
-                <button
-                  onClick={() => setActiveWorkspace('academic')}
-                  className={`flex items-center space-x-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all shrink-0 ${
-                    activeWorkspace === 'academic'
-                      ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
-                      : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
-                  }`}
-                >
-                  <BookOpen className="w-4 h-4" />
-                  <span>Akademik</span>
-                </button>
-              )}
-
-              {/* HEM — Hal Ehwal Murid (Sahsiah Bersepadu & Taman Haiwan Kelas) */}
-              <button
-                onClick={() => setActiveWorkspace('hem')}
-                className={`flex items-center space-x-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all shrink-0 ${
-                  activeWorkspace === 'hem'
-                    ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/30'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
-                }`}
-              >
-                <HeartHandshake className="w-4 h-4 text-emerald-400" />
-                <span>HEM</span>
-              </button>
-
-              {/* Kokurikulum (Guru & Principal) */}
-              {isGuru && !isAkp && (
-                <button
-                  onClick={() => setActiveWorkspace('kokurikulum')}
-                  className={`flex items-center space-x-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all shrink-0 ${
-                    activeWorkspace === 'kokurikulum'
-                      ? 'bg-amber-600 text-white shadow-lg shadow-amber-600/30'
-                      : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
-                  }`}
-                >
-                  <Trophy className="w-4 h-4" />
-                  <span>Kokurikulum</span>
-                </button>
-              )}
-
-              {/* Kehadiran Staf (All Roles) */}
-              <button
-                onClick={() => setActiveWorkspace('attendance')}
-                className={`flex items-center space-x-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all shrink-0 ${
-                  activeWorkspace === 'attendance'
-                    ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
-                }`}
-              >
-                <Clock className="w-4 h-4" />
-                <span>Kehadiran Staf</span>
-              </button>
-
-              {/* Master Data (Guru Besar / Admin / Read-Only Inspector) */}
-              {(isPrincipal || isInspector) && (
-                <button
-                  onClick={() => setActiveWorkspace('master-data')}
-                  className={`flex items-center space-x-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all shrink-0 ${
-                    activeWorkspace === 'master-data'
-                      ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
-                      : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
-                  }`}
-                >
-                  <Database className="w-4 h-4" />
-                  <span>Master Data</span>
-                </button>
-              )}
-            </nav>
-
-            {/* Profile & Logout */}
-            <div className="flex items-center space-x-3">
-              <div className="text-right hidden sm:block">
-                <p className="text-xs font-bold text-white truncate max-w-[160px]">{currentUser.name}</p>
-                <div className="flex items-center justify-end gap-1.5 mt-0.5">
-                  <span className={`px-1.5 py-0.2 rounded text-[9px] font-black uppercase tracking-wider border ${
-                    isInspector
-                      ? 'bg-amber-500 text-slate-950 border-amber-400'
-                      : isPrincipal
-                      ? 'bg-indigo-950 text-indigo-300 border-indigo-700/60'
-                      : isAkp
-                      ? 'bg-amber-950 text-amber-300 border-amber-700/60'
-                      : 'bg-emerald-950 text-emerald-300 border-emerald-700/60'
-                  }`}>
-                    {isInspector
-                      ? 'PEGAWAI PELAWAT (BACA SAHAJA)'
-                      : currentUser.role === 'PRINCIPAL'
-                      ? 'GURU BESAR'
-                      : isAkp
-                      ? 'AKP / PO'
-                      : currentUser.category || 'GURU'}
-                  </span>
-                </div>
+            <div
+              className="cursor-pointer min-w-0"
+              onClick={() => setActiveWorkspace('dashboard')}
+            >
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-black text-lg sm:text-xl tracking-tight text-white flex items-center gap-1.5 whitespace-nowrap">
+                  iSEPADU <span className="text-blue-500 font-extrabold">AI</span>
+                </span>
+                <span className="inline-block px-2 py-0.5 text-[10px] bg-blue-950 text-blue-300 border border-blue-800/80 rounded-md font-mono font-bold whitespace-nowrap">
+                  {displaySchoolCode}
+                </span>
               </div>
-
-              {!isInspector && (
-                <button
-                  type="button"
-                  onClick={() => setIsPasswordModalOpen(true)}
-                  title="Tukar Kata Laluan (Kata Laluan Asal: 12345678)"
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-indigo-300 border border-slate-700/60 text-xs font-bold transition cursor-pointer"
-                >
-                  <Key className="w-3.5 h-3.5 text-indigo-400" />
-                  <span className="hidden md:inline">Tukar Kata Laluan</span>
-                </button>
-              )}
-
-              <button
-                onClick={onLogout}
-                title="Log Keluar"
-                className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-rose-400 transition"
-              >
-                <LogOut className="w-4 h-4" />
-              </button>
+              <p className="text-[11px] sm:text-xs text-slate-300 font-semibold truncate">
+                {displaySchoolName}
+                <span className="text-slate-600 mx-1.5 hidden md:inline">|</span>
+                <span className="hidden md:inline text-slate-400 font-normal">
+                  {displaySlogan}
+                </span>
+              </p>
             </div>
           </div>
 
-          {/* Mobile & Tablet Navigation bar */}
-          <div className="flex md:hidden border-t border-slate-800 py-2 space-x-1 overflow-x-auto">
+          {/* Right: User Profile, Role Badge, Single-Line Tukar Kata Laluan & Logout */}
+          <div className="flex items-center gap-2.5 sm:gap-3.5 shrink-0">
+            <div className="hidden sm:flex items-center gap-2.5 bg-slate-950/70 border border-slate-800/90 px-3.5 py-1.5 rounded-xl">
+              <p className="text-xs sm:text-sm font-black text-white whitespace-nowrap">
+                {currentUser.name}
+              </p>
+              <span className="text-slate-600">·</span>
+              <span
+                className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider border whitespace-nowrap ${
+                  isInspector
+                    ? 'bg-amber-500 text-slate-950 border-amber-400'
+                    : isPrincipal
+                    ? 'bg-indigo-950 text-indigo-300 border-indigo-700/60'
+                    : isAkp
+                    ? 'bg-amber-950 text-amber-300 border-amber-700/60'
+                    : 'bg-emerald-950 text-emerald-300 border-emerald-700/60'
+                }`}
+              >
+                {isInspector
+                  ? 'PEGAWAI PELAWAT (BACA SAHAJA)'
+                  : currentUser.role === 'PRINCIPAL'
+                  ? 'GURU BESAR'
+                  : isAkp
+                  ? 'AKP / PO'
+                  : currentUser.category || 'GURU'}
+              </span>
+            </div>
+
+            {!isInspector && (
+              <button
+                type="button"
+                onClick={() => setIsPasswordModalOpen(true)}
+                title="Tukar Kata Laluan (Kata Laluan Asal: 12345678)"
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-indigo-300 border border-slate-700/70 text-xs font-bold transition cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Key className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                <span className="whitespace-nowrap">Tukar Kata Laluan</span>
+              </button>
+            )}
+
+            <button
+              onClick={onLogout}
+              title="Log Keluar"
+              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-rose-400 border border-slate-700/70 transition shrink-0 cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* ROW 2: Secondary Full-Width Module Navigation Bar (No Scrollbar, Clean Pill Tabs) */}
+        <div className="w-full bg-slate-950/80 border-t border-slate-800/90 px-4 sm:px-6 lg:px-8 py-2">
+          <nav
+            aria-label="Navigasi Modul Utama"
+            className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto lg:overflow-x-visible lg:flex-wrap no-scrollbar"
+          >
+            {/* 1. Dashboard */}
             <button
               onClick={() => setActiveWorkspace('dashboard')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 ${
-                activeWorkspace === 'dashboard' ? 'bg-blue-600 text-white' : 'text-slate-400'
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                activeWorkspace === 'dashboard'
+                  ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
               }`}
             >
-              Dashboard
+              <LayoutDashboard className="w-3.5 h-3.5 shrink-0" />
+              <span>Dashboard</span>
             </button>
+
+            {/* 2. Kawalan Program (PInTaS · OPPM · PDCA) */}
             <button
               onClick={() => setActiveWorkspace('kawalan-program')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 flex items-center gap-1 ${
-                activeWorkspace === 'kawalan-program' ? 'bg-amber-600 text-white' : 'text-slate-400'
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                activeWorkspace === 'kawalan-program'
+                  ? 'bg-amber-600 text-white shadow-lg shadow-amber-600/30'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
               }`}
+              title="Modul Kawalan Program (PInTaS · OPPM · PDCA)"
             >
-              <Target className="w-3.5 h-3.5" />
-              <span>Kawalan Program (PInTaS · OPPM · PDCA)</span>
-              {!isOppmPdcaOpen && <Lock className="w-3 h-3 text-amber-400" />}
+              <Target className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+              <span>Kawalan Program</span>
+              {!isOppmPdcaOpen && <Lock className="w-3 h-3 text-amber-400 shrink-0" />}
             </button>
+
+            {/* 3. Makluman */}
             <button
               onClick={() => setActiveWorkspace('makluman')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 flex items-center gap-1 ${
-                activeWorkspace === 'makluman' ? 'bg-indigo-600 text-white' : 'text-slate-400'
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                activeWorkspace === 'makluman'
+                  ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
               }`}
             >
-              <Bell className="w-3.5 h-3.5" />
+              <Bell className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
               <span>Makluman</span>
             </button>
+
+            {/* 4. Surat Masuk (PO) */}
             <button
               onClick={() => setActiveWorkspace('surat-masuk')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 flex items-center gap-1 ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                 activeWorkspace === 'surat-masuk'
-                  ? 'bg-blue-600 text-white'
+                  ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
                   : isAkp
-                  ? 'bg-blue-950/80 text-blue-300 border border-blue-700/60'
-                  : 'text-slate-400'
+                  ? 'bg-blue-950/70 text-blue-300 border border-blue-700/60 hover:bg-blue-900/60 hover:text-white'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
               }`}
             >
-              <Mail className="w-3.5 h-3.5" />
+              <Mail className="w-3.5 h-3.5 text-blue-400 shrink-0" />
               <span>Surat Masuk (PO)</span>
             </button>
+
+            {/* 5. AI Setiausaha */}
             <button
               onClick={() => setActiveWorkspace('ai-setiausaha')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 flex items-center gap-1 ${
-                activeWorkspace === 'ai-setiausaha' ? 'bg-teal-600 text-white' : 'text-slate-400'
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                activeWorkspace === 'ai-setiausaha'
+                  ? 'bg-teal-600 text-white shadow-lg shadow-teal-600/30'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
               }`}
             >
-              <Bot className="w-3.5 h-3.5" />
+              <Bot className="w-3.5 h-3.5 text-teal-400 shrink-0" />
               <span>AI Setiausaha</span>
             </button>
+
+            {/* 6. Akademik */}
             {isGuru && !isAkp && (
               <button
                 onClick={() => setActiveWorkspace('academic')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 ${
-                  activeWorkspace === 'academic' ? 'bg-blue-600 text-white' : 'text-slate-400'
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeWorkspace === 'academic'
+                    ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
+                    : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
                 }`}
               >
-                Akademik
+                <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                <span>Akademik</span>
               </button>
             )}
+
+            {/* 7. HEM */}
             <button
               onClick={() => setActiveWorkspace('hem')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 flex items-center gap-1 ${
-                activeWorkspace === 'hem' ? 'bg-emerald-600 text-white' : 'text-slate-400'
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                activeWorkspace === 'hem'
+                  ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/30'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
               }`}
             >
-              <HeartHandshake className="w-3.5 h-3.5" />
+              <HeartHandshake className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               <span>HEM</span>
             </button>
+
+            {/* 8. Kokurikulum */}
             {isGuru && !isAkp && (
               <button
                 onClick={() => setActiveWorkspace('kokurikulum')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 ${
-                  activeWorkspace === 'kokurikulum' ? 'bg-amber-600 text-white' : 'text-slate-400'
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeWorkspace === 'kokurikulum'
+                    ? 'bg-amber-600 text-white shadow-lg shadow-amber-600/30'
+                    : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
                 }`}
               >
-                Kokurikulum
+                <Trophy className="w-3.5 h-3.5 shrink-0" />
+                <span>Kokurikulum</span>
               </button>
             )}
+
+            {/* 9. Kehadiran Staf */}
             <button
               onClick={() => setActiveWorkspace('attendance')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 ${
-                activeWorkspace === 'attendance' ? 'bg-blue-600 text-white' : 'text-slate-400'
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                activeWorkspace === 'attendance'
+                  ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
               }`}
             >
-              Kehadiran
+              <Clock className="w-3.5 h-3.5 shrink-0" />
+              <span>Kehadiran Staf</span>
             </button>
+
+            {/* 10. Master Data */}
             {(isPrincipal || isInspector) && (
               <button
                 onClick={() => setActiveWorkspace('master-data')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 ${
-                  activeWorkspace === 'master-data' ? 'bg-indigo-600 text-white' : 'text-slate-400'
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeWorkspace === 'master-data'
+                    ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
+                    : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
                 }`}
               >
-                Master Data
+                <Database className="w-3.5 h-3.5 shrink-0" />
+                <span>Master Data</span>
               </button>
             )}
-          </div>
+          </nav>
         </div>
       </header>
 
