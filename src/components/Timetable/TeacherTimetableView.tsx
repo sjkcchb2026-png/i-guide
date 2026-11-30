@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import {
+  DayOfWeek,
   DAYS_OF_WEEK,
   ScheduleGrid,
 } from './types';
@@ -13,9 +14,136 @@ import {
   formatPenggalSesi,
   getDesignatedPemulihanTeacherCode,
 } from '../../utils/lampiranData';
+import {
+  PrasekolahTimeBlock,
+  PrasekolahTimetableDoc,
+} from '../../utils/prasekolahTimetable';
 import { exportSingleTeacherToExcel } from '../../utils/timetableExport';
 import { Printer, FileSpreadsheet, Download } from 'lucide-react';
 import { useSchoolTenant } from '../../contexts/SchoolTenantContext';
+
+interface TeacherPrasekolahSummary {
+  hasBlocks: boolean;
+  isDesignatedPraTeacher: boolean;
+  className: string;
+  ppmName: string;
+  blocksByDay: Record<DayOfWeek, PrasekolahTimeBlock[]>;
+  dailyLoads: Record<DayOfWeek, number>;
+  totalWaktu: number;
+  totalMinit: number;
+  analysisRows: Array<{
+    bil: number;
+    activityName: string;
+    learningArea: string;
+    bilWaktu: number;
+    minit: number;
+  }>;
+}
+
+function doesPraTeacherMatch(rawCode: string | undefined, targetUpper: string): boolean {
+  if (!rawCode || !targetUpper) return false;
+  return rawCode
+    .toUpperCase()
+    .split(/[/,&+]/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .includes(targetUpper);
+}
+
+function buildTeacherPrasekolahSummary(
+  prasekolahDoc: PrasekolahTimetableDoc | null | undefined,
+  teacherCode: string
+): TeacherPrasekolahSummary {
+  const targetUpper = (teacherCode || '').trim().toUpperCase();
+  const emptyDays: Record<DayOfWeek, PrasekolahTimeBlock[]> = {
+    ISNIN: [],
+    SELASA: [],
+    RABU: [],
+    KHAMIS: [],
+    JUMAAT: [],
+  };
+  const dailyLoads: Record<DayOfWeek, number> = {
+    ISNIN: 0,
+    SELASA: 0,
+    RABU: 0,
+    KHAMIS: 0,
+    JUMAAT: 0,
+  };
+
+  if (!prasekolahDoc || !targetUpper) {
+    return {
+      hasBlocks: false,
+      isDesignatedPraTeacher: false,
+      className: 'Prasekolah',
+      ppmName: '',
+      blocksByDay: emptyDays,
+      dailyLoads,
+      totalWaktu: 0,
+      totalMinit: 0,
+      analysisRows: [],
+    };
+  }
+
+  const designatedUpper = (prasekolahDoc.guruPrasekolahCode || '').trim().toUpperCase();
+  const isDesignatedPraTeacher = Boolean(designatedUpper && designatedUpper === targetUpper);
+  const grouped = new Map<string, { activityName: string; learningArea: string; bilWaktu: number; minit: number }>();
+
+  let hasBlocks = false;
+  let totalWaktu = 0;
+  let totalMinit = 0;
+
+  DAYS_OF_WEEK.forEach((day) => {
+    const dayBlocks = prasekolahDoc.blocks?.[day] || [];
+    dayBlocks.forEach((block) => {
+      const effectiveTeacher = (block.teacherCode || prasekolahDoc.guruPrasekolahCode || '').trim();
+      if (!doesPraTeacherMatch(effectiveTeacher, targetUpper)) return;
+      hasBlocks = true;
+      emptyDays[day].push(block);
+
+      if (!block.isRecess && block.requiresRelief !== false) {
+        const w = block.periodEquivalent ?? 1;
+        const mins = Math.max(0, (block.endMinutes || 0) - (block.startMinutes || 0)) || Math.round(w * 30);
+        dailyLoads[day] += w;
+        totalWaktu += w;
+        totalMinit += mins;
+
+        const key = `${block.learningArea}__${block.activityName}`;
+        const prev = grouped.get(key);
+        if (prev) {
+          prev.bilWaktu += w;
+          prev.minit += mins;
+        } else {
+          grouped.set(key, {
+            activityName: block.activityName,
+            learningArea: block.learningArea || 'Tunjang Prasekolah',
+            bilWaktu: w,
+            minit: mins,
+          });
+        }
+      }
+    });
+  });
+
+  const analysisRows = Array.from(grouped.values()).map((r, idx) => ({
+    bil: idx + 1,
+    activityName: r.activityName,
+    learningArea: r.learningArea,
+    bilWaktu: Math.round(r.bilWaktu * 10) / 10,
+    minit: r.minit,
+  }));
+
+  return {
+    hasBlocks,
+    isDesignatedPraTeacher,
+    className: prasekolahDoc.className || 'Prasekolah',
+    ppmName: prasekolahDoc.ppmName || '',
+    blocksByDay: emptyDays,
+    dailyLoads,
+    totalWaktu: Math.round(totalWaktu * 10) / 10,
+    totalMinit,
+    analysisRows,
+  };
+}
 
 interface LampiranBPrintableSheetProps {
   schedule: ScheduleGrid;
@@ -23,6 +151,7 @@ interface LampiranBPrintableSheetProps {
   teacher: TeacherDirectoryEntry;
   schoolName: string;
   guruPemulihanCode?: string;
+  prasekolahDoc?: PrasekolahTimetableDoc | null;
   kemaskiniDate?: string;
   pageBreakClass?: string;
 }
@@ -33,6 +162,7 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
   teacher,
   schoolName,
   guruPemulihanCode,
+  prasekolahDoc = null,
   kemaskiniDate = formatKemaskiniDate(),
   pageBreakClass = '',
 }) => {
@@ -40,6 +170,22 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
     () => buildTeacherOptionAMatrix(schedule, teacher.code, academicYear, guruPemulihanCode),
     [schedule, teacher.code, academicYear, guruPemulihanCode]
   );
+
+  const praSummary = useMemo(
+    () => buildTeacherPrasekolahSummary(prasekolahDoc, teacher.code),
+    [prasekolahDoc, teacher.code]
+  );
+
+  const combinedTaughtGradesLabel = useMemo(() => {
+    if (!praSummary.hasBlocks) return bundle.taughtGradesLabel;
+    const base = (bundle.taughtGradesLabel || '').trim();
+    if (!base || base === '-' || base.toLowerCase() === 'tiada') {
+      return praSummary.className;
+    }
+    return `${base}, ${praSummary.className}`;
+  }, [bundle.taughtGradesLabel, praSummary]);
+
+  const showMainstreamGrid = !praSummary.hasBlocks || bundle.totalWaktu > 0;
 
   return (
     <div
@@ -49,7 +195,7 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
       <div className="flex items-center justify-between text-[11px] font-bold mb-1.5">
         <span className="text-black">Kemaskini : {kemaskiniDate}</span>
         <span className="font-extrabold text-[13px]" style={{ color: '#1D4ED8' }}>
-          Lampiran B
+          Lampiran B{praSummary.hasBlocks && !showMainstreamGrid ? ' · Prasekolah' : ''}
         </span>
       </div>
 
@@ -70,6 +216,7 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
           <span className="uppercase font-black">
             {teacher.name} ({teacher.code})
             {teacher.isGuruPemulihan ? ' · GURU PEMULIHAN KHAS' : ''}
+            {praSummary.isDesignatedPraTeacher ? ' · GURU PRASEKOLAH' : ''}
           </span>
         </div>
         <div className="border-b border-dotted border-black pb-0.5 flex items-baseline gap-1.5">
@@ -78,7 +225,7 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
         </div>
         <div className="border-b border-dotted border-black pb-0.5 flex items-baseline gap-1.5">
           <span className="uppercase shrink-0">KELAS/TAHUN DIAJAR :</span>
-          <span className="font-black">{bundle.taughtGradesLabel}</span>
+          <span className="font-black">{combinedTaughtGradesLabel}</span>
         </div>
         <div className="border-b border-dotted border-black pb-0.5 flex items-baseline gap-1.5">
           <span className="uppercase shrink-0">SEKOLAH :</span>
@@ -86,7 +233,8 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
         </div>
       </div>
 
-      {/* Option A 12-Column Double-Bordered Timetable Grid */}
+      {/* Option A 12-Column Double-Bordered Timetable Grid (Mainstream T1-T6) */}
+      {showMainstreamGrid && (
       <div className="overflow-x-auto">
         <table className="w-full kpm-double-table text-center text-[10px] table-fixed">
           <thead>
@@ -270,9 +418,81 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
                 })}
               </tr>
             ))}
-          </tbody>
-        </table>
-      </div>
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Dedicated Prasekolah Timetable Section (07:30 - 11:30) when teacher has Prasekolah blocks */}
+      {praSummary.hasBlocks && (
+        <div className="mt-4">
+          <div className="flex items-center justify-between mb-1.5">
+            <h3
+              className="text-[11px] font-black uppercase tracking-wide"
+              style={{ color: '#0F766E' }}
+            >
+              JADUAL WAKTU PRASEKOLAH ({praSummary.className.toUpperCase()} · {prasekolahDoc?.sessionStart || '07:30'} – {prasekolahDoc?.sessionEnd || '11:30'})
+            </h3>
+            {praSummary.ppmName && (
+              <span className="text-[10px] font-bold text-slate-700">
+                PPM: {praSummary.ppmName}
+              </span>
+            )}
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full kpm-double-table text-left text-[10px]">
+              <thead>
+                <tr style={{ backgroundColor: '#CCFBF1' }}>
+                  <th className="py-1.5 px-2 font-black text-black uppercase w-24">Hari</th>
+                  <th className="py-1.5 px-2 font-black text-black uppercase">Slot Masa &amp; Aktiviti PdP Prasekolah</th>
+                </tr>
+              </thead>
+              <tbody>
+                {DAYS_OF_WEEK.map((day) => {
+                  const blocks = praSummary.blocksByDay[day] || [];
+                  return (
+                    <tr key={`pra_row_${day}`}>
+                      <td
+                        className="py-1.5 px-2 font-black text-[10px] text-black align-top"
+                        style={{ backgroundColor: '#F8FAFC' }}
+                      >
+                        {day}
+                      </td>
+                      <td className="py-1.5 px-2">
+                        {blocks.length === 0 ? (
+                          <span className="text-slate-400 italic">Tiada slot Prasekolah</span>
+                        ) : (
+                          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-1.5">
+                            {blocks.map((blk) => (
+                              <div
+                                key={blk.id}
+                                className="p-1.5 rounded border border-slate-300 text-center"
+                                style={{
+                                  backgroundColor: blk.isRecess ? '#B8CCE4' : '#F0FDFA',
+                                }}
+                              >
+                                <div className="font-black text-[9px] text-black">
+                                  {blk.startTime}–{blk.endTime}
+                                </div>
+                                <div className="font-bold text-[9px] text-black leading-tight mt-0.5">
+                                  {blk.activityName}
+                                </div>
+                                <div className="text-[8px] text-slate-700 leading-tight mt-0.5">
+                                  {blk.isRecess ? 'Rehat (PPM)' : blk.learningArea}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Bottom Analysis & Signature Grid */}
       <div className="mt-4 grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
@@ -296,7 +516,7 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
                   className="py-1 px-2 font-black text-left"
                   style={{ color: '#CC00CC' }}
                 >
-                  Mata Pelajaran
+                  Mata Pelajaran / Tunjang
                 </th>
                 <th
                   className="py-1 px-2 font-black text-center w-24"
@@ -319,22 +539,37 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
               </tr>
             </thead>
             <tbody>
-              {bundle.analysisRows.length === 0 ? (
+              {bundle.analysisRows.length === 0 && praSummary.analysisRows.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="py-3 text-center text-slate-500 italic">
                     Tiada waktu mengajar dijadualkan untuk guru ini.
                   </td>
                 </tr>
               ) : (
-                bundle.analysisRows.map((row) => (
-                  <tr key={`${row.grade}_${row.subjectCode}`}>
-                    <td className="py-1 px-2 text-center font-bold">{row.bil}</td>
-                    <td className="py-1 px-2 text-left font-bold">{row.mataPelajaranLabel}</td>
-                    <td className="py-1 px-2 text-center font-semibold">{row.kelasLabel}</td>
-                    <td className="py-1 px-2 text-center font-black">{row.bilWaktu}</td>
-                    <td className="py-1 px-2 text-center font-black">{row.minit}</td>
-                  </tr>
-                ))
+                <>
+                  {bundle.analysisRows.map((row) => (
+                    <tr key={`${row.grade}_${row.subjectCode}`}>
+                      <td className="py-1 px-2 text-center font-bold">{row.bil}</td>
+                      <td className="py-1 px-2 text-left font-bold">{row.mataPelajaranLabel}</td>
+                      <td className="py-1 px-2 text-center font-semibold">{row.kelasLabel}</td>
+                      <td className="py-1 px-2 text-center font-black">{row.bilWaktu}</td>
+                      <td className="py-1 px-2 text-center font-black">{row.minit}</td>
+                    </tr>
+                  ))}
+                  {praSummary.analysisRows.map((row, idx) => (
+                    <tr key={`pra_ana_${idx}`} style={{ backgroundColor: '#F0FDFA' }}>
+                      <td className="py-1 px-2 text-center font-bold">
+                        {bundle.analysisRows.length + row.bil}
+                      </td>
+                      <td className="py-1 px-2 text-left font-bold">
+                        {row.activityName} ({row.learningArea})
+                      </td>
+                      <td className="py-1 px-2 text-center font-semibold">{praSummary.className}</td>
+                      <td className="py-1 px-2 text-center font-black">{row.bilWaktu}</td>
+                      <td className="py-1 px-2 text-center font-black">{row.minit}</td>
+                    </tr>
+                  ))}
+                </>
               )}
             </tbody>
             <tfoot>
@@ -343,10 +578,10 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
                   JUMLAH
                 </td>
                 <td className="py-1.5 px-2 text-center font-black text-black">
-                  {bundle.totalWaktu}
+                  {Math.round((bundle.totalWaktu + praSummary.totalWaktu) * 10) / 10}
                 </td>
                 <td className="py-1.5 px-2 text-center font-black text-black">
-                  {bundle.totalMinit}
+                  {bundle.totalMinit + praSummary.totalMinit}
                 </td>
               </tr>
             </tfoot>
@@ -385,6 +620,7 @@ interface TeacherTimetableViewProps {
   lockedTeacherCode?: string;
   classTeachers?: Record<number, string>;
   matrixData?: SubjectAllocationRow[];
+  prasekolahDoc?: PrasekolahTimetableDoc | null;
   onExportAllExcel?: () => void;
   onBulkPrintPdf?: () => void;
 }
@@ -400,6 +636,7 @@ export const TeacherTimetableView: React.FC<TeacherTimetableViewProps> = ({
   lockedTeacherCode,
   classTeachers = {},
   matrixData = [],
+  prasekolahDoc = null,
   onExportAllExcel,
   onBulkPrintPdf,
 }) => {
@@ -446,8 +683,30 @@ export const TeacherTimetableView: React.FC<TeacherTimetableViewProps> = ({
         daysOver8: 0,
       };
     }
-    return buildTeacherOptionAMatrix(schedule, selectedTeacher.code, academicYear, guruPemulihanCode);
-  }, [schedule, selectedTeacher, academicYear, guruPemulihanCode]);
+    const mainstream = buildTeacherOptionAMatrix(
+      schedule,
+      selectedTeacher.code,
+      academicYear,
+      guruPemulihanCode
+    );
+    const pra = buildTeacherPrasekolahSummary(prasekolahDoc, selectedTeacher.code);
+    const combinedDaily = {
+      ISNIN: mainstream.daily.ISNIN + pra.dailyLoads.ISNIN,
+      SELASA: mainstream.daily.SELASA + pra.dailyLoads.SELASA,
+      RABU: mainstream.daily.RABU + pra.dailyLoads.RABU,
+      KHAMIS: mainstream.daily.KHAMIS + pra.dailyLoads.KHAMIS,
+      JUMAAT: mainstream.daily.JUMAAT + pra.dailyLoads.JUMAAT,
+    };
+    const combinedTotal = Math.round((mainstream.totalWaktu + pra.totalWaktu) * 10) / 10;
+    const combinedDaysOver7 = DAYS_OF_WEEK.filter((d) => combinedDaily[d] > 7.01).length;
+    const combinedDaysOver8 = DAYS_OF_WEEK.filter((d) => combinedDaily[d] > 8.01).length;
+    return {
+      daily: combinedDaily,
+      totalWaktu: combinedTotal,
+      daysOver7: combinedDaysOver7,
+      daysOver8: combinedDaysOver8,
+    };
+  }, [schedule, selectedTeacher, academicYear, guruPemulihanCode, prasekolahDoc]);
 
   const isOptimal = workloads.totalWaktu >= 22 && workloads.totalWaktu <= 33;
   const isOverload = workloads.totalWaktu > 35;
@@ -547,11 +806,19 @@ export const TeacherTimetableView: React.FC<TeacherTimetableViewProps> = ({
               onChange={(e) => setSelectedTeacherCode(e.target.value)}
               className="px-3.5 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs font-bold text-white outline-none focus:border-blue-500 cursor-pointer max-w-xs"
             >
-              {teacherMapping.list.map((t, idx) => (
-                <option key={`${t.code}_${t.id}_${idx}`} value={t.code}>
-                  [{t.num}] {t.code} - {t.name}
-                </option>
-              ))}
+              {teacherMapping.list.map((t, idx) => {
+                const isPraTeacher =
+                  Boolean(
+                    prasekolahDoc?.guruPrasekolahCode &&
+                      t.code.toUpperCase() === prasekolahDoc.guruPrasekolahCode.trim().toUpperCase()
+                  );
+                return (
+                  <option key={`${t.code}_${t.id}_${idx}`} value={t.code}>
+                    [{t.num}] {t.code} - {t.name}
+                    {isPraTeacher ? ' · [Prasekolah]' : ''}
+                  </option>
+                );
+              })}
             </select>
           )}
 
@@ -608,6 +875,7 @@ export const TeacherTimetableView: React.FC<TeacherTimetableViewProps> = ({
           teacher={selectedTeacher}
           schoolName={schoolName}
           guruPemulihanCode={guruPemulihanCode}
+          prasekolahDoc={prasekolahDoc}
         />
       )}
     </div>

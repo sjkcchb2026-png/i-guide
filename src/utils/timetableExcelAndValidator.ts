@@ -44,7 +44,12 @@ export const STANDARD_BELL_TIMINGS: Array<{
 
 export interface ConsecutiveValidationIssue {
   id: string;
-  type: 'SN_AM_DISTRIBUTION' | 'SN_AM_SPLIT_REHAT' | 'BC_TRIPLE_SPLIT' | 'CONSECUTIVE_5_FATIGUE';
+  type:
+    | 'SN_AM_DISTRIBUTION'
+    | 'SN_AM_SPLIT_REHAT'
+    | 'BC_TRIPLE_SPLIT'
+    | 'CROSS_RECESS_SPLIT'
+    | 'CONSECUTIVE_5_FATIGUE';
   severity: 'ERROR' | 'WARNING';
   grade?: number;
   day?: DayOfWeek;
@@ -60,9 +65,11 @@ export interface ConsecutiveValidationIssue {
 export interface ConsecutiveFatigueAuditResult {
   snAmIssues: ConsecutiveValidationIssue[];
   bcIssues: ConsecutiveValidationIssue[];
+  crossRecessIssues: ConsecutiveValidationIssue[];
   consecutiveFiveWarnings: ConsecutiveValidationIssue[];
   allIssues: ConsecutiveValidationIssue[];
   consecutiveFiveCellKeys: Set<string>; // `${grade}_${day}_${slotId}`
+  crossRecessCellKeys: Set<string>; // `${grade}_${day}_${slotId}`
   consecutiveFiveTeachersByDay: Record<
     DayOfWeek,
     Array<{
@@ -74,93 +81,12 @@ export interface ConsecutiveFatigueAuditResult {
   >;
   isSnAmCompliant: boolean;
   isBcCompliant: boolean;
+  isNoCrossRecessCompliant: boolean;
   isFatigueFree: boolean;
 }
 
 const PRE_REHAT_SLOTS = ['W1', 'W2', 'W3', 'W4', 'W5'];
 const POST_REHAT_SLOTS = ['W6', 'W7', 'W8', 'W9', 'W10'];
-
-function slotToLogicalPeriodIndex(grade: number, slotId: string, academicYear: string): number | null {
-  const isKP2027T1 = grade === 1 && (!academicYear || parseInt(academicYear, 10) >= 2027);
-  const upper = (slotId || '').trim().toUpperCase();
-  if (upper === 'W1') return 1;
-  if (upper === 'W2') return 2;
-  if (upper === 'W3') return 3;
-  if (upper === 'W4') return 4;
-  if (upper === 'W5') return isKP2027T1 ? 6 : 5;
-  if (upper === 'PKAR') return isKP2027T1 ? 5 : null;
-  if (upper === 'W6') return isKP2027T1 ? 7 : 6;
-  if (upper === 'W7') return isKP2027T1 ? 8 : 7;
-  if (upper === 'W8') return isKP2027T1 ? 9 : 8;
-  if (upper === 'W9') return isKP2027T1 ? 10 : 9;
-  if (upper === 'W10') return isKP2027T1 ? 11 : 10;
-  if (upper === 'W11') return 11;
-  return null;
-}
-
-/**
- * Groups sorted slot indices (1..5 pre-rehat, 6..10 post-rehat) into contiguous blocks
- * within the same half-day (never merging across Rehat between 5 and 6).
- */
-function groupIntoHalfDayBlocks(
-  entries: Array<{ slotId: string; periodNum: number }>
-): Array<{
-  half: 'PRE_REHAT' | 'POST_REHAT' | 'KLINIK';
-  isContiguous: boolean;
-  periodNums: number[];
-  slotIds: string[];
-}> {
-  const pre = entries
-    .filter((e) => e.periodNum >= 1 && e.periodNum <= 5)
-    .sort((a, b) => a.periodNum - b.periodNum);
-  const post = entries
-    .filter((e) => e.periodNum >= 6 && e.periodNum <= 10)
-    .sort((a, b) => a.periodNum - b.periodNum);
-  const klinik = entries
-    .filter((e) => e.periodNum === 11)
-    .sort((a, b) => a.periodNum - b.periodNum);
-
-  const result: Array<{
-    half: 'PRE_REHAT' | 'POST_REHAT' | 'KLINIK';
-    isContiguous: boolean;
-    periodNums: number[];
-    slotIds: string[];
-  }> = [];
-
-  const checkContiguous = (nums: number[]): boolean => {
-    for (let i = 1; i < nums.length; i++) {
-      if (nums[i] - nums[i - 1] !== 1) return false;
-    }
-    return true;
-  };
-
-  if (pre.length > 0) {
-    result.push({
-      half: 'PRE_REHAT',
-      isContiguous: checkContiguous(pre.map((p) => p.periodNum)),
-      periodNums: pre.map((p) => p.periodNum),
-      slotIds: pre.map((p) => p.slotId),
-    });
-  }
-  if (post.length > 0) {
-    result.push({
-      half: 'POST_REHAT',
-      isContiguous: checkContiguous(post.map((p) => p.periodNum)),
-      periodNums: post.map((p) => p.periodNum),
-      slotIds: post.map((p) => p.slotId),
-    });
-  }
-  if (klinik.length > 0) {
-    result.push({
-      half: 'KLINIK',
-      isContiguous: true,
-      periodNums: klinik.map((p) => p.periodNum),
-      slotIds: klinik.map((p) => p.slotId),
-    });
-  }
-
-  return result;
-}
 
 /**
  * Runs the SKAS 3.1.3.1 Consecutive & Anti-Fatigue Validator on the Master Timetable:
@@ -178,8 +104,10 @@ export function validateScheduleConsecutiveAndFatigue(
 ): ConsecutiveFatigueAuditResult {
   const snAmIssues: ConsecutiveValidationIssue[] = [];
   const bcIssues: ConsecutiveValidationIssue[] = [];
+  const crossRecessIssues: ConsecutiveValidationIssue[] = [];
   const consecutiveFiveWarnings: ConsecutiveValidationIssue[] = [];
   const consecutiveFiveCellKeys = new Set<string>();
+  const crossRecessCellKeys = new Set<string>();
   const teacherNameMap = new Map(teacherList.map((t) => [t.code.toUpperCase(), t.name]));
 
   const consecutiveFiveTeachersByDay: ConsecutiveFatigueAuditResult['consecutiveFiveTeachersByDay'] = {
@@ -191,30 +119,74 @@ export function validateScheduleConsecutiveAndFatigue(
   };
 
   // ---------------------------------------------------------------------------
-  // 1 & 2. Check SN / AM and BC per Class (Tahun 1 – Tahun 6)
+  // 0. Universal Cross-Recess Partition Audit across ALL subjects (T.1 - T.6)
+  // ---------------------------------------------------------------------------
+  [1, 2, 3, 4, 5, 6].forEach((grade) => {
+    DAYS_OF_WEEK.forEach((day) => {
+      const regSlots = getGradeDaySlots(grade, day, academicYear).filter(
+        (gs) => !gs.isRecess && gs.slotId !== 'PKAR' && gs.slotId !== 'MEMBACA' && gs.slotId !== 'TASMIK'
+      );
+      const subSlotsMap = new Map<
+        string,
+        Array<{ slotId: string; isPre: boolean; regIdx: number }>
+      >();
+      regSlots.forEach((gs, regIdx) => {
+        const cell = schedule[grade]?.[day]?.[gs.slotId];
+        if (!cell || !cell.subjectCode) return;
+        const sCode = cell.subjectCode.trim().toUpperCase();
+        if (sCode === 'PN' || sCode === 'TASMIK' || sCode === 'TAS' || sCode === 'MEMBACA') return;
+        const arr = subSlotsMap.get(sCode) || [];
+        arr.push({ slotId: gs.slotId, isPre: gs.endMinutes <= 585, regIdx });
+        subSlotsMap.set(sCode, arr);
+      });
+
+      subSlotsMap.forEach((entries, sCode) => {
+        if (entries.length < 2) return;
+        const hasPre = entries.some((e) => e.isPre);
+        const hasPost = entries.some((e) => !e.isPre);
+        if (hasPre && hasPost) {
+          entries.forEach((e) => crossRecessCellKeys.add(`${grade}_${day}_${e.slotId}`));
+          crossRecessIssues.push({
+            id: `cross_recess_${grade}_${day}_${sCode}`,
+            type: 'CROSS_RECESS_SPLIT',
+            severity: 'ERROR',
+            grade,
+            day,
+            subjectCode: sCode,
+            slotIds: entries.map((e) => e.slotId),
+            title: `${sCode} Tahun ${grade} (${day}) Terpecah Merentasi Rehat`,
+            message: `${sCode} bagi Tahun ${grade} pada hari ${day} (${entries
+              .map((e) => e.slotId)
+              .join(', ')}) terbahagi merentasi waktu Rehat. Semua blok 2/3 waktu wajib berada dalam separuh hari yang sama.`,
+          });
+        }
+      });
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 1 & 2. Check SN / AM and BC per Class (Tahun 1 – Tahun 6) using true half-day slots
   // ---------------------------------------------------------------------------
   [1, 2, 3, 4, 5, 6].forEach((grade) => {
     (['SN', 'AM'] as const).forEach((targetSubj) => {
       const dayEntries: Array<{
         day: DayOfWeek;
-        slots: Array<{ slotId: string; periodNum: number }>;
+        slots: Array<{ slotId: string; isPre: boolean; regIdx: number }>;
       }> = [];
       let totalWeeklyCount = 0;
 
       DAYS_OF_WEEK.forEach((day) => {
-        const gradeSlots = getGradeDaySlots(grade, day, academicYear);
-        const matched: Array<{ slotId: string; periodNum: number }> = [];
-        gradeSlots.forEach((gs) => {
-          if (gs.isRecess) return;
+        const regSlots = getGradeDaySlots(grade, day, academicYear).filter(
+          (gs) => !gs.isRecess && gs.slotId !== 'PKAR' && gs.slotId !== 'MEMBACA' && gs.slotId !== 'TASMIK'
+        );
+        const matched: Array<{ slotId: string; isPre: boolean; regIdx: number }> = [];
+        regSlots.forEach((gs, regIdx) => {
           const cell = schedule[grade]?.[day]?.[gs.slotId];
           if (!cell || !cell.subjectCode) return;
           const sCode = cell.subjectCode.trim().toUpperCase();
           if (sCode === targetSubj) {
-            const pNum = slotToLogicalPeriodIndex(grade, gs.slotId, academicYear);
-            if (pNum !== null && pNum >= 1 && pNum <= 10) {
-              matched.push({ slotId: gs.slotId, periodNum: pNum });
-              totalWeeklyCount++;
-            }
+            matched.push({ slotId: gs.slotId, isPre: gs.endMinutes <= 585, regIdx });
+            totalWeeklyCount++;
           }
         });
         if (matched.length > 0) {
@@ -226,9 +198,11 @@ export function validateScheduleConsecutiveAndFatigue(
 
       // Check each day's SN/AM block for contiguity and Rehat crossing
       dayEntries.forEach(({ day, slots }) => {
-        const halfBlocks = groupIntoHalfDayBlocks(slots);
+        const hasPre = slots.some((s) => s.isPre);
+        const hasPost = slots.some((s) => !s.isPre);
+        const isContiguous = slots.every((s, idx) => idx === 0 || s.regIdx - slots[idx - 1].regIdx === 1);
         if (slots.length === 3) {
-          if (halfBlocks.length > 1) {
+          if (hasPre && hasPost) {
             snAmIssues.push({
               id: `sn_rehat_${grade}_${day}_${targetSubj}`,
               type: 'SN_AM_SPLIT_REHAT',
@@ -240,9 +214,9 @@ export function validateScheduleConsecutiveAndFatigue(
               title: `${targetSubj} Tahun ${grade} (${day}) Terputus Merentasi Rehat`,
               message: `Blok 3 waktu ${targetSubj} bagi Tahun ${grade} pada hari ${day} (${slots
                 .map((s) => s.slotId)
-                .join(', ')}) terpisah merentasi waktu Rehat (09:40–10:10). 3 waktu ${targetSubj} mesti berturutan dalam separuh hari yang sama.`,
+                .join(', ')}) terpisah merentasi waktu Rehat. 3 waktu ${targetSubj} mesti berturutan dalam separuh hari yang sama.`,
             });
-          } else if (!halfBlocks[0]?.isContiguous) {
+          } else if (!isContiguous) {
             snAmIssues.push({
               id: `sn_noncontig_${grade}_${day}_${targetSubj}`,
               type: 'SN_AM_SPLIT_REHAT',
@@ -258,11 +232,11 @@ export function validateScheduleConsecutiveAndFatigue(
             });
           }
         } else if (slots.length === 2) {
-          if (halfBlocks.length > 1 || !halfBlocks[0]?.isContiguous) {
+          if ((hasPre && hasPost) || !isContiguous) {
             snAmIssues.push({
               id: `sn_double_split_${grade}_${day}_${targetSubj}`,
               type: 'SN_AM_SPLIT_REHAT',
-              severity: 'WARNING',
+              severity: 'ERROR',
               grade,
               day,
               subjectCode: targetSubj,
@@ -276,7 +250,7 @@ export function validateScheduleConsecutiveAndFatigue(
         }
       });
 
-      // If total weekly SN/AM periods == 5, verify 2 + 3 distribution
+      // If total weekly SN/AM periods == 5, verify strict [3, 2] distribution
       if (totalWeeklyCount === 5) {
         const counts = dayEntries.map((d) => d.slots.length).sort((a, b) => a - b);
         const isTwoPlusThree = counts.length === 2 && counts[0] === 2 && counts[1] === 3;
@@ -284,14 +258,14 @@ export function validateScheduleConsecutiveAndFatigue(
           snAmIssues.push({
             id: `sn_dist_${grade}_${targetSubj}`,
             type: 'SN_AM_DISTRIBUTION',
-            severity: 'WARNING',
+            severity: 'ERROR',
             grade,
             subjectCode: targetSubj,
             slotIds: dayEntries.flatMap((d) => d.slots.map((s) => s.slotId)),
-            title: `Taburan ${targetSubj} Tahun ${grade} Bukan 2+3 Waktu`,
+            title: `Taburan ${targetSubj} Tahun ${grade} Bukan 3+2 Waktu`,
             message: `${targetSubj} Tahun ${grade} mempunyai 5 waktu seminggu dengan taburan [${dayEntries
               .map((d) => `${d.day}:${d.slots.length}w`)
-              .join(', ')}]. Disyorkan taburan 2 waktu + 3 waktu (3 waktu berturutan tanpa merentasi Rehat).`,
+              .join(', ')}]. Wajib taburan 1 kumpulan 3 waktu + 1 kumpulan 2 waktu pada 2 hari berlainan.`,
           });
         }
       }
@@ -299,23 +273,23 @@ export function validateScheduleConsecutiveAndFatigue(
 
     // Check Bahasa Cina (BC) 3-period combinations
     DAYS_OF_WEEK.forEach((day) => {
-      const gradeSlots = getGradeDaySlots(grade, day, academicYear);
-      const bcSlots: Array<{ slotId: string; periodNum: number }> = [];
-      gradeSlots.forEach((gs) => {
-        if (gs.isRecess) return;
+      const regSlots = getGradeDaySlots(grade, day, academicYear).filter(
+        (gs) => !gs.isRecess && gs.slotId !== 'PKAR' && gs.slotId !== 'MEMBACA' && gs.slotId !== 'TASMIK'
+      );
+      const bcSlots: Array<{ slotId: string; isPre: boolean; regIdx: number }> = [];
+      regSlots.forEach((gs, regIdx) => {
         const cell = schedule[grade]?.[day]?.[gs.slotId];
         if (!cell || !cell.subjectCode) return;
         if (cell.subjectCode.trim().toUpperCase() === 'BC') {
-          const pNum = slotToLogicalPeriodIndex(grade, gs.slotId, academicYear);
-          if (pNum !== null && pNum >= 1 && pNum <= 10) {
-            bcSlots.push({ slotId: gs.slotId, periodNum: pNum });
-          }
+          bcSlots.push({ slotId: gs.slotId, isPre: gs.endMinutes <= 585, regIdx });
         }
       });
 
       if (bcSlots.length === 3) {
-        const halfBlocks = groupIntoHalfDayBlocks(bcSlots);
-        if (halfBlocks.length > 1) {
+        const hasPre = bcSlots.some((s) => s.isPre);
+        const hasPost = bcSlots.some((s) => !s.isPre);
+        const isContiguous = bcSlots.every((s, idx) => idx === 0 || s.regIdx - bcSlots[idx - 1].regIdx === 1);
+        if (hasPre && hasPost) {
           bcIssues.push({
             id: `bc_rehat_${grade}_${day}`,
             type: 'BC_TRIPLE_SPLIT',
@@ -327,13 +301,13 @@ export function validateScheduleConsecutiveAndFatigue(
             title: `Bahasa Cina (BC) Tahun ${grade} (${day}) Terpisah Merentasi Rehat`,
             message: `Kombinasi 3 waktu BC bagi Tahun ${grade} pada hari ${day} (${bcSlots
               .map((s) => s.slotId)
-              .join(', ')}) terpecah merentasi waktu Rehat (09:40–10:10). Semua blok 3 waktu BC mesti disusun berturutan tanpa merentasi Rehat.`,
+              .join(', ')}) terpecah merentasi waktu Rehat. Semua blok 3 waktu BC mesti disusun berturutan tanpa merentasi Rehat.`,
           });
-        } else if (!halfBlocks[0]?.isContiguous) {
+        } else if (!isContiguous) {
           bcIssues.push({
             id: `bc_noncontig_${grade}_${day}`,
             type: 'BC_TRIPLE_SPLIT',
-            severity: 'WARNING',
+            severity: 'ERROR',
             grade,
             day,
             subjectCode: 'BC',
@@ -349,110 +323,138 @@ export function validateScheduleConsecutiveAndFatigue(
   });
 
   // ---------------------------------------------------------------------------
-  // 3. Consecutive 5 Periods Anti-Fatigue Warning (W1–W5 or W6–W10 full block)
+  // 3. Consecutive >= 5 Periods Anti-Fatigue Hard Check (Clock-Accurate per Half-Day)
   // ---------------------------------------------------------------------------
-  DAYS_OF_WEEK.forEach((day) => {
-    // Map teacherCode -> periodIndex (1..10) -> Array<{ grade, slotId, subjectCode }>
-    const teacherDayPeriods = new Map<
-      string,
-      Map<number, Array<{ grade: number; slotId: string; subjectCode: string }>>
-    >();
+  type TeacherDayInterval = {
+    grade: number;
+    slotId: string;
+    subjectCode: string;
+    startMinutes: number;
+    endMinutes: number;
+  };
 
-    const recordTeacherPeriod = (
-      tCode: string,
-      periodNum: number,
-      grade: number,
-      slotId: string,
-      subjectCode: string
-    ) => {
-      const clean = tCode.trim().toUpperCase();
-      if (!clean || clean === '-') return;
-      if (!teacherDayPeriods.has(clean)) {
-        teacherDayPeriods.set(clean, new Map());
+  const findMaxStreakIntervals = (ivs: TeacherDayInterval[]): TeacherDayInterval[] => {
+    if (ivs.length < 5) return [];
+    const sorted = [...ivs].sort((a, b) => a.startMinutes - b.startMinutes);
+    // Dedupe exact same startMinutes for streak length counting, keeping all entries in that timestamp
+    const grouped: Array<{ start: number; end: number; items: TeacherDayInterval[] }> = [];
+    for (const iv of sorted) {
+      const last = grouped[grouped.length - 1];
+      if (last && Math.abs(iv.startMinutes - last.start) <= 5) {
+        last.end = Math.max(last.end, iv.endMinutes);
+        last.items.push(iv);
+      } else {
+        grouped.push({ start: iv.startMinutes, end: iv.endMinutes, items: [iv] });
       }
-      const pMap = teacherDayPeriods.get(clean)!;
-      if (!pMap.has(periodNum)) {
-        pMap.set(periodNum, []);
+    }
+    let bestChain: TeacherDayInterval[] = [];
+    let currentChain: typeof grouped = [];
+    for (let i = 0; i < grouped.length; i++) {
+      if (i === 0) {
+        currentChain = [grouped[0]];
+      } else {
+        const gap = grouped[i].start - grouped[i - 1].end;
+        if (gap >= -5 && gap <= 15) {
+          currentChain.push(grouped[i]);
+        } else {
+          if (currentChain.length >= 5) {
+            bestChain = [...bestChain, ...currentChain.flatMap((g) => g.items)];
+          }
+          currentChain = [grouped[i]];
+        }
       }
-      pMap.get(periodNum)!.push({ grade, slotId, subjectCode });
-    };
+    }
+    if (currentChain.length >= 5) {
+      bestChain = [...bestChain, ...currentChain.flatMap((g) => g.items)];
+    }
+    return bestChain;
+  };
+
+  DAYS_OF_WEEK.forEach((day) => {
+    const teacherDayIntervals = new Map<string, TeacherDayInterval[]>();
 
     [1, 2, 3, 4, 5, 6].forEach((grade) => {
       const gradeSlots = getGradeDaySlots(grade, day, academicYear);
       gradeSlots.forEach((gs) => {
-        if (gs.isRecess || gs.slotId === 'MEMBACA' || gs.slotId === 'TASMIK') return;
+        if (gs.isRecess || gs.slotId === 'PKAR' || gs.slotId === 'MEMBACA' || gs.slotId === 'TASMIK') return;
         const cell = schedule[grade]?.[day]?.[gs.slotId];
         if (!cell || !cell.subjectCode) return;
         const upperSubj = cell.subjectCode.trim().toUpperCase();
-        if (upperSubj === 'PN' || upperSubj === 'TASMIK') return;
-
-        const pNum = slotToLogicalPeriodIndex(grade, gs.slotId, academicYear);
-        if (!pNum || pNum < 1 || pNum > 10) return;
-
+        if (upperSubj === 'PN' || upperSubj === 'TASMIK' || upperSubj === 'TAS' || upperSubj === 'MEMBACA' || upperSubj.startsWith('PKAR')) {
+          return;
+        }
         const codes = [
           ...parseTeacherCodes(cell.teacherCode),
           ...parseTeacherCodes(cell.secondaryTeacherCode),
         ];
-        codes.forEach((tc) => recordTeacherPeriod(tc, pNum, grade, gs.slotId, upperSubj));
+        codes.forEach((tc) => {
+          const clean = tc.trim().toUpperCase();
+          if (!clean || clean === '-') return;
+          const list = teacherDayIntervals.get(clean) || [];
+          list.push({
+            grade,
+            slotId: gs.slotId,
+            subjectCode: upperSubj,
+            startMinutes: gs.startMinutes,
+            endMinutes: gs.endMinutes,
+          });
+          teacherDayIntervals.set(clean, list);
+        });
       });
     });
 
-    teacherDayPeriods.forEach((pMap, teacherCode) => {
+    teacherDayIntervals.forEach((ivs, teacherCode) => {
       const tName = teacherNameMap.get(teacherCode) || teacherCode;
 
-      // Check Pre-Rehat W1..W5 (Periods 1..5)
-      const hasAllPreRehat = [1, 2, 3, 4, 5].every((p) => (pMap.get(p)?.length || 0) > 0);
-      if (hasAllPreRehat) {
-        const preSlots = [1, 2, 3, 4, 5].flatMap((p) => pMap.get(p) || []);
-        preSlots.forEach((s) => {
+      const preChain = findMaxStreakIntervals(ivs.filter((iv) => iv.endMinutes <= 585));
+      if (preChain.length >= 5) {
+        preChain.forEach((s) => {
           consecutiveFiveCellKeys.add(`${s.grade}_${day}_${s.slotId}`);
         });
         consecutiveFiveTeachersByDay[day].push({
           teacherCode,
           teacherName: tName,
           session: 'Waktu 1–5 (07:10–09:40)',
-          slots: preSlots,
+          slots: preChain.map((s) => ({ slotId: s.slotId, grade: s.grade, subjectCode: s.subjectCode })),
         });
         consecutiveFiveWarnings.push({
           id: `fatigue_pre_${teacherCode}_${day}`,
           type: 'CONSECUTIVE_5_FATIGUE',
-          severity: 'WARNING',
+          severity: 'ERROR',
           day,
           teacherCode,
           teacherName: tName,
           halfSession: 'PAGI_W1_W5',
           slotIds: PRE_REHAT_SLOTS,
-          title: `Amaran 5 Waktu Berturut-turut: ${teacherCode} (${tName}) — ${day} (Waktu 1–5)`,
-          message: `Guru [${teacherCode}] ${tName} mengajar 5 waktu penuh berturut-turut pada Waktu 1–5 (07:10–09:40) hari ${day}: ${preSlots
+          title: `Langgar Had ≥5 Waktu Berturut-turut: ${teacherCode} (${tName}) — ${day} (Sebelum Rehat)`,
+          message: `Guru [${teacherCode}] ${tName} mengajar ≥5 waktu berturut-turut sebelum Rehat pada hari ${day}: ${preChain
             .map((s) => `T.${s.grade} ${s.slotId}(${s.subjectCode})`)
             .join(' → ')}.`,
         });
       }
 
-      // Check Post-Rehat W6..W10 (Periods 6..10)
-      const hasAllPostRehat = [6, 7, 8, 9, 10].every((p) => (pMap.get(p)?.length || 0) > 0);
-      if (hasAllPostRehat) {
-        const postSlots = [6, 7, 8, 9, 10].flatMap((p) => pMap.get(p) || []);
-        postSlots.forEach((s) => {
+      const postChain = findMaxStreakIntervals(ivs.filter((iv) => iv.startMinutes >= 615));
+      if (postChain.length >= 5) {
+        postChain.forEach((s) => {
           consecutiveFiveCellKeys.add(`${s.grade}_${day}_${s.slotId}`);
         });
         consecutiveFiveTeachersByDay[day].push({
           teacherCode,
           teacherName: tName,
           session: 'Waktu 6–10 (10:10–12:40)',
-          slots: postSlots,
+          slots: postChain.map((s) => ({ slotId: s.slotId, grade: s.grade, subjectCode: s.subjectCode })),
         });
         consecutiveFiveWarnings.push({
           id: `fatigue_post_${teacherCode}_${day}`,
           type: 'CONSECUTIVE_5_FATIGUE',
-          severity: 'WARNING',
+          severity: 'ERROR',
           day,
           teacherCode,
           teacherName: tName,
           halfSession: 'TENGAH_HARI_W6_W10',
           slotIds: POST_REHAT_SLOTS,
-          title: `Amaran 5 Waktu Berturut-turut: ${teacherCode} (${tName}) — ${day} (Waktu 6–10)`,
-          message: `Guru [${teacherCode}] ${tName} mengajar 5 waktu penuh berturut-turut pada Waktu 6–10 (10:10–12:40) hari ${day}: ${postSlots
+          title: `Langgar Had ≥5 Waktu Berturut-turut: ${teacherCode} (${tName}) — ${day} (Selepas Rehat)`,
+          message: `Guru [${teacherCode}] ${tName} mengajar ≥5 waktu berturut-turut selepas Rehat pada hari ${day}: ${postChain
             .map((s) => `T.${s.grade} ${s.slotId}(${s.subjectCode})`)
             .join(' → ')}.`,
         });
@@ -460,17 +462,20 @@ export function validateScheduleConsecutiveAndFatigue(
     });
   });
 
-  const allIssues = [...snAmIssues, ...bcIssues, ...consecutiveFiveWarnings];
+  const allIssues = [...crossRecessIssues, ...snAmIssues, ...bcIssues, ...consecutiveFiveWarnings];
 
   return {
     snAmIssues,
     bcIssues,
+    crossRecessIssues,
     consecutiveFiveWarnings,
     allIssues,
     consecutiveFiveCellKeys,
+    crossRecessCellKeys,
     consecutiveFiveTeachersByDay,
     isSnAmCompliant: snAmIssues.length === 0,
     isBcCompliant: bcIssues.length === 0,
+    isNoCrossRecessCompliant: crossRecessIssues.length === 0,
     isFatigueFree: consecutiveFiveWarnings.length === 0,
   };
 }

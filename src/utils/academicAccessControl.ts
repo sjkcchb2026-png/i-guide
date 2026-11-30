@@ -405,6 +405,8 @@ export function matchOfficialTeacher(
   teacherEmail: string;
   position: string;
   role: string;
+  leadershipRole: string;
+  jawatan: string;
 } {
   const rawEmail = String(currentUser?.email || auth.currentUser?.email || '').trim().toLowerCase();
   const rawName = String(currentUser?.name || auth.currentUser?.displayName || '').trim();
@@ -473,6 +475,18 @@ export function matchOfficialTeacher(
   const role =
     String(currentUser?.role || matchedPersonnel?.role || matchedOfficial?.role || 'GURU').toUpperCase();
 
+  const leadershipRole = String(
+    currentUser?.leadershipRole || matchedPersonnel?.leadershipRole || ''
+  )
+    .trim()
+    .toUpperCase();
+
+  const jawatan = String(
+    currentUser?.jawatan || matchedPersonnel?.jawatan || ''
+  )
+    .trim()
+    .toUpperCase();
+
   return {
     teacherId,
     teacherShortCode: teacherShortCode.toUpperCase(),
@@ -480,6 +494,8 @@ export function matchOfficialTeacher(
     teacherEmail: rawEmail || matchedOfficial?.email || '',
     position,
     role,
+    leadershipRole,
+    jawatan,
   };
 }
 
@@ -522,6 +538,7 @@ export function doesTeacherMatchProfile(
  */
 export function isSchoolLeadershipRole(params: {
   role?: string | null;
+  leadershipRole?: string | null;
   position?: string | null;
   jawatan?: string | null;
   shortCode?: string | null;
@@ -536,9 +553,11 @@ export function isSchoolLeadershipRole(params: {
 } {
   const roleRaw = String(params.role || '').trim().toUpperCase();
   const roleNorm = roleRaw.replace(/[\s_-]+/g, '_');
+  const leadershipRaw = String(params.leadershipRole || '').trim().toUpperCase();
+  const leadershipNorm = leadershipRaw.replace(/[\s_-]+/g, '_');
   const posRaw = String(params.position || '').trim().toUpperCase();
   const jawatanRaw = String(params.jawatan || '').trim().toUpperCase();
-  const posCompact = `${posRaw} ${jawatanRaw} ${roleRaw}`.replace(/[\s_-]+/g, '');
+  const posCompact = `${posRaw} ${jawatanRaw} ${roleRaw} ${leadershipRaw}`.replace(/[\s_-]+/g, '');
   const codeUpper = String(params.shortCode || '').trim().toUpperCase();
 
   const isGB =
@@ -546,6 +565,10 @@ export function isSchoolLeadershipRole(params: {
     roleNorm === 'PRINCIPAL' ||
     roleRaw === 'GURU BESAR' ||
     roleRaw === 'GB' ||
+    leadershipNorm === 'GURU_BESAR' ||
+    leadershipNorm === 'PRINCIPAL' ||
+    leadershipRaw === 'GURU BESAR' ||
+    leadershipRaw === 'GB' ||
     posCompact.includes('GURUBESAR') ||
     posRaw === 'GB' ||
     jawatanRaw === 'GB' ||
@@ -558,6 +581,12 @@ export function isSchoolLeadershipRole(params: {
     roleNorm === 'GPK_1' ||
     roleNorm === 'PK_PENTADBIRAN' ||
     roleNorm === 'GPK_PENTADBIRAN' ||
+    leadershipNorm === 'PK1' ||
+    leadershipNorm === 'GPK1' ||
+    leadershipNorm === 'PK_1' ||
+    leadershipNorm === 'GPK_1' ||
+    leadershipNorm === 'PK_PENTADBIRAN' ||
+    leadershipNorm === 'GPK_PENTADBIRAN' ||
     posCompact.includes('PK1') ||
     posCompact.includes('GPK1') ||
     posCompact.includes('PKPENTADBIRAN') ||
@@ -571,6 +600,10 @@ export function isSchoolLeadershipRole(params: {
     roleNorm === 'GPK_HEM' ||
     roleNorm === 'PKHEM' ||
     roleNorm === 'GPKHEM' ||
+    leadershipNorm === 'PK_HEM' ||
+    leadershipNorm === 'GPK_HEM' ||
+    leadershipNorm === 'PKHEM' ||
+    leadershipNorm === 'GPKHEM' ||
     posCompact.includes('PKHEM') ||
     posCompact.includes('GPKHEM') ||
     posCompact.includes('PENOLONGKANANHEM') ||
@@ -580,13 +613,25 @@ export function isSchoolLeadershipRole(params: {
   const isPKKK =
     roleNorm === 'PK_KOKURIKULUM' ||
     roleNorm === 'GPK_KOKURIKULUM' ||
+    roleNorm === 'PK_KOKO' ||
+    roleNorm === 'GPK_KOKO' ||
     roleNorm === 'PK_KK' ||
     roleNorm === 'GPK_KK' ||
     roleNorm === 'PKKK' ||
     roleNorm === 'GPKKK' ||
+    leadershipNorm === 'PK_KOKURIKULUM' ||
+    leadershipNorm === 'GPK_KOKURIKULUM' ||
+    leadershipNorm === 'PK_KOKO' ||
+    leadershipNorm === 'GPK_KOKO' ||
+    leadershipNorm === 'PK_KK' ||
+    leadershipNorm === 'GPK_KK' ||
+    leadershipNorm === 'PKKK' ||
+    leadershipNorm === 'GPKKK' ||
     posCompact.includes('PKKOKURIKULUM') ||
     posCompact.includes('GPKKOKURIKULUM') ||
     posCompact.includes('PENOLONGKANANKOKURIKULUM') ||
+    posCompact.includes('PKKOKO') ||
+    posCompact.includes('GPKKOKO') ||
     posCompact.includes('PKKK') ||
     posCompact.includes('GPKKK') ||
     codeUpper === 'LRR';
@@ -635,8 +680,9 @@ export function computeAcademicAccessFromData(params: {
   const matched = matchOfficialTeacher(currentUser, personnelDocs);
   const leadership = isSchoolLeadershipRole({
     role: matched.role || currentUser?.role,
+    leadershipRole: matched.leadershipRole || currentUser?.leadershipRole,
     position: `${matched.position || ''} ${currentUser?.position || ''}`,
-    jawatan: currentUser?.jawatan,
+    jawatan: `${matched.jawatan || ''} ${currentUser?.jawatan || ''}`,
     shortCode: matched.teacherShortCode,
     isSystemAdmin: currentUser?.isSystemAdmin,
   });
@@ -1105,7 +1151,16 @@ export function useAcademicAccessControl(
       unsubTimetable();
       unsubMysg();
     };
-  }, [cleanSchool, cleanYear, currentUser?.uid, currentUser?.email, currentUser?.name]);
+  }, [
+    cleanSchool,
+    cleanYear,
+    currentUser?.uid,
+    currentUser?.email,
+    currentUser?.name,
+    currentUser?.role,
+    currentUser?.leadershipRole,
+    currentUser?.position,
+  ]);
 
   const profile = computeAcademicAccessFromData({
     currentUser,

@@ -359,6 +359,74 @@ export function doesPositionGroupCrossRecess(
   return hasPre && hasPost;
 }
 
+/**
+ * 硬性限制：教师在同半天（Rehat 09:45–10:15 之前或之后）连续授课节数绝对上限为 4 节（严禁达到 >= 5 节）。
+ * 自动排除 PN / TASMIK / MEMBACA / PKAR，仅统计正规连续教学时间片 (gap <= 15 分钟视为连续)。
+ */
+export function getMaxConsecutiveTeachingStreakInHalfDay(
+  intervals: Array<{ startMinutes: number; endMinutes: number; subjectCode?: string }>
+): number {
+  const teaching = intervals
+    .filter((i) => {
+      const sc = (i.subjectCode || '').trim().toUpperCase();
+      return sc !== 'PN' && sc !== 'TASMIK' && sc !== 'TAS' && sc !== 'MEMBACA' && !sc.startsWith('PKAR');
+    })
+    .sort((a, b) => a.startMinutes - b.startMinutes);
+
+  if (teaching.length === 0) return 0;
+
+  // Deduplicate simultaneous starts (e.g., co-teaching)
+  const deduped: Array<{ startMinutes: number; endMinutes: number }> = [];
+  for (const item of teaching) {
+    const last = deduped[deduped.length - 1];
+    if (last && Math.abs(last.startMinutes - item.startMinutes) < 5) {
+      last.endMinutes = Math.max(last.endMinutes, item.endMinutes);
+    } else {
+      deduped.push({ startMinutes: item.startMinutes, endMinutes: item.endMinutes });
+    }
+  }
+
+  let maxStreak = 1;
+  let curStreak = 1;
+  for (let i = 1; i < deduped.length; i++) {
+    const prev = deduped[i - 1];
+    const curr = deduped[i];
+    // Rehat (09:45-10:15 = 30m) resets consecutive streak; <=15m transition (same track 0m or T1<->T2 15m) continues streak
+    if (curr.startMinutes - prev.endMinutes <= 15 && !(prev.endMinutes <= 585 && curr.startMinutes >= 615)) {
+      curStreak++;
+      if (curStreak > maxStreak) maxStreak = curStreak;
+    } else {
+      curStreak = 1;
+    }
+  }
+  return maxStreak;
+}
+
+export function wouldTeacherExceedFourConsecutivePeriods(
+  existingDayIntervals: Array<{ startMinutes: number; endMinutes: number; subjectCode?: string }>,
+  candidateSlots: Array<{ startMinutes: number; endMinutes: number }>,
+  candidateSubjectCode: string
+): boolean {
+  const sc = (candidateSubjectCode || '').trim().toUpperCase();
+  if (sc === 'PN' || sc === 'TASMIK' || sc === 'TAS' || sc === 'MEMBACA' || sc.startsWith('PKAR')) {
+    return false;
+  }
+  const combined = [
+    ...existingDayIntervals,
+    ...candidateSlots.map((s) => ({
+      startMinutes: s.startMinutes,
+      endMinutes: s.endMinutes,
+      subjectCode: sc,
+    })),
+  ];
+  const pre = combined.filter((i) => i.endMinutes <= 585);
+  const post = combined.filter((i) => i.startMinutes >= 615);
+  return (
+    getMaxConsecutiveTeachingStreakInHalfDay(pre) >= 5 ||
+    getMaxConsecutiveTeachingStreakInHalfDay(post) >= 5
+  );
+}
+
 export interface SafeDayAssignParams {
   dayMaxPeriods: number;
   currentDayLessons: Array<{ subjectCode?: string; isPemulihan?: boolean; countsAsClassPeriod?: boolean }>;

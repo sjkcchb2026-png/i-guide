@@ -1813,6 +1813,11 @@ export const BilikGuruReliefView: React.FC<BilikGuruReliefViewProps> = ({
                                   : 'border-emerald-500/40 text-emerald-300'
                               }`}
                             >
+                              {!slot.assignedSubstituteCode && (
+                                <option value="">
+                                  ⚠️ BELUM DITUGASKAN (Semua Guru/PK Sibuk · Guru Besar Dikecualikan &lt;9w)
+                                </option>
+                              )}
                               <option value="TIADA_GANTI">
                                 🚫 TIADA GANTI (PM / PK / PSV / MZ / Klinik)
                               </option>

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { db, auth, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { onAuthStateChanged } from 'firebase/auth';
-import { collection, doc, getDoc, getDocs, setDoc } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, onSnapshot, setDoc } from 'firebase/firestore';
 import { PersonnelProfile } from '../../types';
 import { isTeacherForTimetable } from '../../utils/checkoutRules';
 import { SchoolTimetableMatrix, SubjectAllocationRow } from './SchoolTimetableMatrix';
@@ -47,7 +47,10 @@ import {
   getDesignatedPemulihanTeacherCode,
   hydrateSchedulePemulihanLinks,
 } from '../../utils/lampiranData';
-import { useAcademicAccessControl } from '../../utils/academicAccessControl';
+import {
+  isSchoolLeadershipRole,
+  useAcademicAccessControl,
+} from '../../utils/academicAccessControl';
 import { 
   Table, 
   Layers, 
@@ -104,7 +107,27 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
   const [activeTab, setActiveTab] = useState<TimetableTab>(initialTab);
   const [selectedYear, setSelectedYear] = useState<string>(activeAcademicYear || '2027');
   const accessProfile = useAcademicAccessControl(currentUser, selectedYear, activeSchoolCode);
-  const isAcademicAdmin = accessProfile.isAcademicAdmin;
+  const syncLeadership = useMemo(
+    () =>
+      isSchoolLeadershipRole({
+        role: currentUser?.role,
+        leadershipRole: currentUser?.leadershipRole,
+        position: currentUser?.position,
+        jawatan: currentUser?.jawatan,
+        shortCode: currentUser?.shortCode || currentUser?.code,
+        isSystemAdmin: currentUser?.isSystemAdmin,
+      }),
+    [
+      currentUser?.role,
+      currentUser?.leadershipRole,
+      currentUser?.position,
+      currentUser?.jawatan,
+      currentUser?.shortCode,
+      currentUser?.code,
+      currentUser?.isSystemAdmin,
+    ]
+  );
+  const isAcademicAdmin = accessProfile.isAcademicAdmin || syncLeadership.isLeadership;
   const allowedClassGrades = useMemo(
     () => accessProfile.classTeacherOf.map((c) => c.yearLevel),
     [accessProfile.classTeacherOf]
@@ -161,9 +184,12 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
     }
   }, [activeAcademicYear]);
 
-  // Load Personnel list and saved timetable data from Firestore
+  // Load Personnel list and live-sync timetable data from Firestore
   useEffect(() => {
     let isMounted = true;
+    let unsubSchedule: (() => void) | null = null;
+    let unsubPrasekolah: (() => void) | null = null;
+
     async function loadData() {
       try {
         // 1. Load Personnel (Strictly teachers in active school; exclude AKP)
@@ -225,116 +251,128 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
           setClassTeachers(getDefaultClassTeachers(isLegacySchool));
         }
 
-        // 3. Load Schedule Grid (and repair legacy 0-teacher schedules automatically from resolvedMatrix)
+        const loadedPemTeacher = teachers.find((t) => Boolean((t as any).isGuruPemulihan));
+        const loadedPemCode = loadedPemTeacher
+          ? (
+              (loadedPemTeacher as any).code ||
+              generateTeacherShortCode((loadedPemTeacher.name || '').replace(/\s+/g, ' ').trim())
+            )
+              .trim()
+              .toUpperCase()
+          : '';
+
+        // 3. Live-sync Schedule Grid from school_timetables (auto-repairing legacy 0-teacher schedules)
+        if (unsubSchedule) unsubSchedule();
         const scheduleDocRef = doc(db, 'school_timetables', scopedDocId(activeSchoolCode, `schedule_${selectedYear}`));
-        const scheduleSnap = await getDoc(scheduleDocRef);
-        if (scheduleSnap.exists()) {
-          const sData = scheduleSnap.data();
-          if (sData.schedule && isMounted) {
-            let loadedGrid: ScheduleGrid = sData.schedule;
+        unsubSchedule = onSnapshot(
+          scheduleDocRef,
+          (scheduleSnap) => {
+            if (!isMounted) return;
+            if (scheduleSnap.exists()) {
+              const sData = scheduleSnap.data();
+              if (sData.schedule) {
+                let loadedGrid: ScheduleGrid = sData.schedule;
 
-            let regularCellsCount = 0;
-            let assignedTeacherCellsCount = 0;
-            [1, 2, 3, 4, 5, 6].forEach((grade) => {
-              DAYS_OF_WEEK.forEach((day) => {
-                const dayObj = loadedGrid[grade]?.[day];
-                if (!dayObj) return;
-                Object.entries(dayObj).forEach(([slotId, cell]) => {
-                  if (!cell || slotId === 'PKAR' || slotId === 'MEMBACA' || slotId === 'TASMIK' || slotId === 'REHAT') return;
-                  if (cell.subjectCode === 'PN') return;
-                  regularCellsCount++;
-                  const cleanedT = (cell.teacherCode || '').replace(/\//g, '').trim();
-                  if (cleanedT) assignedTeacherCellsCount++;
-                });
-              });
-            });
-
-            if (regularCellsCount >= 6 && assignedTeacherCellsCount === 0 && hasAnyTeacherAssigned(resolvedMatrix)) {
-              const repairedGrid: ScheduleGrid = JSON.parse(JSON.stringify(loadedGrid));
-              const pmRow = resolvedMatrix.find((r) => r.subjectCode.toUpperCase() === 'PM');
-              const paiRow = resolvedMatrix.find((r) => r.subjectCode.toUpperCase() === 'PAI');
-              const amRow = resolvedMatrix.find((r) => r.subjectCode.toUpperCase() === 'AM');
-
-              [1, 2, 3, 4, 5, 6].forEach((grade) => {
-                DAYS_OF_WEEK.forEach((day) => {
-                  const dayObj = repairedGrid[grade]?.[day];
-                  if (!dayObj) return;
-                  Object.entries(dayObj).forEach(([slotId, cell]) => {
-                    if (!cell || slotId === 'PKAR' || slotId === 'MEMBACA' || slotId === 'TASMIK' || slotId === 'REHAT') return;
-                    const code = (cell.subjectCode || '').toUpperCase();
-                    if (!code || code === 'PN') return;
-                    if (code === 'PM/PAI') {
-                      cell.teacherCode = [pmRow?.teachers?.[grade] || '', paiRow?.teachers?.[grade] || '']
-                        .map((t) => t.trim())
-                        .filter(Boolean)
-                        .join('/');
-                    } else if (code === 'AM') {
-                      const t1 = amRow?.teachers?.[grade]?.trim() || '';
-                      const t2 = amRow?.secondaryTeachers?.[grade]?.trim() || '';
-                      cell.teacherCode = [t1, t2].filter(Boolean).join('/');
-                      cell.isCoTeaching = Boolean(t2);
-                    } else {
-                      const matched = resolvedMatrix.find((r) => r.subjectCode.toUpperCase() === code);
-                      if (matched?.teachers?.[grade]) {
-                        cell.teacherCode = matched.teachers[grade].trim();
-                      }
-                    }
+                let regularCellsCount = 0;
+                let assignedTeacherCellsCount = 0;
+                [1, 2, 3, 4, 5, 6].forEach((grade) => {
+                  DAYS_OF_WEEK.forEach((day) => {
+                    const dayObj = loadedGrid[grade]?.[day];
+                    if (!dayObj) return;
+                    Object.entries(dayObj).forEach(([slotId, cell]) => {
+                      if (!cell || slotId === 'PKAR' || slotId === 'MEMBACA' || slotId === 'TASMIK' || slotId === 'REHAT') return;
+                      if (cell.subjectCode === 'PN') return;
+                      regularCellsCount++;
+                      const cleanedT = (cell.teacherCode || '').replace(/\//g, '').trim();
+                      if (cleanedT) assignedTeacherCellsCount++;
+                    });
                   });
                 });
-              });
 
-              autoPairPKARInGrid(repairedGrid);
-              loadedGrid = repairedGrid;
+                if (regularCellsCount >= 6 && assignedTeacherCellsCount === 0 && hasAnyTeacherAssigned(resolvedMatrix)) {
+                  const repairedGrid: ScheduleGrid = JSON.parse(JSON.stringify(loadedGrid));
+                  const pmRow = resolvedMatrix.find((r) => r.subjectCode.toUpperCase() === 'PM');
+                  const paiRow = resolvedMatrix.find((r) => r.subjectCode.toUpperCase() === 'PAI');
+                  const amRow = resolvedMatrix.find((r) => r.subjectCode.toUpperCase() === 'AM');
+
+                  [1, 2, 3, 4, 5, 6].forEach((grade) => {
+                    DAYS_OF_WEEK.forEach((day) => {
+                      const dayObj = repairedGrid[grade]?.[day];
+                      if (!dayObj) return;
+                      Object.entries(dayObj).forEach(([slotId, cell]) => {
+                        if (!cell || slotId === 'PKAR' || slotId === 'MEMBACA' || slotId === 'TASMIK' || slotId === 'REHAT') return;
+                        const code = (cell.subjectCode || '').toUpperCase();
+                        if (!code || code === 'PN') return;
+                        if (code === 'PM/PAI') {
+                          cell.teacherCode = [pmRow?.teachers?.[grade] || '', paiRow?.teachers?.[grade] || '']
+                            .map((t) => t.trim())
+                            .filter(Boolean)
+                            .join('/');
+                        } else if (code === 'AM') {
+                          const t1 = amRow?.teachers?.[grade]?.trim() || '';
+                          const t2 = amRow?.secondaryTeachers?.[grade]?.trim() || '';
+                          cell.teacherCode = [t1, t2].filter(Boolean).join('/');
+                          cell.isCoTeaching = Boolean(t2);
+                        } else {
+                          const matched = resolvedMatrix.find((r) => r.subjectCode.toUpperCase() === code);
+                          if (matched?.teachers?.[grade]) {
+                            cell.teacherCode = matched.teachers[grade].trim();
+                          }
+                        }
+                      });
+                    });
+                  });
+
+                  autoPairPKARInGrid(repairedGrid);
+                  loadedGrid = repairedGrid;
+                }
+
+                hydrateSchedulePemulihanLinks(loadedGrid, loadedPemCode);
+                setSchedule(loadedGrid);
+                setClashes(detectScheduleClashes(loadedGrid, selectedYear, loadedPemCode));
+              }
+            } else {
+              setSchedule(createEmptyScheduleGrid());
+              setClashes([]);
             }
+          },
+          (err) => console.warn('Schedule snapshot notice:', err)
+        );
 
-            const loadedPemTeacher = teachers.find((t) => Boolean((t as any).isGuruPemulihan));
-            const loadedPemCode = loadedPemTeacher
-              ? (
-                  (loadedPemTeacher as any).code ||
-                  generateTeacherShortCode((loadedPemTeacher.name || '').replace(/\s+/g, ' ').trim())
-                )
-                  .trim()
-                  .toUpperCase()
-              : '';
-            hydrateSchedulePemulihanLinks(loadedGrid, loadedPemCode);
-            setSchedule(loadedGrid);
-            const foundClashes = detectScheduleClashes(loadedGrid, selectedYear, loadedPemCode);
-            setClashes(foundClashes);
-          }
-        } else if (isMounted) {
-          setSchedule(createEmptyScheduleGrid());
-          setClashes([]);
-        }
-
-        // 4. Load Isolated Prasekolah Timetable (prasekolah_timetables)
+        // 4. Live-sync Isolated Prasekolah Timetable (prasekolah_timetables)
+        if (unsubPrasekolah) unsubPrasekolah();
         const praDocId = scopedDocId(activeSchoolCode, `prasekolah_${selectedYear}`);
         const praDocRef = doc(db, 'prasekolah_timetables', praDocId);
-        const praSnap = await getDoc(praDocRef).catch(() => null);
-        if (isMounted) {
-          if (praSnap && praSnap.exists()) {
-            setPrasekolahDoc(
-              normalizePrasekolahTimetableDoc(praSnap.data() as Partial<PrasekolahTimetableDoc>, {
-                id: praDocId,
-                schoolCode: activeSchoolCode,
-                academicYear: selectedYear,
-                guruPrasekolahCode: isLegacySchool ? 'SW' : 'GPRA',
-                guruPrasekolahName: isLegacySchool ? 'STEPHANIE WONG ENG HEE' : 'Guru Prasekolah',
-                ppmName: 'PPM Prasekolah',
-              })
-            );
-          } else {
-            setPrasekolahDoc(
-              normalizePrasekolahTimetableDoc(null, {
-                id: praDocId,
-                schoolCode: activeSchoolCode,
-                academicYear: selectedYear,
-                guruPrasekolahCode: isLegacySchool ? 'SW' : 'GPRA',
-                guruPrasekolahName: isLegacySchool ? 'STEPHANIE WONG ENG HEE' : 'Guru Prasekolah',
-                ppmName: 'PPM Prasekolah',
-              })
-            );
-          }
-        }
+        unsubPrasekolah = onSnapshot(
+          praDocRef,
+          (praSnap) => {
+            if (!isMounted) return;
+            if (praSnap.exists()) {
+              setPrasekolahDoc(
+                normalizePrasekolahTimetableDoc(praSnap.data() as Partial<PrasekolahTimetableDoc>, {
+                  id: praDocId,
+                  schoolCode: activeSchoolCode,
+                  academicYear: selectedYear,
+                  guruPrasekolahCode: isLegacySchool ? 'SW' : 'GPRA',
+                  guruPrasekolahName: isLegacySchool ? 'STEPHANIE WONG ENG HEE' : 'Guru Prasekolah',
+                  ppmName: 'PPM Prasekolah',
+                })
+              );
+            } else {
+              setPrasekolahDoc(
+                normalizePrasekolahTimetableDoc(null, {
+                  id: praDocId,
+                  schoolCode: activeSchoolCode,
+                  academicYear: selectedYear,
+                  guruPrasekolahCode: isLegacySchool ? 'SW' : 'GPRA',
+                  guruPrasekolahName: isLegacySchool ? 'STEPHANIE WONG ENG HEE' : 'Guru Prasekolah',
+                  ppmName: 'PPM Prasekolah',
+                })
+              );
+            }
+          },
+          (err) => console.warn('Prasekolah snapshot notice:', err)
+        );
       } catch (err) {
         console.warn('Could not load Timetable data:', err);
       }
@@ -349,10 +387,12 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
     return () => {
       isMounted = false;
       unsub();
+      if (unsubSchedule) unsubSchedule();
+      if (unsubPrasekolah) unsubPrasekolah();
     };
   }, [selectedYear, activeSchoolCode, isLegacySchool]);
 
-  // Teacher Mapping for code & num resolution (deduplicated by teacher short code)
+  // Teacher Mapping for code & num resolution (deduplicated by teacher short code, including Prasekolah teachers)
   const teacherMapping = useMemo(() => {
     const sourceList: PersonnelProfile[] = [...personnelList];
 
@@ -411,8 +451,36 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
       });
     });
 
-    return { list: dedupedList.slice(0, 50) };
-  }, [personnelList, isLegacySchool]);
+    // Ensure Prasekolah teacher(s) from prasekolah_timetables are always selectable in Pilih Guru (JG1-50)
+    const addPraTeacherIfMissing = (rawCode?: string, rawName?: string) => {
+      const code = (rawCode || '').trim().toUpperCase();
+      if (!code || seenCodes.has(code)) return;
+      seenCodes.add(code);
+      dedupedList.push({
+        id: `pra_${code}`,
+        num: dedupedList.length + 1,
+        code,
+        name: (rawName || '').trim() || `Guru Prasekolah (${code})`,
+        isGuruPemulihan: false,
+      });
+    };
+
+    if (prasekolahDoc) {
+      addPraTeacherIfMissing(prasekolahDoc.guruPrasekolahCode, prasekolahDoc.guruPrasekolahName);
+      DAYS_OF_WEEK.forEach((day) => {
+        (prasekolahDoc.blocks?.[day] || []).forEach((blk) => {
+          if (blk.isRecess) return;
+          (blk.teacherCode || '')
+            .split(/[/,&+]/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .forEach((part) => addPraTeacherIfMissing(part, blk.teacherName));
+        });
+      });
+    }
+
+    return { list: dedupedList };
+  }, [personnelList, isLegacySchool, prasekolahDoc]);
 
   const guruPemulihanCode = useMemo(
     () => getDesignatedPemulihanTeacherCode(teacherMapping.list),
@@ -1023,6 +1091,7 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
             lockedTeacherCode={isAcademicAdmin ? undefined : accessProfile.teacherShortCode}
             classTeachers={classTeachers}
             matrixData={matrixData}
+            prasekolahDoc={prasekolahDoc}
             onExportAllExcel={isAcademicAdmin ? handleExportAllExcel : undefined}
             onBulkPrintPdf={isAcademicAdmin ? handleBulkPrintPdf : undefined}
           />
@@ -1066,6 +1135,7 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
               teacher={teacher}
               schoolName={activeSchoolName}
               guruPemulihanCode={guruPemulihanCode}
+              prasekolahDoc={prasekolahDoc}
               pageBreakClass="print-landscape-page"
             />
           ))}

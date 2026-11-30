@@ -418,12 +418,21 @@ export function isPrincipalTeacherEntry(
 ): boolean {
   const code = (teacher.code || '').trim().toUpperCase();
   const name = ((teacher as any).name || (teacher as any).fullName || '').trim().toUpperCase();
-  const pos = ((teacher as any).position || '').trim().toUpperCase();
+  const pos = ((teacher as any).position || (teacher as any).jawatan || '').trim().toUpperCase();
   const role = ((teacher as any).role || (teacher as any).category || '').trim().toUpperCase();
+  const leadership = ((teacher as any).leadershipRole || '').trim().toUpperCase();
 
   if (code === 'TYM' || code === 'GB') return true;
   if (pos === 'GB' || pos === 'GURU BESAR' || pos === 'PRINCIPAL') return true;
-  if (role === 'PRINCIPAL' || role === 'GURU_BESAR' || role === 'GURU BESAR') return true;
+  if (
+    role === 'PRINCIPAL' ||
+    role === 'GURU_BESAR' ||
+    role === 'GURU BESAR' ||
+    leadership === 'GURU_BESAR' ||
+    leadership === 'PRINCIPAL'
+  ) {
+    return true;
+  }
   if (name.includes('TEO YANG MING') || name.includes('GURU BESAR')) return true;
   return false;
 }
@@ -1690,19 +1699,30 @@ export function generateAutoReliefPlan(params: {
       });
 
     // Check Guru Besar (Principal) Exemption & >= 9 Periods Fallback Rule:
-    // Exclude Guru Besar by default; ONLY unlock Guru Besar when ALL available non-principal teachers at this slot
-    // have a current daily total load (baseDayLoad + assignedReliefLoadBefore) >= 9 periods (9 or 10 periods),
-    // or when no other non-principal teacher is free.
+    // Guru Besar is strictly exempt from routine relief and ONLY enters fallback when
+    // ALL present non-principal teachers (regular teachers + PK1, PK HEM, PK KOKO) have reached
+    // 9 or 10 daily periods (baseDayLoad + assignedReliefLoad >= 9) AND all free non-principal
+    // candidates at this slot are >= 9 periods.
+    const presentNonPrincipalTeachers = teacherMapping.list.filter(
+      (t) => !absentSet.has(t.code.toUpperCase()) && !isPrincipalTeacherEntry(t)
+    );
+    const allSchoolNonPrincipalsAtLeastNine =
+      presentNonPrincipalTeachers.length === 0 ||
+      presentNonPrincipalTeachers.every(
+        (t) => (baseLoadsByTeacher[t.code] || 0) + (extraReliefLoad[t.code] || 0) >= 9.0 - 1e-6
+      );
     const nonPrincipalCandidates = allFreeCandidates.filter((c) => !c.isPrincipal);
-    const allNonPrincipalsAtLeastNine =
+    const allFreeNonPrincipalsAtLeastNine =
       nonPrincipalCandidates.length === 0 ||
       nonPrincipalCandidates.every(
         (c) => c.baseDayLoad + c.assignedReliefLoadBefore >= 9.0 - 1e-6
       );
+    const canUnlockPrincipalFallback =
+      allSchoolNonPrincipalsAtLeastNine && allFreeNonPrincipalsAtLeastNine;
 
     const freeCandidates = [...allFreeCandidates].sort((a, b) => {
-      // 1. Guru Besar exemption protection: unless all non-principal free teachers are >= 9 periods today, put Guru Besar last
-      if (!allNonPrincipalsAtLeastNine && Boolean(a.isPrincipal) !== Boolean(b.isPrincipal)) {
+      // 1. Guru Besar exemption protection: unless all present regular & PK teachers are >= 9 periods today, put Guru Besar last
+      if (!canUnlockPrincipalFallback && Boolean(a.isPrincipal) !== Boolean(b.isPrincipal)) {
         return a.isPrincipal ? 1 : -1;
       }
 
@@ -1914,7 +1934,10 @@ export function generateAutoReliefPlan(params: {
       };
     }
 
-    const recommendedCode = freeCandidates[0]?.code || '';
+    const autoEligibleCandidates = canUnlockPrincipalFallback
+      ? freeCandidates
+      : freeCandidates.filter((c) => !c.isPrincipal);
+    const recommendedCode = autoEligibleCandidates[0]?.code || '';
     const chosenCode =
       overrideCode && freeCandidates.some((c) => c.code === overrideCode)
         ? overrideCode
@@ -1923,7 +1946,7 @@ export function generateAutoReliefPlan(params: {
     const chosenCandidate = freeCandidates.find((c) => c.code === chosenCode);
     const chosenName = chosenCandidate?.name || teacherNameMap.get(chosenCode) || chosenCode;
     const isPrincipalFallbackUsed = Boolean(
-      chosenCandidate?.isPrincipal && allNonPrincipalsAtLeastNine
+      chosenCandidate?.isPrincipal && canUnlockPrincipalFallback
     );
 
     // Finalize reservation for the chosen candidate
@@ -1967,12 +1990,16 @@ export function generateAutoReliefPlan(params: {
     }
 
     const reliefModeLabel =
-      finalReliefMode === 'TUKAR_WAKTU_KELAS_SAMA'
+      !chosenCode
+        ? 'Belum Ditugaskan (Guru Besar Dikecualikan Selagi Guru/PK < 9 Waktu)'
+        : finalReliefMode === 'TUKAR_WAKTU_KELAS_SAMA'
         ? 'Tukar Waktu Kelas Sama'
         : finalReliefMode === 'GANTI_PRASEKOLAH'
         ? 'Ganti Prasekolah (Tidak Perlu Pulang Balik)'
         : isPrincipalFallbackUsed
-        ? 'Ganti Guru Besar (Semua Guru Lain ≥ 9 Waktu)'
+        ? 'Ganti Guru Besar (Semua Guru & PK ≥ 9 Waktu)'
+        : chosenCandidate?.isPrincipal
+        ? 'Ganti Pilihan Manual (Guru Besar)'
         : chosenCandidate?.isSameSubjectTeacher
         ? `Ganti Biasa (Guru Subjek ${lesson.subjectCode})`
         : 'Ganti Biasa (Tidak Perlu Pulang Balik)';

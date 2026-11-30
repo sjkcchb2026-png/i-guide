@@ -9,7 +9,7 @@ import {
   getGradeDaySlots 
 } from './types';
 import { SubjectAllocationRow } from './SchoolTimetableMatrix';
-import { autoPairPKARInGrid, auditScheduleWorkload } from './autoScheduler';
+import { autoPairPKARInGrid, auditScheduleWorkload, repairScheduleViolations } from './autoScheduler';
 import {
   computeUnscheduledLessons,
   DragLessonCandidate,
@@ -47,7 +47,8 @@ import {
   FileSpreadsheet,
   Upload,
   Download,
-  Flame
+  Flame,
+  Wrench
 } from 'lucide-react';
 
 interface JKeyinGridProps {
@@ -127,6 +128,8 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
   const [dockGradeFilter, setDockGradeFilter] = useState<number | 'ALL'>('ALL');
   const [workloadAlert, setWorkloadAlert] = useState<string | null>(null);
 
+  const [repairFeedback, setRepairFeedback] = useState<{ type: 'SUCCESS' | 'WARN'; text: string } | null>(null);
+
   const teacherCodesList = useMemo(
     () => teacherMapping.list.map((t) => t.code).filter(Boolean),
     [teacherMapping.list]
@@ -141,6 +144,22 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
     () => validateScheduleConsecutiveAndFatigue(schedule, academicYear, teacherMapping.list),
     [schedule, academicYear, teacherMapping.list]
   );
+
+  const handleAutoRepairViolations = () => {
+    const res = repairScheduleViolations(schedule, academicYear, guruPemulihanCode);
+    onUpdateSchedule(res.grid);
+    if (res.remainingViolations.length === 0) {
+      setRepairFeedback({
+        type: 'SUCCESS',
+        text: `Auto-Baiki 1-Klik selesai (${res.fixedCount} pelanggaran dibaiki): 0 跨休息 (Rehat) · 0 教师≥5连节 · 0 撞课。`,
+      });
+    } else {
+      setRepairFeedback({
+        type: 'WARN',
+        text: `${res.fixedCount} kes berjaya dibaiki secara automatik. Masih terdapat ${res.remainingViolations.length} kes kekangan keras yang perlu disemak.`,
+      });
+    }
+  };
 
   const handleExcelFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1052,109 +1071,186 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
       )}
 
       {/* ========================================================================= */}
-      {/* SKAS 3.1.3.1 CONSECUTIVE LESSON & ANTI-FATIGUE VALIDATOR PANEL            */}
+      {/* SKAS 3.1.3.1 HARD CONSTRAINTS COMPLIANCE REPORT & 1-CLICK AUTO-REPAIR      */}
       {/* ========================================================================= */}
-      <div className="bg-slate-900/95 border border-slate-800 rounded-2xl p-4 space-y-3 shadow-lg">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-indigo-400" />
-            <span className="text-xs font-black uppercase tracking-wider text-white">
-              Pengesah Blok Waktu Berturutan &amp; Anti-Kelesuan Guru (SKAS 3.1.3.1)
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
-            {/* 1. Science (SN / AM) 2+3 & No Rehat Split */}
-            <span
-              className={`px-2.5 py-1 rounded-lg border flex items-center gap-1.5 ${
-                consecutiveFatigueAudit.isSnAmCompliant
-                  ? 'bg-emerald-950/60 border-emerald-600/50 text-emerald-300'
-                  : 'bg-rose-950/70 border-rose-600/60 text-rose-300'
-              }`}
-            >
-              {consecutiveFatigueAudit.isSnAmCompliant ? (
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-              ) : (
-                <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
-              )}
-              <span>
-                Sains (SN / AM 2+3 Tanpa Rentas Rehat):{' '}
-                {consecutiveFatigueAudit.isSnAmCompliant
-                  ? 'Patuh'
-                  : `${consecutiveFatigueAudit.snAmIssues.length} Isu`}
-              </span>
-            </span>
+      {(() => {
+        const crossRecessCount = consecutiveFatigueAudit.crossRecessIssues.length;
+        const consecutive5Count = consecutiveFatigueAudit.consecutiveFiveWarnings.length;
+        const clashCount = clashes.length;
+        const hasHardViolations =
+          crossRecessCount > 0 ||
+          consecutive5Count > 0 ||
+          clashCount > 0 ||
+          !consecutiveFatigueAudit.isSnAmCompliant ||
+          !consecutiveFatigueAudit.isBcCompliant;
 
-            {/* 2. Bahasa Cina (BC) 3-Period Contiguity */}
-            <span
-              className={`px-2.5 py-1 rounded-lg border flex items-center gap-1.5 ${
-                consecutiveFatigueAudit.isBcCompliant
-                  ? 'bg-emerald-950/60 border-emerald-600/50 text-emerald-300'
-                  : 'bg-rose-950/70 border-rose-600/60 text-rose-300'
-              }`}
-            >
-              {consecutiveFatigueAudit.isBcCompliant ? (
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-              ) : (
-                <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
-              )}
-              <span>
-                Bahasa Cina (BC 3 Waktu Berturutan):{' '}
-                {consecutiveFatigueAudit.isBcCompliant
-                  ? 'Patuh'
-                  : `${consecutiveFatigueAudit.bcIssues.length} Isu`}
-              </span>
-            </span>
-
-            {/* 3. Consecutive 5 Periods Warning (W1-W5 or W6-W10) */}
-            <span
-              className={`px-2.5 py-1 rounded-lg border flex items-center gap-1.5 ${
-                consecutiveFatigueAudit.isFatigueFree
-                  ? 'bg-emerald-950/60 border-emerald-600/50 text-emerald-300'
-                  : 'bg-amber-950/80 border-amber-500/70 text-amber-300'
-              }`}
-            >
-              {consecutiveFatigueAudit.isFatigueFree ? (
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-              ) : (
-                <Flame className="w-3.5 h-3.5 text-amber-400 animate-pulse" />
-              )}
-              <span>
-                Amaran 5 Waktu Berturut-turut (W1–W5 / W6–W10):{' '}
-                {consecutiveFatigueAudit.isFatigueFree
-                  ? 'Tiada (0 Guru)'
-                  : `${consecutiveFatigueAudit.consecutiveFiveWarnings.length} Sesi Dikesan`}
-              </span>
-            </span>
-          </div>
-        </div>
-
-        {consecutiveFatigueAudit.allIssues.length > 0 && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2 pt-1">
-            {consecutiveFatigueAudit.allIssues.map((issue) => (
-              <div
-                key={issue.id}
-                className={`p-2.5 rounded-xl border text-xs flex items-start gap-2 ${
-                  issue.type === 'CONSECUTIVE_5_FATIGUE'
-                    ? 'bg-amber-950/40 border-amber-500/50 text-amber-200'
-                    : issue.severity === 'ERROR'
-                    ? 'bg-rose-950/50 border-rose-500/50 text-rose-200'
-                    : 'bg-slate-950/80 border-slate-700 text-slate-300'
-                }`}
-              >
-                {issue.type === 'CONSECUTIVE_5_FATIGUE' ? (
-                  <Flame className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+        return (
+          <div
+            className={`border rounded-2xl p-4 space-y-3 shadow-lg transition ${
+              hasHardViolations
+                ? 'bg-rose-950/35 border-rose-600/70'
+                : 'bg-emerald-950/30 border-emerald-600/50'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                {hasHardViolations ? (
+                  <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 animate-pulse" />
                 ) : (
-                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
                 )}
                 <div>
-                  <div className="font-black text-[11px]">{issue.title}</div>
-                  <div className="text-[11px] opacity-90 mt-0.5 leading-snug">{issue.message}</div>
+                  <div className="text-xs font-black uppercase tracking-wider text-white">
+                    {hasHardViolations
+                      ? `Amaran Kekangan Keras: ${crossRecessCount} 跨休息 (Rehat) · ${consecutive5Count} 教师≥5连节 · ${clashCount} 撞课`
+                      : 'Laporan Kesihatan Jadual: 0 跨休息 (Rehat) · 0 教师≥5连节 · 0 撞课 (Pertembungan)'}
+                  </div>
+                  <div className="text-[11px] text-slate-300 mt-0.5">
+                    {hasHardViolations
+                      ? 'Sel merah di dalam jadual menandakan pelanggaran Rehat, guru mengajar ≥5 waktu berturut-turut, atau pertembungan guru.'
+                      : 'Semua blok 2/3 waktu mematuhi sempadan Rehat, tiada guru melebihi 4 waktu berturutan, dan tiada pertembungan masa.'}
+                  </div>
                 </div>
               </div>
-            ))}
+
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                {/* 1. Zero Cross-Recess Status */}
+                <span
+                  className={`px-2.5 py-1 rounded-lg border flex items-center gap-1.5 ${
+                    consecutiveFatigueAudit.isNoCrossRecessCompliant
+                      ? 'bg-emerald-950/60 border-emerald-600/50 text-emerald-300'
+                      : 'bg-rose-950/80 border-rose-500 text-rose-200'
+                  }`}
+                >
+                  {consecutiveFatigueAudit.isNoCrossRecessCompliant ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
+                  )}
+                  <span>
+                    Rentas Rehat:{' '}
+                    {consecutiveFatigueAudit.isNoCrossRecessCompliant ? '0 Kes' : `${crossRecessCount} Kes`}
+                  </span>
+                </span>
+
+                {/* 2. Science (SN / AM) 3+2 & No Rehat Split */}
+                <span
+                  className={`px-2.5 py-1 rounded-lg border flex items-center gap-1.5 ${
+                    consecutiveFatigueAudit.isSnAmCompliant
+                      ? 'bg-emerald-950/60 border-emerald-600/50 text-emerald-300'
+                      : 'bg-rose-950/80 border-rose-500 text-rose-200'
+                  }`}
+                >
+                  {consecutiveFatigueAudit.isSnAmCompliant ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
+                  )}
+                  <span>
+                    Sains (SN/AM 3+2):{' '}
+                    {consecutiveFatigueAudit.isSnAmCompliant
+                      ? 'Patuh'
+                      : `${consecutiveFatigueAudit.snAmIssues.length} Isu`}
+                  </span>
+                </span>
+
+                {/* 3. Bahasa Cina (BC) 3-Period Contiguity */}
+                <span
+                  className={`px-2.5 py-1 rounded-lg border flex items-center gap-1.5 ${
+                    consecutiveFatigueAudit.isBcCompliant
+                      ? 'bg-emerald-950/60 border-emerald-600/50 text-emerald-300'
+                      : 'bg-rose-950/80 border-rose-500 text-rose-200'
+                  }`}
+                >
+                  {consecutiveFatigueAudit.isBcCompliant ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
+                  )}
+                  <span>
+                    BC 3w:{' '}
+                    {consecutiveFatigueAudit.isBcCompliant
+                      ? 'Patuh'
+                      : `${consecutiveFatigueAudit.bcIssues.length} Isu`}
+                  </span>
+                </span>
+
+                {/* 4. Consecutive >=5 Periods Check */}
+                <span
+                  className={`px-2.5 py-1 rounded-lg border flex items-center gap-1.5 ${
+                    consecutiveFatigueAudit.isFatigueFree
+                      ? 'bg-emerald-950/60 border-emerald-600/50 text-emerald-300'
+                      : 'bg-rose-950/80 border-rose-500 text-rose-200'
+                  }`}
+                >
+                  {consecutiveFatigueAudit.isFatigueFree ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Flame className="w-3.5 h-3.5 text-rose-400 animate-pulse" />
+                  )}
+                  <span>
+                    Guru ≥5w Berturut:{' '}
+                    {consecutiveFatigueAudit.isFatigueFree ? '0 Guru' : `${consecutive5Count} Sesi`}
+                  </span>
+                </span>
+
+                {/* 1-Click Auto-Repair Button */}
+                {hasHardViolations && (
+                  <button
+                    type="button"
+                    onClick={handleAutoRepairViolations}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black uppercase tracking-wider shadow-lg shadow-rose-900/40 transition cursor-pointer"
+                    title="Susun semula secara automatik untuk membaiki pelanggaran Rehat, ≥5 waktu berturutan, dan pertembungan guru"
+                  >
+                    <Wrench className="w-3.5 h-3.5" />
+                    <span>Auto-Baiki 1-Klik</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {repairFeedback && (
+              <div
+                className={`rounded-xl px-3 py-2 text-xs font-bold flex items-center justify-between gap-2 border ${
+                  repairFeedback.type === 'SUCCESS'
+                    ? 'bg-emerald-950/80 border-emerald-500/60 text-emerald-200'
+                    : 'bg-amber-950/80 border-amber-500/60 text-amber-200'
+                }`}
+              >
+                <span>{repairFeedback.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setRepairFeedback(null)}
+                  className="text-slate-300 hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {consecutiveFatigueAudit.allIssues.length > 0 && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2 pt-1">
+                {consecutiveFatigueAudit.allIssues.map((issue) => (
+                  <div
+                    key={issue.id}
+                    className="p-2.5 rounded-xl border bg-rose-950/60 border-rose-500/60 text-rose-200 text-xs flex items-start gap-2"
+                  >
+                    {issue.type === 'CONSECUTIVE_5_FATIGUE' ? (
+                      <Flame className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    )}
+                    <div>
+                      <div className="font-black text-[11px]">{issue.title}</div>
+                      <div className="text-[11px] opacity-90 mt-0.5 leading-snug">{issue.message}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
-        )}
-      </div>
+        );
+      })()}
 
       {/* Clashes Warning Notice */}
       {filteredClashes.length > 0 && (
@@ -1617,6 +1713,10 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                               consecutiveFatigueAudit.consecutiveFiveCellKeys.has(
                                 `${grade}_${day}_${targetSlotId}`
                               );
+                            const isCrossRecessCell =
+                              consecutiveFatigueAudit.crossRecessCellKeys.has(
+                                `${grade}_${day}_${targetSlotId}`
+                              );
 
                             const teacherLabel = getTeacherLabel(cell?.teacherCode);
                             const teacherNameOnly = resolveTeacherNameOnly(
@@ -1631,8 +1731,10 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                                 title={
                                   isRadarHighlight && !radar?.valid
                                     ? radar?.clashLabel || radar?.reason
+                                    : isCrossRecessCell
+                                    ? 'Pelanggaran Keras: Blok 2/3 waktu terpecah merentasi Rehat!'
                                     : isConsecutiveFiveFatigue
-                                    ? 'Amaran Anti-Kelesuan: Guru mengajar 5 waktu berturut-turut (W1–W5 atau W6–W10)'
+                                    ? 'Pelanggaran Keras: Guru mengajar ≥5 waktu berturut-turut dalam separuh hari!'
                                     : teacherNameOnly
                                     ? `${cell?.subjectCode || ''} — ${teacherNameOnly} (${teacherLabel})`
                                     : undefined
@@ -1682,10 +1784,8 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                                     ? radar?.valid
                                       ? 'ring-1 ring-emerald-500/80 bg-emerald-950/35 hover:bg-emerald-900/50'
                                       : 'bg-rose-950/75 ring-1 ring-rose-500/90'
-                                    : hasClash
-                                    ? 'bg-rose-950/70 ring-2 ring-rose-500'
-                                    : isConsecutiveFiveFatigue
-                                    ? 'bg-amber-950/60 ring-1 ring-amber-400/80 hover:bg-amber-900/50'
+                                    : hasClash || isCrossRecessCell || isConsecutiveFiveFatigue
+                                    ? 'bg-rose-950/85 ring-2 ring-rose-500 hover:bg-rose-900/70'
                                     : cell
                                     ? targetSlotId === 'PKAR'
                                       ? 'bg-emerald-950/40 hover:bg-emerald-900/50'
@@ -1709,7 +1809,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                                     {cell.subjectCode !== 'PN' && (
                                       <div className="space-y-0.2">
                                         <div className={`text-[10px] font-bold leading-tight break-words ${
-                                          cell.isAutoPKAR ? 'text-emerald-300' : isConsecutiveFiveFatigue ? 'text-amber-300' : 'text-blue-300'
+                                          cell.isAutoPKAR ? 'text-emerald-300' : (isConsecutiveFiveFatigue || isCrossRecessCell) ? 'text-rose-200' : 'text-blue-300'
                                         }`}>
                                           {teacherLabel}
                                         </div>
@@ -1720,11 +1820,18 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                                         )}
                                       </div>
                                     )}
-                                    {isConsecutiveFiveFatigue && (
-                                      <div>
-                                        <span className="inline-block px-1 py-0.2 rounded text-[7px] font-black uppercase tracking-tight bg-amber-500/30 border border-amber-400/60 text-amber-200">
-                                          5w Berturut
-                                        </span>
+                                    {(isCrossRecessCell || isConsecutiveFiveFatigue) && (
+                                      <div className="flex flex-wrap justify-center gap-0.5">
+                                        {isCrossRecessCell && (
+                                          <span className="inline-block px-1 py-0.2 rounded text-[7px] font-black uppercase tracking-tight bg-rose-600/80 border border-rose-400 text-white">
+                                            Rentas Rehat
+                                          </span>
+                                        )}
+                                        {isConsecutiveFiveFatigue && (
+                                          <span className="inline-block px-1 py-0.2 rounded text-[7px] font-black uppercase tracking-tight bg-rose-600/80 border border-rose-400 text-white">
+                                            ≥5w Berturut
+                                          </span>
+                                        )}
                                       </div>
                                     )}
                                     {cell.isPemulihan && (() => {
@@ -1873,6 +1980,10 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                         consecutiveFatigueAudit.consecutiveFiveCellKeys.has(
                           `${selectedGrade}_${day}_${slot.slotId}`
                         );
+                      const isCrossRecessCell =
+                        consecutiveFatigueAudit.crossRecessCellKeys.has(
+                          `${selectedGrade}_${day}_${slot.slotId}`
+                        );
 
                       const teacherLabel = getTeacherLabel(cell?.teacherCode);
                       const teacherNameOnly = resolveTeacherNameOnly(
@@ -1887,8 +1998,10 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                           title={
                             isRadarHighlight && !radar?.valid
                               ? radar?.clashLabel || radar?.reason
+                              : isCrossRecessCell
+                              ? 'Pelanggaran Keras: Blok 2/3 waktu terpecah merentasi Rehat!'
                               : isConsecutiveFiveFatigue
-                              ? 'Amaran Anti-Kelesuan: Guru mengajar 5 waktu berturut-turut (W1–W5 atau W6–W10)'
+                              ? 'Pelanggaran Keras: Guru mengajar ≥5 waktu berturut-turut dalam separuh hari!'
                               : teacherNameOnly
                               ? `${cell?.subjectCode || ''} — ${teacherNameOnly} (${teacherLabel})`
                               : undefined
@@ -1938,10 +2051,8 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                               ? radar?.valid
                                 ? 'ring-1 ring-emerald-500/80 bg-emerald-950/35 hover:bg-emerald-900/50'
                                 : 'bg-rose-950/75 ring-1 ring-rose-500/90'
-                              : hasClash
-                              ? 'bg-rose-950/70 ring-2 ring-rose-500'
-                              : isConsecutiveFiveFatigue
-                              ? 'bg-amber-950/60 ring-1 ring-amber-400/80 hover:bg-amber-900/50'
+                              : hasClash || isCrossRecessCell || isConsecutiveFiveFatigue
+                              ? 'bg-rose-950/85 ring-2 ring-rose-500 hover:bg-rose-900/70'
                               : cell
                               ? isLocked
                                 ? 'bg-blue-950/50'
@@ -1963,7 +2074,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                               {cell.subjectCode !== 'PN' && (
                                 <div className="space-y-0.2">
                                   <div className={`text-[10px] font-bold leading-tight break-words ${
-                                    isConsecutiveFiveFatigue ? 'text-amber-300' : 'text-blue-300'
+                                    (isConsecutiveFiveFatigue || isCrossRecessCell) ? 'text-rose-200' : 'text-blue-300'
                                   }`}>
                                     {teacherLabel}
                                   </div>
@@ -1974,11 +2085,18 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                                   )}
                                 </div>
                               )}
-                              {isConsecutiveFiveFatigue && (
-                                <div>
-                                  <span className="inline-block px-1 py-0.2 rounded text-[7px] font-black uppercase tracking-tight bg-amber-500/30 border border-amber-400/60 text-amber-200">
-                                    5w Berturut
-                                  </span>
+                              {(isCrossRecessCell || isConsecutiveFiveFatigue) && (
+                                <div className="flex flex-wrap justify-center gap-0.5">
+                                  {isCrossRecessCell && (
+                                    <span className="inline-block px-1 py-0.2 rounded text-[7px] font-black uppercase tracking-tight bg-rose-600/80 border border-rose-400 text-white">
+                                      Rentas Rehat
+                                    </span>
+                                  )}
+                                  {isConsecutiveFiveFatigue && (
+                                    <span className="inline-block px-1 py-0.2 rounded text-[7px] font-black uppercase tracking-tight bg-rose-600/80 border border-rose-400 text-white">
+                                      ≥5w Berturut
+                                    </span>
+                                  )}
                                 </div>
                               )}
                               {cell.isPemulihan && (() => {
