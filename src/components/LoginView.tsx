@@ -40,6 +40,9 @@ import { deepSanitizeFirestore } from '../utils/sanitizeFirestore';
 export const ACCESS_DENIED_NOT_SCHOOL_MEMBER =
   'Akses Ditolak: Bukan Warga SJK(C) Chung Hua Balingian';
 
+export const VISITOR_PASS_EXPIRED_MESSAGE =
+  'Tempoh Akses 1 Jam Telah Tamat. Sila hubungi Guru Besar.';
+
 interface LoginViewProps {
   schoolSettings: SchoolSettings | null;
   onLoginSuccess: () => void;
@@ -49,12 +52,14 @@ export const LoginView: React.FC<LoginViewProps> = ({
   schoolSettings,
   onLoginSuccess,
 }) => {
-  const [loginRoleTab, setLoginRoleTab] = useState<'STAFF' | 'MURID' | 'TV_KELAS'>('STAFF');
+  const [loginRoleTab, setLoginRoleTab] = useState<'STAFF' | 'MURID' | 'TV_KELAS' | 'INSPECTOR'>('STAFF');
   const [isSetupMode, setIsSetupMode] = useState(false);
   const [isRegisterAccountMode, setIsRegisterAccountMode] = useState(false);
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [visitorCodeInput, setVisitorCodeInput] = useState('');
+  const [visitorPasswordInput, setVisitorPasswordInput] = useState('');
   const [studentIcInput, setStudentIcInput] = useState('');
   const [studentPassword, setStudentPassword] = useState('12345678');
   const [tvClassSelection, setTvClassSelection] = useState<string>('Tahun 1');
@@ -332,6 +337,113 @@ export const LoginView: React.FC<LoginViewProps> = ({
     }
   };
 
+  // Handle Official Visitor Login (🏛️ Pegawai Pelawat: PPD / JPN / Nazir — 1-Hour Auto-Expiring Read-Only Pass)
+  const handleVisitorLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setResetStatus(null);
+
+    const rawCode = visitorCodeInput.trim();
+    const rawPw = visitorPasswordInput.trim();
+    if (!rawCode) {
+      setErrorMsg('Sila masukkan ID Pelawat (Contoh: PPD-8421).');
+      return;
+    }
+    if (!rawPw || rawPw.length < 6) {
+      setErrorMsg('Sila masukkan Kata Laluan Sementara 6 aksara (Contoh: KPM739).');
+      return;
+    }
+
+    if (typeof window !== 'undefined') {
+      sessionStorage.removeItem('isepadu_tv_kelas_active');
+      sessionStorage.removeItem('isepadu_tv_kelas_class');
+    }
+
+    const mappedEmail = rawCode.includes('@')
+      ? rawCode.toLowerCase()
+      : `${rawCode.toLowerCase()}@visitor.sjkcchb.edu.my`;
+
+    const parseTsMs = (ts: any): number => {
+      if (!ts) return 0;
+      if (typeof ts?.toMillis === 'function') return ts.toMillis();
+      if (typeof ts?.seconds === 'number') return ts.seconds * 1000;
+      if (typeof ts === 'number') return ts;
+      const p = Date.parse(String(ts));
+      return Number.isNaN(p) ? 0 : p;
+    };
+
+    try {
+      setLoading(true);
+      if (auth.currentUser?.isAnonymous) {
+        await signOut(auth).catch(() => {});
+      }
+
+      let cred;
+      try {
+        cred = await signInWithEmailAndPassword(auth, mappedEmail, rawPw);
+      } catch (signInErr: any) {
+        const isStorageQuotaError =
+          signInErr?.code === 'auth/internal-error' ||
+          String(signInErr?.message || '').toLowerCase().includes('transaction was aborted') ||
+          String(signInErr?.message || '').toLowerCase().includes('file_error_no_space') ||
+          String(signInErr?.message || '').toLowerCase().includes('indexeddb');
+        if (isStorageQuotaError) {
+          await setPersistence(auth, inMemoryPersistence);
+          cred = await signInWithEmailAndPassword(auth, mappedEmail, rawPw);
+        } else {
+          throw signInErr;
+        }
+      }
+
+      const uid = cred.user.uid;
+      const [userSnap, passSnap] = await Promise.all([
+        getDoc(doc(db, 'users', uid)).catch(() => null),
+        getDoc(doc(db, 'visitor_passes', uid)).catch(() => null),
+      ]);
+
+      const userData: any = userSnap?.exists() ? userSnap.data() : null;
+      const passData: any = passSnap?.exists() ? passSnap.data() : null;
+      const record = passData || userData;
+
+      if (!record || String(record.role || '').toUpperCase() !== 'INSPECTOR') {
+        await signOut(auth).catch(() => {});
+        setErrorMsg(ACCESS_DENIED_NOT_SCHOOL_MEMBER);
+        return;
+      }
+
+      const isActive =
+        record.active === true &&
+        (userData ? userData.active !== false : true) &&
+        (passData ? passData.active !== false : true);
+      const expiresAtMs =
+        parseTsMs(passData?.expiresAt) || parseTsMs(userData?.expiresAt);
+      const isExpired = !expiresAtMs || Date.now() >= expiresAtMs;
+
+      if (!isActive || isExpired) {
+        await signOut(auth).catch(() => {});
+        setErrorMsg(VISITOR_PASS_EXPIRED_MESSAGE);
+        return;
+      }
+
+      onLoginSuccess();
+    } catch (err: any) {
+      console.error('Visitor sign in error:', err);
+      if (
+        err?.code === 'auth/user-not-found' ||
+        err?.code === 'auth/invalid-credential' ||
+        err?.code === 'auth/wrong-password'
+      ) {
+        setErrorMsg(
+          'ID Pelawat atau Kata Laluan Sementara tidak sah. Sila semak semula kad pas pelawat daripada Guru Besar.'
+        );
+      } else {
+        setErrorMsg(VISITOR_PASS_EXPIRED_MESSAGE);
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
   // Handle Google Real-Name Login for Teachers & Principals (verified against users/YCC3404 in App.tsx)
   const handleGoogleLogin = async () => {
     setErrorMsg(null);
@@ -597,8 +709,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
         {/* Main Form Container */}
         <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-6 sm:p-8 shadow-2xl backdrop-blur-md">
           
-          {/* Top-Level Portal Switcher: Staf/Guru vs Murid vs 📺 Portal Kelas (TV Kelas) */}
-          <div className="grid grid-cols-3 bg-slate-950 p-1.5 rounded-2xl mb-5 border border-slate-800 text-[11px] font-bold gap-1.5">
+          {/* Top-Level Portal Switcher: Staf/Guru vs Murid vs 📺 TV Kelas vs 🏛️ Pegawai Pelawat */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 bg-slate-950 p-1.5 rounded-2xl mb-5 border border-slate-800 text-[11px] font-bold gap-1.5">
             <button
               type="button"
               onClick={() => {
@@ -651,6 +763,24 @@ export const LoginView: React.FC<LoginViewProps> = ({
               <Tv className="w-3.5 h-3.5 shrink-0" />
               <span>📺 TV Kelas</span>
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLoginRoleTab('INSPECTOR');
+                setIsSetupMode(false);
+                setIsRegisterAccountMode(false);
+                setErrorMsg(null);
+                setResetStatus(null);
+              }}
+              className={`py-2.5 px-2 rounded-xl transition flex items-center justify-center space-x-1 ${
+                loginRoleTab === 'INSPECTOR'
+                  ? 'bg-gradient-to-r from-amber-500 to-yellow-400 text-slate-950 shadow-lg shadow-amber-900/40 font-black'
+                  : 'text-yellow-300/85 hover:text-yellow-200'
+              }`}
+              title="🏛️ Pegawai Pelawat (PPD / JPN / Nazir)"
+            >
+              <span>🏛️ Pegawai Pelawat</span>
+            </button>
           </div>
 
           {/* Secondary Staff Sub-tabs (only shown in STAFF mode) */}
@@ -701,7 +831,82 @@ export const LoginView: React.FC<LoginViewProps> = ({
             </div>
           )}
 
-          {loginRoleTab === 'TV_KELAS' ? (
+          {loginRoleTab === 'INSPECTOR' ? (
+            /* --- 🏛️ Pegawai Pelawat (PPD / JPN / Nazir) 1-Hour Read-Only Visitor Pass Login Form --- */
+            <form onSubmit={handleVisitorLogin} className="space-y-4">
+              <div className="p-3 bg-amber-950/40 border border-amber-500/40 rounded-xl text-xs text-amber-200 flex items-start space-x-2.5">
+                <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-black text-amber-300">
+                    🏛️ Pegawai Pelawat (PPD / JPN / Nazir)
+                  </p>
+                  <p className="text-[11px] text-slate-300 mt-0.5">
+                    Masukkan ID Pelawat &amp; Kata Laluan Sementara yang dijana oleh Guru Besar. Akses beroperasi dalam <strong>Mod Baca Sahaja (Read-Only)</strong> dan tamat secara automatik.
+                  </p>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5 flex items-center justify-between">
+                  <span>ID Pelawat (Kod Pas Sementara)</span>
+                  <span className="text-[11px] text-amber-400 font-bold">Contoh: PPD-8421</span>
+                </label>
+                <div className="relative">
+                  <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-500">
+                    <Key className="w-4 h-4 text-amber-400" />
+                  </div>
+                  <input
+                    type="text"
+                    value={visitorCodeInput}
+                    onChange={(e) => setVisitorCodeInput(e.target.value.toUpperCase())}
+                    placeholder="Contoh: PPD-8421"
+                    required
+                    className="w-full pl-10 pr-3 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white placeholder-slate-500 text-sm font-mono uppercase tracking-wider focus:outline-none focus:ring-2 focus:ring-amber-500 transition"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5 flex items-center justify-between">
+                  <span>Kata Laluan Sementara</span>
+                  <span className="text-[11px] text-slate-400 font-normal">6 Aksara (Contoh: KPM739)</span>
+                </label>
+                <div className="relative">
+                  <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-500">
+                    <Lock className="w-4 h-4" />
+                  </div>
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    value={visitorPasswordInput}
+                    onChange={(e) => setVisitorPasswordInput(e.target.value)}
+                    placeholder="Contoh: KPM739"
+                    required
+                    className="w-full pl-10 pr-10 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white placeholder-slate-500 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-amber-500 transition"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-500 hover:text-slate-300"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full py-3 px-4 bg-gradient-to-r from-amber-500 to-yellow-400 hover:from-amber-400 hover:to-yellow-300 text-slate-950 font-black text-sm rounded-xl shadow-lg shadow-amber-900/30 transition disabled:opacity-50 flex items-center justify-center space-x-2"
+              >
+                <Eye className="w-4 h-4" />
+                <span>
+                  {loading
+                    ? 'Mengesahkan Pas Pelawat...'
+                    : 'Log Masuk Pegawai Pelawat (Baca Sahaja)'}
+                </span>
+              </button>
+            </form>
+          ) : loginRoleTab === 'TV_KELAS' ? (
             /* --- 📺 Portal Kelas (TV Kelas) Full-Screen Pet Garden Login Form --- */
             <form onSubmit={handlePortalKelasTVLogin} className="space-y-4">
               <div>

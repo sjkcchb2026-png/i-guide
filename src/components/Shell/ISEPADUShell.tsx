@@ -104,21 +104,23 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
   const [loadingStats, setLoadingStats] = useState<boolean>(true);
   const [myPendingPrograms, setMyPendingPrograms] = useState<KawalanProgramDoc[]>([]);
 
-  const isPrincipal = currentUser.role === 'PRINCIPAL';
+  const isInspector = String(currentUser.role || '').toUpperCase() === 'INSPECTOR';
+  const isPrincipal = currentUser.role === 'PRINCIPAL' && !isInspector;
   const userPosUpper = String((currentUser as any).position || (currentUser as any).jawatan || '').toUpperCase();
   const isAkp =
-    currentUser.category === 'AKP' ||
-    currentUser.role === 'AKP' ||
-    currentUser.role === 'CLERK' ||
-    userPosUpper.includes('PKA') ||
-    userPosUpper.includes('PPM') ||
-    userPosUpper.includes('PT(') ||
-    userPosUpper === 'PT' ||
-    userPosUpper.includes('P/O') ||
-    userPosUpper.includes('PEMBANTU') ||
-    userPosUpper.includes('OPERASI') ||
-    userPosUpper.includes('KERANI');
-  const isGuru = (currentUser.category === 'GURU' || isPrincipal) && !isAkp;
+    !isInspector &&
+    (currentUser.category === 'AKP' ||
+      currentUser.role === 'AKP' ||
+      currentUser.role === 'CLERK' ||
+      userPosUpper.includes('PKA') ||
+      userPosUpper.includes('PPM') ||
+      userPosUpper.includes('PT(') ||
+      userPosUpper === 'PT' ||
+      userPosUpper.includes('P/O') ||
+      userPosUpper.includes('PEMBANTU') ||
+      userPosUpper.includes('OPERASI') ||
+      userPosUpper.includes('KERANI'));
+  const isGuru = ((currentUser.category === 'GURU' || isPrincipal) && !isAkp) || isInspector;
   const activeSchoolCode = resolveRecordSchoolCode(currentUser);
   const displaySchoolName =
     schoolSettings?.schoolName || (isLegacyDefaultSchool(activeSchoolCode) ? DEFAULT_SCHOOL_NAME : activeSchoolCode);
@@ -129,10 +131,11 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
 
   // Detect Guru Besar & 3 PK roles for HEM Sahsiah Dual-Mode & Rotan Confidential RBAC
   const isPkHem =
-    userPosUpper.includes('PK HEM') ||
-    userPosUpper.includes('GPK HEM') ||
-    userPosUpper.includes('HAL EHWAL MURID') ||
-    (currentUser as any).leadershipRole === 'PK_HEM';
+    !isInspector &&
+    (userPosUpper.includes('PK HEM') ||
+      userPosUpper.includes('GPK HEM') ||
+      userPosUpper.includes('HAL EHWAL MURID') ||
+      (currentUser as any).leadershipRole === 'PK_HEM');
   const isPkPentadbiran =
     userPosUpper.includes('PK PENTADBIRAN') ||
     userPosUpper.includes('PK 1') ||
@@ -145,9 +148,109 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
     userPosUpper.includes('KOKURIKULUM') ||
     (currentUser as any).leadershipRole === 'PK_KOKURIKULUM';
   const isGuruBesarOrPK =
-    isPrincipal || isPkHem || isPkPentadbiran || isPkKoko || academicAccess.isAcademicAdmin;
-  // Rekod Sulit Hukuman Rotan is strictly unlocked ONLY for Guru Besar & PK HEM
-  const canAccessRotanConfidential = isPrincipal || isPkHem;
+    isPrincipal || isPkHem || isPkPentadbiran || isPkKoko || academicAccess.isAcademicAdmin || isInspector;
+  // Rekod Sulit Hukuman Rotan is strictly unlocked ONLY for Guru Besar & PK HEM (NEVER for INSPECTOR)
+  const canAccessRotanConfidential = (isPrincipal || isPkHem) && !isInspector;
+
+  // Real-time countdown (MM:SS) for INSPECTOR visitor mode
+  const [inspectorNowMs, setInspectorNowMs] = useState<number>(() => Date.now());
+  const mainContainerRef = React.useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!isInspector) return;
+    const t = setInterval(() => {
+      setInspectorNowMs(Date.now());
+    }, 1000);
+    return () => clearInterval(t);
+  }, [isInspector]);
+
+  const parseInspectorExpiryMs = (ts: any): number => {
+    if (!ts) return 0;
+    if (typeof ts?.toMillis === 'function') return ts.toMillis();
+    if (typeof ts?.seconds === 'number') return ts.seconds * 1000;
+    if (typeof ts === 'number') return ts;
+    const p = Date.parse(String(ts));
+    return Number.isNaN(p) ? 0 : p;
+  };
+
+  const inspectorExpiresAtMs = parseInspectorExpiryMs(currentUser.expiresAt);
+  const inspectorRemainingMs =
+    inspectorExpiresAtMs > 0 ? Math.max(0, inspectorExpiresAtMs - inspectorNowMs) : 3600 * 1000;
+  const inspectorCountdownMMSS = (() => {
+    const totalSec = Math.max(0, Math.floor(inspectorRemainingMs / 1000));
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  })();
+
+  // Global Read-Only DOM Shield for INSPECTOR: hide all Add/Edit/Save/Delete/Import/Sync buttons & block form submissions
+  useEffect(() => {
+    if (!isInspector) return;
+    const root = mainContainerRef.current;
+    if (!root) return;
+
+    const mutationActionPattern =
+      /(\+\s*Tambah|\bTambah\b|\bSimpan\b|\bPadam\b|\bHapus\b|Kemas\s*Kini|Kemaskini|\bEdit\b|\bImport\b|Segerak\s*4-Arah|Jana\s*ID|Jana\s*Jadual|Jana\s*Auto|Rekod\s*Rotan|Rekod\s*Kesalahan|Rekod\s*Amalan|Beri\s*Markah|Tolak\s*Markah|Daftar\s*Surat|Daftar\s*Program|Punch\s*In|Punch\s*Out|Rollback|Pengunduran|Tetapkan\s*Semula|Lantik|Batal\s*Perubahan|立即提交记录|全班集体奖励|立即修复|保存|删除|新增|同步更新|上传并覆盖)/i;
+    const safeNavigationPattern =
+      /(Analisis|Jadual|Senarai|Profil|Sejarah|Log\s*Audit|Dashboard|Kembali|Tutup|Cetak|Muat\s*Turun| PDF|Excel|Paparan|Semua|Prasekolah|Tahun)/i;
+
+    const enforceReadOnlyButtons = () => {
+      const buttons = root.querySelectorAll('button, input[type="submit"], label[role="button"]');
+      buttons.forEach((el) => {
+        const htmlEl = el as HTMLElement;
+        const text = (htmlEl.textContent || htmlEl.getAttribute('title') || '').trim();
+        const isSubmit = htmlEl.getAttribute('type') === 'submit';
+
+        if (isSubmit) {
+          htmlEl.style.setProperty('display', 'none', 'important');
+          return;
+        }
+        if (mutationActionPattern.test(text) && !safeNavigationPattern.test(text)) {
+          htmlEl.style.setProperty('display', 'none', 'important');
+          return;
+        }
+        // Hide pure icon delete/edit buttons (e.g. trash/edit icons with title or aria-label)
+        const titleAttr = (
+          htmlEl.getAttribute('title') ||
+          htmlEl.getAttribute('aria-label') ||
+          ''
+        ).toLowerCase();
+        if (
+          titleAttr.includes('padam') ||
+          titleAttr.includes('hapus') ||
+          titleAttr.includes('delete') ||
+          titleAttr.includes('edit') ||
+          titleAttr.includes('simpan') ||
+          titleAttr.includes('tambah')
+        ) {
+          htmlEl.style.setProperty('display', 'none', 'important');
+        }
+      });
+
+      // Also hide file upload inputs in read-only mode
+      const fileInputs = root.querySelectorAll('input[type="file"]');
+      fileInputs.forEach((fi) => {
+        (fi as HTMLInputElement).disabled = true;
+      });
+    };
+
+    const blockSubmit = (e: Event) => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
+
+    enforceReadOnlyButtons();
+    const observer = new MutationObserver(() => {
+      enforceReadOnlyButtons();
+    });
+    observer.observe(root, { childList: true, subtree: true });
+    root.addEventListener('submit', blockSubmit, true);
+
+    return () => {
+      observer.disconnect();
+      root.removeEventListener('submit', blockSubmit, true);
+    };
+  }, [isInspector, activeWorkspace, academicTab]);
 
   // OPPM & PDCA module is currently closed to all users per administrator instruction
   const isOppmPdcaOpen = false;
@@ -277,8 +380,34 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans print:min-h-0 print:bg-white print:text-slate-900">
+      {/* ================= GOLDEN READ-ONLY VISITOR BANNER (INSPECTOR ONLY) ================= */}
+      {isInspector && (
+        <div className="print:hidden sticky top-0 z-50 bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-500 text-slate-950 px-4 py-2.5 shadow-lg border-b border-amber-300">
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-black">
+            <div className="flex items-center gap-2">
+              <span className="px-2 py-0.5 rounded-md bg-slate-950 text-amber-300 font-mono text-[11px] uppercase">
+                {currentUser.visitorCode || 'INSPECTOR'}
+              </span>
+              <span>
+                👁️ Mod Baca Sahaja (Pegawai Pelawat) · Baki Masa: {inspectorCountdownMMSS}
+              </span>
+            </div>
+            <div className="flex items-center gap-3 text-[11px] font-bold">
+              {currentUser.agencyNote && (
+                <span className="hidden md:inline px-2.5 py-0.5 rounded-full bg-amber-950/15 border border-slate-950/20 text-slate-900">
+                  🏛️ {currentUser.agencyNote}
+                </span>
+              )}
+              <span className="text-slate-900">
+                Semua fungsi tambah/ubah/padam &amp; rekod sulit dikunci
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ================= TOP NAVIGATION BAR ================= */}
-      <header className="print:hidden bg-slate-900 border-b border-slate-800 sticky top-0 z-40 shadow-xl">
+      <header className={`print:hidden bg-slate-900 border-b border-slate-800 sticky ${isInspector ? 'top-10' : 'top-0'} z-40 shadow-xl`}>
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between h-16 sm:h-20">
             {/* Branding */}
@@ -444,8 +573,8 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
                 <span>Kehadiran Staf</span>
               </button>
 
-              {/* Master Data (Guru Besar / Admin only) */}
-              {isPrincipal && (
+              {/* Master Data (Guru Besar / Admin / Read-Only Inspector) */}
+              {(isPrincipal || isInspector) && (
                 <button
                   onClick={() => setActiveWorkspace('master-data')}
                   className={`flex items-center space-x-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all shrink-0 ${
@@ -466,26 +595,36 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
                 <p className="text-xs font-bold text-white truncate max-w-[160px]">{currentUser.name}</p>
                 <div className="flex items-center justify-end gap-1.5 mt-0.5">
                   <span className={`px-1.5 py-0.2 rounded text-[9px] font-black uppercase tracking-wider border ${
-                    isPrincipal
+                    isInspector
+                      ? 'bg-amber-500 text-slate-950 border-amber-400'
+                      : isPrincipal
                       ? 'bg-indigo-950 text-indigo-300 border-indigo-700/60'
                       : isAkp
                       ? 'bg-amber-950 text-amber-300 border-amber-700/60'
                       : 'bg-emerald-950 text-emerald-300 border-emerald-700/60'
                   }`}>
-                    {currentUser.role === 'PRINCIPAL' ? 'GURU BESAR' : isAkp ? 'AKP / PO' : currentUser.category || 'GURU'}
+                    {isInspector
+                      ? 'PEGAWAI PELAWAT (BACA SAHAJA)'
+                      : currentUser.role === 'PRINCIPAL'
+                      ? 'GURU BESAR'
+                      : isAkp
+                      ? 'AKP / PO'
+                      : currentUser.category || 'GURU'}
                   </span>
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setIsPasswordModalOpen(true)}
-                title="Tukar Kata Laluan (Kata Laluan Asal: 12345678)"
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-indigo-300 border border-slate-700/60 text-xs font-bold transition cursor-pointer"
-              >
-                <Key className="w-3.5 h-3.5 text-indigo-400" />
-                <span className="hidden md:inline">Tukar Kata Laluan</span>
-              </button>
+              {!isInspector && (
+                <button
+                  type="button"
+                  onClick={() => setIsPasswordModalOpen(true)}
+                  title="Tukar Kata Laluan (Kata Laluan Asal: 12345678)"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-indigo-300 border border-slate-700/60 text-xs font-bold transition cursor-pointer"
+                >
+                  <Key className="w-3.5 h-3.5 text-indigo-400" />
+                  <span className="hidden md:inline">Tukar Kata Laluan</span>
+                </button>
+              )}
 
               <button
                 onClick={onLogout}
@@ -585,7 +724,7 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
             >
               Kehadiran
             </button>
-            {isPrincipal && (
+            {(isPrincipal || isInspector) && (
               <button
                 onClick={() => setActiveWorkspace('master-data')}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 ${
@@ -600,7 +739,10 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
       </header>
 
       {/* ================= WORKSPACE BODY ================= */}
-      <main className="flex-1 w-full max-w-none mx-auto p-3 sm:p-5 lg:p-6 print:max-w-none print:p-0">
+      <main
+        ref={mainContainerRef}
+        className="flex-1 w-full max-w-none mx-auto p-3 sm:p-5 lg:p-6 print:max-w-none print:p-0"
+      >
         
         {/* ---------------- 1. DASHBOARD WORKSPACE ---------------- */}
         {activeWorkspace === 'dashboard' && (
@@ -1522,7 +1664,7 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
             )}
 
             {/* Attendance Content: Render StaffPunchIn or Principal Dashboard */}
-            {isPrincipal && principalAttendanceView === 'management' ? (
+            {(isPrincipal || isInspector) && principalAttendanceView === 'management' ? (
               <PrincipalDashboard
                 currentUser={currentUser}
                 schoolSettings={schoolSettings}
@@ -1537,7 +1679,7 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
         {/* ---------------- 4. MASTER DATA WORKSPACE ---------------- */}
         {activeWorkspace === 'master-data' && (
           <div className="animate-fade-in">
-            {isPrincipal ? (
+            {isPrincipal || isInspector ? (
               <MasterDataDashboard
                 schoolCode={displaySchoolCode}
                 schoolSettings={schoolSettings}

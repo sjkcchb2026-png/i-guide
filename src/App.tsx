@@ -195,14 +195,18 @@ export default function App() {
 
         const userEmail = (user.email || '').toLowerCase().trim();
         const isStudentAuthEmail = userEmail.endsWith('@murid.sjkcchb.edu.my');
+        const isVisitorAuthEmail = userEmail.endsWith('@visitor.sjkcchb.edu.my');
         const isDesignatedAdmin =
           userEmail === 'sjkcchb2026@gmail.com' || userEmail === 'sean3919531@gmail.com';
         const adminDocRef = doc(db, 'admins', user.uid);
-        const adminSnap = isStudentAuthEmail
-          ? null
-          : await getDoc(adminDocRef).catch(() => null);
+        const adminSnap =
+          isStudentAuthEmail || isVisitorAuthEmail
+            ? null
+            : await getDoc(adminDocRef).catch(() => null);
         const isLegacySuperAdmin =
-          !isStudentAuthEmail && ((adminSnap && adminSnap.exists()) || isDesignatedAdmin);
+          !isStudentAuthEmail &&
+          !isVisitorAuthEmail &&
+          ((adminSnap && adminSnap.exists()) || isDesignatedAdmin);
 
         if (isDesignatedAdmin && (!adminSnap || !adminSnap.exists())) {
           await setDoc(
@@ -318,7 +322,7 @@ export default function App() {
         }
 
         // If /users/{uid} doesn't exist yet for staff, try email auto-link for pre-registered users/personnel/teachers/YCC3404 roster
-        if (!resolvedUserSnap.exists() && userEmail && !isStudentAuthEmail) {
+        if (!resolvedUserSnap.exists() && userEmail && !isStudentAuthEmail && !isVisitorAuthEmail) {
           // Stage A: Query pre-registered `users` collection by email
           try {
             const qUsers = query(collection(db, 'users'), where('email', '==', userEmail));
@@ -531,6 +535,7 @@ export default function App() {
             'AKP',
             'ADMIN',
             'SYSTEM_ADMIN',
+            'INSPECTOR',
           ];
 
           // Reject any user not belonging to YCC3404 or without a valid school role
@@ -547,21 +552,67 @@ export default function App() {
             return;
           }
 
+          // Verify 1-hour expiry and active status for INSPECTOR visitor passes
+          if (roleUpper === 'INSPECTOR' || isVisitorAuthEmail) {
+            const parseTsMs = (ts: any): number => {
+              if (!ts) return 0;
+              if (typeof ts?.toMillis === 'function') return ts.toMillis();
+              if (typeof ts?.seconds === 'number') return ts.seconds * 1000;
+              if (typeof ts === 'number') return ts;
+              const p = Date.parse(String(ts));
+              return Number.isNaN(p) ? 0 : p;
+            };
+            const passSnap = await getDoc(doc(db, 'visitor_passes', user.uid)).catch(() => null);
+            const passData: any = passSnap?.exists() ? passSnap.data() : null;
+            const expMs = parseTsMs(passData?.expiresAt) || parseTsMs(profile.expiresAt);
+            const isPassActive =
+              profile.active !== false && (passData ? passData.active !== false : true);
+            if (!isPassActive || !expMs || Date.now() >= expMs) {
+              if (typeof window !== 'undefined') {
+                sessionStorage.setItem(
+                  'isepadu_auth_denied_msg',
+                  'Tempoh Akses 1 Jam Telah Tamat. Sila hubungi Guru Besar.'
+                );
+              }
+              await signOut(auth).catch(() => {});
+              setCurrentUserProfile(null);
+              setLoading(false);
+              return;
+            }
+            profile.role = 'INSPECTOR';
+            if (passData?.expiresAt) profile.expiresAt = passData.expiresAt;
+            if (passData?.visitorCode) profile.visitorCode = passData.visitorCode;
+            if (passData?.agencyNote) profile.agencyNote = passData.agencyNote;
+          }
+
           if (profile.schoolCode !== 'YCC3404') {
             profile.schoolCode = 'YCC3404';
-            await setDoc(userDocRef, { schoolCode: 'YCC3404' }, { merge: true }).catch(() => {});
+            if (roleUpper !== 'INSPECTOR') {
+              await setDoc(userDocRef, { schoolCode: 'YCC3404' }, { merge: true }).catch(() => {});
+            }
           }
 
           // Preserve legacy superAdmin principal elevation for YCC3404
-          if (isLegacySuperAdmin && isLegacyDefaultSchool(resolvedCode)) {
+          if (isLegacySuperAdmin && isLegacyDefaultSchool(resolvedCode) && roleUpper !== 'INSPECTOR') {
             profile.role = 'PRINCIPAL';
             profile.category = 'PRINCIPAL';
             profile.hasClerkAccess = true;
           }
 
           if (profile.active === false) {
-            setAccessDeniedReason('DEACTIVATED');
-            setCurrentUserProfile(null);
+            if (roleUpper === 'INSPECTOR') {
+              if (typeof window !== 'undefined') {
+                sessionStorage.setItem(
+                  'isepadu_auth_denied_msg',
+                  'Tempoh Akses 1 Jam Telah Tamat. Sila hubungi Guru Besar.'
+                );
+              }
+              await signOut(auth).catch(() => {});
+              setCurrentUserProfile(null);
+            } else {
+              setAccessDeniedReason('DEACTIVATED');
+              setCurrentUserProfile(null);
+            }
           } else {
             setCurrentUserProfile(profile);
             const finalRoleUpper = String(profile.role || '').toUpperCase();
@@ -597,7 +648,9 @@ export default function App() {
           if (typeof window !== 'undefined') {
             sessionStorage.setItem(
               'isepadu_auth_denied_msg',
-              'Akses Ditolak: Bukan Warga SJK(C) Chung Hua Balingian'
+              isVisitorAuthEmail
+                ? 'Tempoh Akses 1 Jam Telah Tamat. Sila hubungi Guru Besar.'
+                : 'Akses Ditolak: Bukan Warga SJK(C) Chung Hua Balingian'
             );
           }
           await signOut(auth).catch(() => {});
@@ -612,6 +665,97 @@ export default function App() {
 
     return () => unsubscribe();
   }, []);
+
+  // 3. Dual Real-Time Monitoring for INSPECTOR (1-second countdown timer + Firestore onSnapshot on users/{uid} & visitor_passes/{uid})
+  useEffect(() => {
+    const roleUpper = String(currentUserProfile?.role || '').toUpperCase();
+    if (!currentUserProfile?.uid || roleUpper !== 'INSPECTOR') return;
+
+    const parseTsMs = (ts: any): number => {
+      if (!ts) return 0;
+      if (typeof ts?.toMillis === 'function') return ts.toMillis();
+      if (typeof ts?.seconds === 'number') return ts.seconds * 1000;
+      if (typeof ts === 'number') return ts;
+      const p = Date.parse(String(ts));
+      return Number.isNaN(p) ? 0 : p;
+    };
+
+    let latestExpiresAtMs = parseTsMs(currentUserProfile.expiresAt);
+    let latestActive = currentUserProfile.active !== false;
+    let isSigningOut = false;
+
+    const triggerImmediateVisitorSignOut = () => {
+      if (isSigningOut) return;
+      isSigningOut = true;
+      if (typeof window !== 'undefined') {
+        sessionStorage.setItem(
+          'isepadu_auth_denied_msg',
+          'Tempoh Akses 1 Jam Telah Tamat. Sila hubungi Guru Besar.'
+        );
+      }
+      signOut(auth).catch(() => {});
+      setCurrentUserProfile(null);
+    };
+
+    const checkExpiryNow = () => {
+      if (!latestActive || (latestExpiresAtMs > 0 && Date.now() >= latestExpiresAtMs)) {
+        triggerImmediateVisitorSignOut();
+      }
+    };
+
+    checkExpiryNow();
+
+    const unsubUser = onSnapshot(
+      doc(db, 'users', currentUserProfile.uid),
+      (snap) => {
+        if (!snap.exists()) {
+          triggerImmediateVisitorSignOut();
+          return;
+        }
+        const data: any = snap.data();
+        if (data.active === false) {
+          latestActive = false;
+          triggerImmediateVisitorSignOut();
+          return;
+        }
+        const exp = parseTsMs(data.expiresAt);
+        if (exp > 0) {
+          latestExpiresAtMs = exp;
+          setCurrentUserProfile((prev) => (prev ? { ...prev, expiresAt: data.expiresAt } : prev));
+        }
+        checkExpiryNow();
+      },
+      () => {}
+    );
+
+    const unsubPass = onSnapshot(
+      doc(db, 'visitor_passes', currentUserProfile.uid),
+      (snap) => {
+        if (!snap.exists()) return;
+        const data: any = snap.data();
+        if (data.active === false) {
+          latestActive = false;
+          triggerImmediateVisitorSignOut();
+          return;
+        }
+        const exp = parseTsMs(data.expiresAt);
+        if (exp > 0) {
+          latestExpiresAtMs = exp;
+          setCurrentUserProfile((prev) => (prev ? { ...prev, expiresAt: data.expiresAt } : prev));
+        }
+        checkExpiryNow();
+      },
+      () => {}
+    );
+
+    const intervalId = setInterval(checkExpiryNow, 1000);
+
+    return () => {
+      unsubUser();
+      unsubPass();
+      clearInterval(intervalId);
+    };
+  }, [currentUserProfile?.uid, currentUserProfile?.role]);
 
   const handleLogout = async () => {
     try {

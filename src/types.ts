@@ -1,6 +1,23 @@
 export type StaffCategory = 'GURU' | 'AKP' | 'PRINCIPAL';
 
-export type UserRole = 'PRINCIPAL' | 'GURU' | 'AKP' | 'CLERK' | 'subject_teacher' | 'class_teacher' | 'head_department' | 'admin' | 'student' | 'murid' | 'secretary' | 'principal' | 'visitor';
+export type UserRole = 'PRINCIPAL' | 'GURU' | 'AKP' | 'CLERK' | 'INSPECTOR' | 'subject_teacher' | 'class_teacher' | 'head_department' | 'admin' | 'student' | 'murid' | 'secretary' | 'principal' | 'visitor';
+
+export interface VisitorPassRecord {
+  uid: string;
+  schoolCode: string;
+  role: 'INSPECTOR';
+  visitorCode: string;
+  tempPassword?: string;
+  email: string;
+  agencyNote: string;
+  durationMinutes: number;
+  active: boolean;
+  createdByUid?: string;
+  createdByName?: string;
+  createdAt: any;
+  expiresAt: any;
+  revokedAt?: any;
+}
 
 export interface SchoolProfile {
   schoolCode: string;
@@ -46,6 +63,10 @@ export interface UserProfile {
   schoolCode?: string;
   category?: StaffCategory;
   role: UserRole;
+  visitorCode?: string;
+  agencyNote?: string;
+  expiresAt?: any;
+  durationMinutes?: number;
   studentId?: string;
   student_id?: string;
   noKp?: string;

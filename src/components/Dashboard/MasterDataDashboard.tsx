@@ -41,6 +41,7 @@ import {
   mergeMySGCatalogWithSaved,
 } from '../../utils/mysgJawatankuasaCatalog';
 import { MySGJawatankuasaTab } from './MySGJawatankuasaTab';
+import { VisitorPassGeneratorCard } from './VisitorPassGeneratorCard';
 import { StudentProfileModal } from '../Student/StudentProfileModal';
 import { TimetableSystem } from '../Timetable/TimetableSystem';
 import { StaffRoleCell } from './StaffRoleCell';
@@ -2452,6 +2453,13 @@ export default function MasterDataDashboard({
       </div>
 
       <div className="p-8">
+        {/* Principal's 1-Hour Temporary Visitor Pass Generator (Only visible to Guru Besar / Admin, never INSPECTOR) */}
+        <VisitorPassGeneratorCard
+          currentUser={currentUser}
+          schoolCode={activeSchoolCode}
+          schoolName={schoolConfig?.schoolName || schoolSettings?.schoolName}
+        />
+
         {loading && (
           <div className="flex items-center justify-center py-20 bg-white rounded-3xl border border-slate-100 shadow-sm mb-6">
             <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
