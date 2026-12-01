@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   DayOfWeek,
   DAYS_OF_WEEK,
@@ -19,7 +19,7 @@ import {
   PrasekolahTimetableDoc,
 } from '../../utils/prasekolahTimetable';
 import { exportSingleTeacherToExcel } from '../../utils/timetableExport';
-import { Printer, FileSpreadsheet, Download } from 'lucide-react';
+import { Printer, FileSpreadsheet, Download, Search } from 'lucide-react';
 import { useSchoolTenant } from '../../contexts/SchoolTenantContext';
 
 interface TeacherPrasekolahSummary {
@@ -167,8 +167,8 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
   pageBreakClass = '',
 }) => {
   const bundle = useMemo(
-    () => buildTeacherOptionAMatrix(schedule, teacher.code, academicYear, guruPemulihanCode),
-    [schedule, teacher.code, academicYear, guruPemulihanCode]
+    () => buildTeacherOptionAMatrix(schedule, teacher.code, academicYear, guruPemulihanCode, teacher),
+    [schedule, teacher, academicYear, guruPemulihanCode]
   );
 
   const praSummary = useMemo(
@@ -646,20 +646,40 @@ export const TeacherTimetableView: React.FC<TeacherTimetableViewProps> = ({
   const [selectedTeacherCode, setSelectedTeacherCode] = useState<string>(
     lockedTeacherCode || defaultTeacherCode || teacherMapping.list[0]?.code || ''
   );
+  const [teacherSearchQuery, setTeacherSearchQuery] = useState<string>('');
+  const hasManualSelectionRef = useRef<boolean>(false);
   const [isExporting, setIsExporting] = useState(false);
 
   useEffect(() => {
     if (lockedTeacherCode) {
       setSelectedTeacherCode(lockedTeacherCode);
-    } else if (defaultTeacherCode && teacherMapping.list.some((t) => t.code === defaultTeacherCode)) {
-      setSelectedTeacherCode(defaultTeacherCode);
-    } else if (
-      !selectedTeacherCode &&
-      teacherMapping.list.length > 0
-    ) {
+      return;
+    }
+    if (!hasManualSelectionRef.current && defaultTeacherCode) {
+      const matched = teacherMapping.list.find(
+        (t) => t.code.toUpperCase() === defaultTeacherCode.trim().toUpperCase()
+      );
+      if (matched) {
+        setSelectedTeacherCode(matched.code);
+        return;
+      }
+    }
+    if (!selectedTeacherCode && teacherMapping.list.length > 0) {
       setSelectedTeacherCode(teacherMapping.list[0].code);
     }
   }, [lockedTeacherCode, defaultTeacherCode, teacherMapping.list, selectedTeacherCode]);
+
+  const filteredTeachers = useMemo(() => {
+    const q = teacherSearchQuery.trim().toUpperCase();
+    if (!q) return teacherMapping.list;
+    const hits = teacherMapping.list.filter(
+      (t) =>
+        t.name.toUpperCase().includes(q) ||
+        t.code.toUpperCase().includes(q) ||
+        String(t.position || t.role || '').toUpperCase().includes(q)
+    );
+    return hits.length > 0 ? hits : teacherMapping.list;
+  }, [teacherMapping.list, teacherSearchQuery]);
 
   const selectedTeacher = useMemo(() => {
     const targetCode = lockedTeacherCode || selectedTeacherCode;
@@ -687,7 +707,8 @@ export const TeacherTimetableView: React.FC<TeacherTimetableViewProps> = ({
       schedule,
       selectedTeacher.code,
       academicYear,
-      guruPemulihanCode
+      guruPemulihanCode,
+      selectedTeacher
     );
     const pra = buildTeacherPrasekolahSummary(prasekolahDoc, selectedTeacher.code);
     const combinedDaily = {
@@ -795,31 +816,67 @@ export const TeacherTimetableView: React.FC<TeacherTimetableViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {/* Teacher Selector Dropdown or Locked Personal Badge */}
+          {/* Searchable Pilih Guru Dropdown or Locked Personal Badge */}
           {lockedTeacherCode ? (
             <div className="px-3.5 py-2 bg-slate-950 border border-emerald-500/40 rounded-xl text-xs font-black text-emerald-300">
               Jadual Persendirian Saya: [{selectedTeacher?.code}] {selectedTeacher?.name}
             </div>
           ) : (
-            <select
-              value={selectedTeacher?.code || ''}
-              onChange={(e) => setSelectedTeacherCode(e.target.value)}
-              className="px-3.5 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs font-bold text-white outline-none focus:border-blue-500 cursor-pointer max-w-xs"
-            >
-              {teacherMapping.list.map((t, idx) => {
-                const isPraTeacher =
-                  Boolean(
+            <div className="flex flex-wrap items-center gap-2 bg-slate-950/90 border border-blue-500/40 rounded-2xl p-1.5">
+              <span className="text-[11px] font-black uppercase tracking-wider text-blue-300 pl-2">
+                Pilih Guru:
+              </span>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={teacherSearchQuery}
+                  onChange={(e) => {
+                    const nextQ = e.target.value;
+                    setTeacherSearchQuery(nextQ);
+                    const qUpper = nextQ.trim().toUpperCase();
+                    if (qUpper) {
+                      const firstMatch = teacherMapping.list.find(
+                        (t) =>
+                          t.name.toUpperCase().includes(qUpper) ||
+                          t.code.toUpperCase().includes(qUpper) ||
+                          String(t.position || t.role || '').toUpperCase().includes(qUpper)
+                      );
+                      if (firstMatch) {
+                        hasManualSelectionRef.current = true;
+                        setSelectedTeacherCode(firstMatch.code);
+                      }
+                    }
+                  }}
+                  placeholder="Cari nama / kod guru..."
+                  aria-label="Cari guru untuk melihat jadual"
+                  className="pl-8 pr-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-xl text-xs font-bold text-white placeholder-slate-500 outline-none focus:border-blue-500 w-44"
+                />
+              </div>
+              <select
+                value={selectedTeacher?.code || ''}
+                onChange={(e) => {
+                  hasManualSelectionRef.current = true;
+                  setSelectedTeacherCode(e.target.value);
+                }}
+                aria-label="Pilih Guru"
+                className="px-3 py-1.5 bg-slate-900 border border-slate-700 rounded-xl text-xs font-bold text-white outline-none focus:border-blue-500 cursor-pointer max-w-xs"
+              >
+                {filteredTeachers.map((t, idx) => {
+                  const isPraTeacher = Boolean(
                     prasekolahDoc?.guruPrasekolahCode &&
                       t.code.toUpperCase() === prasekolahDoc.guruPrasekolahCode.trim().toUpperCase()
                   );
-                return (
-                  <option key={`${t.code}_${t.id}_${idx}`} value={t.code}>
-                    [{t.num}] {t.code} - {t.name}
-                    {isPraTeacher ? ' · [Prasekolah]' : ''}
-                  </option>
-                );
-              })}
-            </select>
+                  return (
+                    <option key={`${t.code}_${t.id}_${idx}`} value={t.code}>
+                      [{t.num}] {t.code} - {t.name}
+                      {t.position ? ` (${t.position})` : ''}
+                      {isPraTeacher ? ' · [Prasekolah]' : ''}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
           )}
 
           <button
@@ -858,10 +915,10 @@ export const TeacherTimetableView: React.FC<TeacherTimetableViewProps> = ({
               type="button"
               onClick={onBulkPrintPdf}
               className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-bold uppercase tracking-wider border border-slate-700 transition cursor-pointer"
-              title="Cetak semua jadual dalam format A4 Landskap"
+              title="Cetak semua jadual guru dalam format A4 Landskap"
             >
               <Printer className="w-4 h-4 text-amber-400" />
-              <span>Semua PDF</span>
+              <span>Cetak Semua Jadual Guru</span>
             </button>
           )}
         </div>

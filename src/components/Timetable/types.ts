@@ -22,7 +22,9 @@ export interface TimetableCell {
   subjectCode: string;  // e.g. 'BC', 'BM', 'PN', 'PKAR'
   subjectName: string;  // e.g. 'BAHASA CINA'
   teacherCode: string;  // e.g. 'GB' or '1' or 'NCY/VY'
+  teacherId?: string;   // Optional Firestore teacher/personnel document ID
   secondaryTeacherCode?: string; // Guru 2 (Guru Bersama / Co-Teacher)
+  secondaryTeacherId?: string;
   isCoTeaching?: boolean; // Flagged for team teaching
   teacherName?: string; // e.g. 'GURU BESAR'
   periodLength?: number;// 1 (30m) or 0.5 (15m for PKAR) or 2 (60m)

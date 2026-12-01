@@ -12,6 +12,8 @@ export interface TeacherDirectoryEntry {
   num: number;
   code: string;
   name: string;
+  role?: string;
+  position?: string;
   isGuruPemulihan?: boolean;
 }
 
@@ -420,6 +422,39 @@ function resolveTeacherSubjectForCell(
   };
 }
 
+export function doesCellMatchTeacherEntry(
+  cell: TimetableCell | null | undefined,
+  teacherCode: string,
+  teacherEntry?: Pick<TeacherDirectoryEntry, 'id' | 'code' | 'name'>
+): boolean {
+  if (!cell) return false;
+  const tCode = (teacherEntry?.code || teacherCode || '').trim().toUpperCase();
+  const tId = (teacherEntry?.id || '').trim().toUpperCase();
+  const tName = (teacherEntry?.name || '').trim().toUpperCase();
+
+  const codeTokens = [
+    ...parseTeacherCodes(cell.teacherCode),
+    ...parseTeacherCodes(cell.secondaryTeacherCode),
+  ];
+  if (tCode && codeTokens.includes(tCode)) return true;
+  if (tId && codeTokens.includes(tId)) return true;
+  if (tName && codeTokens.includes(tName)) return true;
+
+  const cellTeacherId = String(cell.teacherId || '').trim().toUpperCase();
+  const cellSecTeacherId = String(cell.secondaryTeacherId || '').trim().toUpperCase();
+  if (tId && (cellTeacherId === tId || cellSecTeacherId === tId)) return true;
+  if (tCode && (cellTeacherId === tCode || cellSecTeacherId === tCode)) return true;
+
+  const cellTeacherName = String(cell.teacherName || '').trim().toUpperCase();
+  if (tName && cellTeacherName) {
+    if (cellTeacherName === tName) return true;
+    const nameTokens = cellTeacherName.split(/[/,&+]/).map((s) => s.trim()).filter(Boolean);
+    if (nameTokens.includes(tName)) return true;
+  }
+
+  return false;
+}
+
 /**
  * Builds the exact Option A Teacher Personal Timetable matrix and Lampiran B Analysis table.
  */
@@ -427,9 +462,10 @@ export function buildTeacherOptionAMatrix(
   schedule: ScheduleGrid,
   teacherCode: string,
   academicYear: string = '2027',
-  guruPemulihanCode?: string
+  guruPemulihanCode?: string,
+  teacherEntry?: Pick<TeacherDirectoryEntry, 'id' | 'code' | 'name'>
 ): TeacherOptionABundle {
-  const tCode = (teacherCode || '').trim().toUpperCase();
+  const tCode = (teacherCode || teacherEntry?.code || '').trim().toUpperCase();
   const isT1Shifted = isKP2027Year1Active(academicYear);
 
   const grid: Record<DayOfWeek, Record<string, OptionACellEntry | null>> = {
@@ -511,7 +547,7 @@ export function buildTeacherOptionAMatrix(
     let membacaBadgeText = 'MEMBACA T.1 [07:15-07:30]';
     if (isT1Shifted) {
       const membCell = schedule[1]?.[day]?.['MEMBACA'];
-      if (membCell && parseTeacherCodes(membCell.teacherCode).includes(tCode)) {
+      if (membCell && doesCellMatchTeacherEntry(membCell, tCode, teacherEntry)) {
         hasMembacaT1Today = true;
         const mLen = membCell.periodLength ?? 0.5;
         const customCode = (membCell.subjectCode || 'MEMBACA').trim().toUpperCase();
@@ -536,7 +572,7 @@ export function buildTeacherOptionAMatrix(
         const cell = schedule[grade]?.[day]?.[gs.slotId];
         if (!cell || !cell.subjectCode || cell.subjectCode.toUpperCase() === 'PN') return;
 
-        const mainstreamMatch = parseTeacherCodes(cell.teacherCode).includes(tCode);
+        const mainstreamMatch = doesCellMatchTeacherEntry(cell, tCode, teacherEntry);
         const pemulihanTeacher = resolveCellPemulihanTeacher(cell, guruPemulihanCode);
         const pemulihanMatch = Boolean(cell.isPemulihan && pemulihanTeacher === tCode && !mainstreamMatch);
 
@@ -654,9 +690,9 @@ export function buildTeacherOptionAMatrix(
       const w4Assigned =
         y1W4 &&
         y1W4.subjectCode?.toUpperCase() !== 'PN' &&
-        parseTeacherCodes(y1W4.teacherCode).includes(tCode);
+        doesCellMatchTeacherEntry(y1W4, tCode, teacherEntry);
       const pkarAssigned =
-        y1Pkar && parseTeacherCodes(y1Pkar.teacherCode).includes(tCode);
+        y1Pkar && doesCellMatchTeacherEntry(y1Pkar, tCode, teacherEntry);
 
       if (w4Assigned || pkarAssigned) {
         const pkarLen = y1Pkar?.periodLength ?? 0.5;

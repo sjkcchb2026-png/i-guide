@@ -4871,20 +4871,18 @@ function runSingleScheduleAttempt(
           }
 
           if (shiftOk) {
-            const tList = getAllCellTeacherCodes(c2, normalizedPemCode);
-            const tFree = tList.every((t) => {
-              const addedPkar = isKP2027Year1 && grade === 1 && slot.slotId === 'W4' ? 0.5 : 0;
-              const newLoad = getEffectiveTeacherDayLoad(t, day) + 1 + addedPkar;
-              if (newLoad > MAX_TEACHER_DAILY_PERIODS + 1e-6) return false;
-              if (newLoad > 7.0 + 1e-6) {
-                const weeklyT = teacherTotalWorkload.get(t) || 0;
-                const maxOver7 = weeklyT <= 36 ? 1 : Math.min(5, Math.ceil(weeklyT - 35));
-                const otherOver7 = DAYS_OF_WEEK.filter((d) => d !== day && getEffectiveTeacherDayLoad(t, d) > 7.0 + 1e-6).length;
-                if (otherOver7 >= maxOver7) return false;
+            const tFree = isSlotFreeForTeacher(
+              c2.teacherCode,
+              day,
+              [slot],
+              c2.subjectCode,
+              grade,
+              {
+                dailyCapOverride: 8,
+                enforceBreaks: false,
+                allowSingleDayOver7: true,
               }
-              const intervals = teacherIntervals.get(t) || [];
-              return !isTeacherBusyInTimeRange(intervals, day, slot.startMinutes, slot.endMinutes, c2.subjectCode);
-            });
+            );
 
             if (tFree) {
               bookSlots(grade, day, [slot], c2);
@@ -7719,7 +7717,7 @@ function repairGridViolationsInPlace(
   }
 
   // PASS 2: Fix any Teacher >= 5 Consecutive Teaching Periods in a half-day (Sebelum Rehat / Selepas Rehat)
-  for (let iter = 0; iter < 40; iter++) {
+  for (let iter = 0; iter < 500; iter++) {
     let repairedOne = false;
 
     for (const day of DAYS_OF_WEEK) {
@@ -7877,7 +7875,7 @@ function repairGridViolationsInPlace(
     return true;
   };
 
-  for (let clashIter = 0; clashIter < 40; clashIter++) {
+  for (let clashIter = 0; clashIter < 500; clashIter++) {
     const clashes = detectScheduleClashes(grid, academicYear, normalizedPemCode);
     if (clashes.length === 0) break;
 
@@ -8140,11 +8138,150 @@ function repairGridViolationsInPlace(
   return totalFixed;
 }
 
+export interface TimetableValidationReport {
+  isValid: boolean;
+  clashCount: number;
+  clashes: TimetableClash[];
+  consecutive5PlusCount: number;
+  consecutive5PlusViolations: string[];
+  maxConsecutivePreRecess: number;
+  maxConsecutivePostRecess: number;
+  crossRecessCount: number;
+  emptyRegularSlots: Array<{ grade: number; day: DayOfWeek; slotId: string; label: string }>;
+  emptyRegularSlotKeys: Set<string>;
+  summaryText: string;
+}
+
+export function validateTimetable(
+  grid: ScheduleGrid,
+  academicYear: string = '2027',
+  guruPemulihanCode?: string
+): TimetableValidationReport {
+  const normalizedPemCode = guruPemulihanCode?.trim().toUpperCase() || undefined;
+  const clashes = detectScheduleClashes(grid, academicYear, normalizedPemCode);
+  const teacherCodes = new Set<string>();
+  const emptyRegularSlots: Array<{ grade: number; day: DayOfWeek; slotId: string; label: string }> = [];
+  const emptyRegularSlotKeys = new Set<string>();
+
+  let maxConsecutivePreRecess = 0;
+  let maxConsecutivePostRecess = 0;
+  const consecutive5PlusViolations: string[] = [];
+
+  for (let g = 1; g <= 6; g++) {
+    for (const d of DAYS_OF_WEEK) {
+      const daySlots = getGradeDaySlots(g, d, academicYear);
+      for (const s of daySlots) {
+        if (s.isRecess) continue;
+        const c = grid[g]?.[d]?.[s.slotId];
+        if (c && c.teacherCode) {
+          getAllCellTeacherCodes(c, normalizedPemCode).forEach((t) => teacherCodes.add(t));
+        } else if (
+          !c &&
+          s.slotId !== 'PKAR' &&
+          s.slotId !== 'MEMBACA' &&
+          s.slotId !== 'TASMIK'
+        ) {
+          emptyRegularSlots.push({
+            grade: g,
+            day: d,
+            slotId: s.slotId,
+            label: `Tahun ${g} · ${d} · ${s.slotId} (${s.startTime}-${s.endTime})`,
+          });
+          emptyRegularSlotKeys.add(`${g}_${d}_${s.slotId}`);
+        }
+      }
+    }
+  }
+
+  // Evaluate exact half-day max consecutive periods per teacher (Sebelum Rehat <= 585, Selepas Rehat >= 615)
+  for (const day of DAYS_OF_WEEK) {
+    const teacherMap = new Map<
+      string,
+      Array<{ day: DayOfWeek; startMinutes: number; endMinutes: number; subjectCode: string }>
+    >();
+    for (let g = 1; g <= 6; g++) {
+      const daySlots = getGradeDaySlots(g, day, academicYear).filter((s) => !s.isRecess);
+      for (const s of daySlots) {
+        const c = grid[g]?.[day]?.[s.slotId];
+        if (!c || !c.subjectCode || c.subjectCode.toUpperCase() === 'PN') continue;
+        getAllCellTeacherCodes(c, normalizedPemCode).forEach((t) => {
+          const list = teacherMap.get(t) || [];
+          list.push({
+            day,
+            startMinutes: s.startMinutes,
+            endMinutes: s.endMinutes,
+            subjectCode: c.subjectCode,
+          });
+          teacherMap.set(t, list);
+        });
+      }
+    }
+    for (const [teacher, ivs] of teacherMap.entries()) {
+      const preStreak = getMaxConsecutiveTeachingStreakInHalfDay(
+        ivs.filter((iv) => iv.endMinutes <= 585)
+      );
+      const postStreak = getMaxConsecutiveTeachingStreakInHalfDay(
+        ivs.filter((iv) => iv.startMinutes >= 615)
+      );
+      if (preStreak > maxConsecutivePreRecess) maxConsecutivePreRecess = preStreak;
+      if (postStreak > maxConsecutivePostRecess) maxConsecutivePostRecess = postStreak;
+      if (preStreak >= 5) {
+        consecutive5PlusViolations.push(
+          `Guru ${teacher} (${day} Sebelum Rehat): ${preStreak} waktu berturut-turut`
+        );
+      }
+      if (postStreak >= 5) {
+        consecutive5PlusViolations.push(
+          `Guru ${teacher} (${day} Selepas Rehat): ${postStreak} waktu berturut-turut`
+        );
+      }
+    }
+  }
+
+  const audit = auditScheduleWorkload(
+    grid,
+    Array.from(teacherCodes),
+    academicYear,
+    normalizedPemCode
+  );
+
+  const clashCount = clashes.length;
+  const consecutive5PlusCount = Math.max(
+    audit.consecutive5PlusViolations,
+    consecutive5PlusViolations.length
+  );
+  const crossRecessCount = audit.crossRecessViolations;
+  const isValid = clashCount === 0 && consecutive5PlusCount === 0 && crossRecessCount === 0;
+
+  const summaryText = isValid
+    ? '✅ 0 Pertindihan Guru | ✅ Maksimum 4 Waktu Berturut-turut (Sebelum/Selepas Rehat)'
+    : `⚠️ ${clashCount} Pertindihan Guru | ${consecutive5PlusCount} Sesi ≥5 Waktu Berturut | ${crossRecessCount} Rentas Rehat`;
+
+  return {
+    isValid,
+    clashCount,
+    clashes,
+    consecutive5PlusCount,
+    consecutive5PlusViolations,
+    maxConsecutivePreRecess,
+    maxConsecutivePostRecess,
+    crossRecessCount,
+    emptyRegularSlots,
+    emptyRegularSlotKeys,
+    summaryText,
+  };
+}
+
 export function repairScheduleViolations(
   inputGrid: ScheduleGrid,
   academicYear: string = '2027',
   guruPemulihanCode?: string
-): { grid: ScheduleGrid; fixedCount: number; remainingViolations: string[] } {
+): {
+  grid: ScheduleGrid;
+  fixedCount: number;
+  remainingViolations: string[];
+  validation: TimetableValidationReport;
+} {
   const clonedGrid: ScheduleGrid = JSON.parse(JSON.stringify(inputGrid));
   const normalizedPemCode = guruPemulihanCode?.trim().toUpperCase() || undefined;
   const fixedCount = repairGridViolationsInPlace(clonedGrid, academicYear, normalizedPemCode);
@@ -8164,14 +8301,15 @@ export function repairScheduleViolations(
   }
 
   const audit = auditScheduleWorkload(clonedGrid, Array.from(teacherCodes), academicYear, normalizedPemCode);
-  const clashes = detectScheduleClashes(clonedGrid, academicYear, normalizedPemCode);
+  const validation = validateTimetable(clonedGrid, academicYear, normalizedPemCode);
+  const clashes = validation.clashes;
   const remainingViolations = [
     ...clashes.map(
       (cl) => `Pertembungan Guru ${cl.teacherCode} (${cl.day} T${cl.gradeA} ${cl.slotA} & T${cl.gradeB} ${cl.slotB})`
     ),
     ...audit.violations,
   ];
-  return { grid: clonedGrid, fixedCount, remainingViolations };
+  return { grid: clonedGrid, fixedCount, remainingViolations, validation };
 }
 
 /**
@@ -8282,7 +8420,12 @@ export function generateAutoSchedule(
   academicYear: string = '2027',
   variationSeed?: number,
   guruPemulihanCode?: string
-): { grid: ScheduleGrid; clashes: TimetableClash[]; unplaced: string[] } {
+): {
+  grid: ScheduleGrid;
+  clashes: TimetableClash[];
+  unplaced: string[];
+  validation: TimetableValidationReport;
+} {
   const effectiveVariationSeed = variationSeed !== undefined ? variationSeed : autoVariationCounter++;
   const cleanMatrix: SubjectAllocationRow[] = JSON.parse(JSON.stringify(matrixData));
   const prevSig = getPreviousScheduleSignature();
@@ -8370,16 +8513,22 @@ export function generateAutoSchedule(
   const chosen = bestCandidate!;
   const sanitizedGrid: ScheduleGrid = JSON.parse(JSON.stringify(chosen.grid));
 
-  // Final guaranteed safety pass if any clash somehow survived
-  if (chosen.clashes.length > 0) {
+  // Final guaranteed safety pass if any clash, cross-recess, or >=5 consecutive survived
+  if (
+    chosen.clashes.length > 0 ||
+    chosen.audit.consecutive5PlusViolations > 0 ||
+    chosen.audit.crossRecessViolations > 0
+  ) {
     repairGridViolationsInPlace(sanitizedGrid, academicYear, normalizedPemCode);
     autoPairPKARInGrid(sanitizedGrid, academicYear);
-    chosen.clashes = detectScheduleClashes(sanitizedGrid, academicYear, normalizedPemCode);
   }
+
+  const validation = validateTimetable(sanitizedGrid, academicYear, normalizedPemCode);
 
   return {
     grid: sanitizedGrid,
-    clashes: chosen.clashes,
+    clashes: validation.clashes,
     unplaced: chosen.unplaced,
+    validation,
   };
 }

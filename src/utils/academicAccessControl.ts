@@ -23,6 +23,7 @@ export interface ClassTeacherAssignmentItem {
 
 export interface AcademicAccessProfile {
   isAcademicAdmin: boolean;
+  canViewAllTimetables: boolean;
   teacherId: string;
   teacherShortCode: string;
   teacherName: string;
@@ -545,6 +546,7 @@ export function isSchoolLeadershipRole(params: {
   isSystemAdmin?: boolean;
 }): {
   isLeadership: boolean;
+  canViewAllTimetables: boolean;
   isGB: boolean;
   isPK1: boolean;
   isPKHEM: boolean;
@@ -557,36 +559,39 @@ export function isSchoolLeadershipRole(params: {
   const leadershipNorm = leadershipRaw.replace(/[\s_-]+/g, '_');
   const posRaw = String(params.position || '').trim().toUpperCase();
   const jawatanRaw = String(params.jawatan || '').trim().toUpperCase();
+  const combinedNorm = `${roleNorm} ${leadershipNorm} ${posRaw.replace(/[\s_-]+/g, '_')} ${jawatanRaw.replace(/[\s_-]+/g, '_')}`;
   const posCompact = `${posRaw} ${jawatanRaw} ${roleRaw} ${leadershipRaw}`.replace(/[\s_-]+/g, '');
   const codeUpper = String(params.shortCode || '').trim().toUpperCase();
 
   const isGB =
-    roleNorm === 'GURU_BESAR' ||
-    roleNorm === 'PRINCIPAL' ||
-    roleRaw === 'GURU BESAR' ||
+    roleNorm.includes('GURU_BESAR') ||
+    roleNorm.includes('PRINCIPAL') ||
+    roleRaw.includes('GURU BESAR') ||
     roleRaw === 'GB' ||
-    leadershipNorm === 'GURU_BESAR' ||
-    leadershipNorm === 'PRINCIPAL' ||
-    leadershipRaw === 'GURU BESAR' ||
+    leadershipNorm.includes('GURU_BESAR') ||
+    leadershipNorm.includes('PRINCIPAL') ||
+    leadershipRaw.includes('GURU BESAR') ||
     leadershipRaw === 'GB' ||
+    combinedNorm.includes('GURU_BESAR') ||
+    combinedNorm.includes('PRINCIPAL') ||
     posCompact.includes('GURUBESAR') ||
     posRaw === 'GB' ||
     jawatanRaw === 'GB' ||
     codeUpper === 'TYM';
 
   const isPK1 =
-    roleNorm === 'PK1' ||
-    roleNorm === 'GPK1' ||
-    roleNorm === 'PK_1' ||
-    roleNorm === 'GPK_1' ||
-    roleNorm === 'PK_PENTADBIRAN' ||
-    roleNorm === 'GPK_PENTADBIRAN' ||
-    leadershipNorm === 'PK1' ||
-    leadershipNorm === 'GPK1' ||
-    leadershipNorm === 'PK_1' ||
-    leadershipNorm === 'GPK_1' ||
-    leadershipNorm === 'PK_PENTADBIRAN' ||
-    leadershipNorm === 'GPK_PENTADBIRAN' ||
+    roleNorm.includes('PK1') ||
+    roleNorm.includes('GPK1') ||
+    roleNorm.includes('PK_1') ||
+    roleNorm.includes('GPK_1') ||
+    roleNorm.includes('PK_PENTADBIRAN') ||
+    roleNorm.includes('GPK_PENTADBIRAN') ||
+    leadershipNorm.includes('PK1') ||
+    leadershipNorm.includes('GPK1') ||
+    leadershipNorm.includes('PK_1') ||
+    leadershipNorm.includes('GPK_1') ||
+    leadershipNorm.includes('PK_PENTADBIRAN') ||
+    leadershipNorm.includes('GPK_PENTADBIRAN') ||
     posCompact.includes('PK1') ||
     posCompact.includes('GPK1') ||
     posCompact.includes('PKPENTADBIRAN') ||
@@ -596,14 +601,14 @@ export function isSchoolLeadershipRole(params: {
     codeUpper === 'HHH';
 
   const isPKHEM =
-    roleNorm === 'PK_HEM' ||
-    roleNorm === 'GPK_HEM' ||
-    roleNorm === 'PKHEM' ||
-    roleNorm === 'GPKHEM' ||
-    leadershipNorm === 'PK_HEM' ||
-    leadershipNorm === 'GPK_HEM' ||
-    leadershipNorm === 'PKHEM' ||
-    leadershipNorm === 'GPKHEM' ||
+    roleNorm.includes('PK_HEM') ||
+    roleNorm.includes('GPK_HEM') ||
+    roleNorm.includes('PKHEM') ||
+    roleNorm.includes('GPKHEM') ||
+    leadershipNorm.includes('PK_HEM') ||
+    leadershipNorm.includes('GPK_HEM') ||
+    leadershipNorm.includes('PKHEM') ||
+    leadershipNorm.includes('GPKHEM') ||
     posCompact.includes('PKHEM') ||
     posCompact.includes('GPKHEM') ||
     posCompact.includes('PENOLONGKANANHEM') ||
@@ -611,22 +616,22 @@ export function isSchoolLeadershipRole(params: {
     codeUpper === 'LCI';
 
   const isPKKK =
-    roleNorm === 'PK_KOKURIKULUM' ||
-    roleNorm === 'GPK_KOKURIKULUM' ||
-    roleNorm === 'PK_KOKO' ||
-    roleNorm === 'GPK_KOKO' ||
-    roleNorm === 'PK_KK' ||
-    roleNorm === 'GPK_KK' ||
-    roleNorm === 'PKKK' ||
-    roleNorm === 'GPKKK' ||
-    leadershipNorm === 'PK_KOKURIKULUM' ||
-    leadershipNorm === 'GPK_KOKURIKULUM' ||
-    leadershipNorm === 'PK_KOKO' ||
-    leadershipNorm === 'GPK_KOKO' ||
-    leadershipNorm === 'PK_KK' ||
-    leadershipNorm === 'GPK_KK' ||
-    leadershipNorm === 'PKKK' ||
-    leadershipNorm === 'GPKKK' ||
+    roleNorm.includes('PK_KOKURIKULUM') ||
+    roleNorm.includes('GPK_KOKURIKULUM') ||
+    roleNorm.includes('PK_KOKO') ||
+    roleNorm.includes('GPK_KOKO') ||
+    roleNorm.includes('PK_KK') ||
+    roleNorm.includes('GPK_KK') ||
+    roleNorm.includes('PKKK') ||
+    roleNorm.includes('GPKKK') ||
+    leadershipNorm.includes('PK_KOKURIKULUM') ||
+    leadershipNorm.includes('GPK_KOKURIKULUM') ||
+    leadershipNorm.includes('PK_KOKO') ||
+    leadershipNorm.includes('GPK_KOKO') ||
+    leadershipNorm.includes('PK_KK') ||
+    leadershipNorm.includes('GPK_KK') ||
+    leadershipNorm.includes('PKKK') ||
+    leadershipNorm.includes('GPKKK') ||
     posCompact.includes('PKKOKURIKULUM') ||
     posCompact.includes('GPKKOKURIKULUM') ||
     posCompact.includes('PENOLONGKANANKOKURIKULUM') ||
@@ -637,14 +642,19 @@ export function isSchoolLeadershipRole(params: {
     codeUpper === 'LRR';
 
   const isSysAdmin =
-    roleNorm === 'ADMIN' ||
-    roleNorm === 'SYSTEM_ADMIN' ||
-    roleNorm === 'SUPERADMIN' ||
-    roleNorm === 'SUPER_ADMIN' ||
+    roleNorm.includes('SYSTEM_ADMIN') ||
+    roleNorm.includes('SUPER_ADMIN') ||
+    roleNorm.includes('SUPERADMIN') ||
+    roleNorm.includes('ADMIN') ||
+    leadershipNorm.includes('SYSTEM_ADMIN') ||
+    leadershipNorm.includes('ADMIN') ||
+    posCompact.includes('SYSTEMADMIN') ||
     Boolean(params.isSystemAdmin);
 
+  const isLeadership = Boolean(isGB || isPK1 || isPKHEM || isPKKK || isSysAdmin);
   return {
-    isLeadership: Boolean(isGB || isPK1 || isPKHEM || isPKKK || isSysAdmin),
+    isLeadership,
+    canViewAllTimetables: isLeadership,
     isGB,
     isPK1,
     isPKHEM,
@@ -946,6 +956,7 @@ export function computeAcademicAccessFromData(params: {
 
   return {
     isAcademicAdmin,
+    canViewAllTimetables: leadership.canViewAllTimetables,
     teacherId: matched.teacherId,
     teacherShortCode: matched.teacherShortCode,
     teacherName: matched.teacherName,
@@ -972,9 +983,12 @@ export async function resolveAcademicAccessControl(
 
   try {
     const cleanYearSlug = cleanYear.replace(/\//g, '-');
-    const [personnelSnap, allocSnap, classesSnap, ttScopedSnap, ttMatrixSnap, mysgPrimarySnap, mysgSnap] =
+    const [personnelSnap, teachersSnap, allocSnap, classesSnap, ttScopedSnap, ttMatrixSnap, mysgPrimarySnap, mysgSnap] =
       await Promise.all([
         getDocs(query(collection(db, 'personnel'), where('schoolCode', '==', cleanSchool))).catch(
+          () => null
+        ),
+        getDocs(query(collection(db, 'teachers'), where('schoolCode', '==', cleanSchool))).catch(
           () => null
         ),
         getDocs(
@@ -990,6 +1004,16 @@ export async function resolveAcademicAccessControl(
           () => null
         ),
       ]);
+
+    const mergedStaffMap = new Map<string, any>();
+    [personnelSnap, teachersSnap].forEach((snap) => {
+      if (!snap) return;
+      snap.docs.forEach((d) => {
+        if (!mergedStaffMap.has(d.id)) {
+          mergedStaffMap.set(d.id, { id: d.id, ...d.data() });
+        }
+      });
+    });
 
     let timetableDocData = ttScopedSnap?.exists()
       ? ttScopedSnap.data()
@@ -1021,7 +1045,7 @@ export async function resolveAcademicAccessControl(
     return computeAcademicAccessFromData({
       currentUser,
       academicYear: cleanYear,
-      personnelDocs: personnelSnap ? personnelSnap.docs.map((d) => ({ id: d.id, ...d.data() })) : [],
+      personnelDocs: Array.from(mergedStaffMap.values()),
       subjectAllocationDocs: allocSnap
         ? allocSnap.docs.map((d) => ({ id: d.id, ...d.data() }))
         : [],
@@ -1123,9 +1147,12 @@ export function useAcademicAccessControl(
       () => {}
     );
 
-    // Fetch supporting collections
+    // Fetch supporting collections (both personnel and teachers)
     Promise.all([
       getDocs(query(collection(db, 'personnel'), where('schoolCode', '==', cleanSchool))).catch(
+        () => null
+      ),
+      getDocs(query(collection(db, 'teachers'), where('schoolCode', '==', cleanSchool))).catch(
         () => null
       ),
       getDocs(
@@ -1137,9 +1164,18 @@ export function useAcademicAccessControl(
       getDocs(
         query(collection(db, 'governance_assignments'), where('schoolCode', '==', cleanSchool))
       ).catch(() => null),
-    ]).then(([pSnap, aSnap, cSnap, gSnap]) => {
+    ]).then(([pSnap, tSnap, aSnap, cSnap, gSnap]) => {
       if (!active) return;
-      if (pSnap) setPersonnelDocs(pSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      const mergedMap = new Map<string, any>();
+      [pSnap, tSnap].forEach((snap) => {
+        if (!snap) return;
+        snap.docs.forEach((d) => {
+          if (!mergedMap.has(d.id)) {
+            mergedMap.set(d.id, { id: d.id, ...d.data() });
+          }
+        });
+      });
+      setPersonnelDocs(Array.from(mergedMap.values()));
       if (aSnap) setSubjectAllocationDocs(aSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
       if (cSnap) setClassDocs(cSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
       if (gSnap) setGovernanceDocs(gSnap.docs.map((d) => ({ id: d.id, ...d.data() })));

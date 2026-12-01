@@ -15,6 +15,7 @@ import {
   normalizePrasekolahTimetableDoc,
 } from '../../utils/prasekolahTimetable';
 import { TeacherTimetableView, LampiranBPrintableSheet } from './TeacherTimetableView';
+import { SemakGuruKosongView } from './SemakGuruKosongView';
 import { ReliefSchedulingView } from '../ReliefSchedulingView';
 import { exportAllTimetablesToExcel } from '../../utils/timetableExport';
 import { OFFICIAL_TEACHERS, generateTeacherShortCode } from '../../constants/officialRoster';
@@ -41,7 +42,8 @@ import {
   createEmptyScheduleGrid, 
   detectScheduleClashes, 
   generateAutoSchedule,
-  repairScheduleViolations
+  repairScheduleViolations,
+  validateTimetable
 } from './autoScheduler';
 import {
   TeacherDirectoryEntry,
@@ -69,7 +71,9 @@ import {
   Calendar,
   FileSpreadsheet,
   Download,
-  Baby
+  Baby,
+  Search,
+  Wrench
 } from 'lucide-react';
 
 export type TimetableTab = 
@@ -80,6 +84,7 @@ export type TimetableTab =
   | 'JT1_6' 
   | 'PRASEKOLAH'
   | 'BGURU' 
+  | 'GURU_KOSONG'
   | 'RELIEF'
   | 'JG1_50';
 
@@ -128,7 +133,12 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
       currentUser?.isSystemAdmin,
     ]
   );
-  const isAcademicAdmin = accessProfile.isAcademicAdmin || syncLeadership.isLeadership;
+  const canViewAllTimetables =
+    accessProfile.canViewAllTimetables ||
+    accessProfile.isAcademicAdmin ||
+    syncLeadership.canViewAllTimetables ||
+    syncLeadership.isLeadership;
+  const isAcademicAdmin = canViewAllTimetables;
   const allowedClassGrades = useMemo(
     () => accessProfile.classTeacherOf.map((c) => c.yearLevel),
     [accessProfile.classTeacherOf]
@@ -193,21 +203,31 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
 
     async function loadData() {
       try {
-        // 1. Load Personnel (Strictly teachers in active school; exclude AKP)
-        const pSnap = await getDocs(collection(db, 'personnel')).catch(() => null);
+        // 1. Load both Personnel and Teachers collections (Strictly teachers & leadership in active school; exclude AKP)
+        const [pSnap, tSnap] = await Promise.all([
+          getDocs(collection(db, 'personnel')).catch(() => null),
+          getDocs(collection(db, 'teachers')).catch(() => null),
+        ]);
         const teachers: PersonnelProfile[] = [];
-        if (pSnap && !pSnap.empty) {
-          const seenEmails = new Set<string>();
-          pSnap.forEach((d) => {
+        const seenKeys = new Set<string>();
+        [pSnap, tSnap].forEach((snap) => {
+          if (!snap || snap.empty) return;
+          snap.forEach((d) => {
             const data = d.data();
             if (belongsToSchool(data, activeSchoolCode) && isTeacherForTimetable(data) && data.name) {
               const emailKey = String(data.email || '').toLowerCase().trim();
-              if (emailKey && seenEmails.has(emailKey)) return;
-              if (emailKey) seenEmails.add(emailKey);
+              const idKey = d.id;
+              const nameKey = String(data.name || '').replace(/\s+/g, ' ').trim().toUpperCase();
+              if ((emailKey && seenKeys.has(`e:${emailKey}`)) || seenKeys.has(`id:${idKey}`) || seenKeys.has(`n:${nameKey}`)) {
+                return;
+              }
+              if (emailKey) seenKeys.add(`e:${emailKey}`);
+              seenKeys.add(`id:${idKey}`);
+              if (nameKey) seenKeys.add(`n:${nameKey}`);
               teachers.push({ ...data, id: d.id } as PersonnelProfile);
             }
           });
-        }
+        });
 
         // Only merge Balingian official teachers for legacy YCC3404
         if (isLegacySchool) {
@@ -448,6 +468,8 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
         num: dedupedList.length + 1,
         code,
         name: cleanName,
+        role: (t as any).role,
+        position: (t as any).position || (t as any).jawatan,
         isGuruPemulihan: Boolean((t as any).isGuruPemulihan),
       });
     });
@@ -488,10 +510,15 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
     [teacherMapping.list]
   );
 
+  const timetableValidation = useMemo(
+    () => validateTimetable(schedule, selectedYear, guruPemulihanCode),
+    [schedule, selectedYear, guruPemulihanCode]
+  );
+
   // Re-evaluate minute-level clashes (including Guru Pemulihan) whenever schedule, year, or Guru Pemulihan changes
   useEffect(() => {
-    setClashes(detectScheduleClashes(schedule, selectedYear, guruPemulihanCode));
-  }, [schedule, selectedYear, guruPemulihanCode]);
+    setClashes(timetableValidation.clashes);
+  }, [timetableValidation]);
 
   // Auto-sync Pemulihan links on non-overridden Pemulihan cells when Guru Pemulihan changes
   useEffect(() => {
@@ -620,13 +647,14 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
       });
 
       hydrateSchedulePemulihanLinks(grid, guruPemulihanCode);
-      let newClashes = detectScheduleClashes(grid, selectedYear, guruPemulihanCode);
-      if (newClashes.length > 0) {
+      let finalValidation = validateTimetable(grid, selectedYear, guruPemulihanCode);
+      if (!finalValidation.isValid) {
         const repaired = repairScheduleViolations(grid, selectedYear, guruPemulihanCode);
         grid = repaired.grid;
         hydrateSchedulePemulihanLinks(grid, guruPemulihanCode);
-        newClashes = detectScheduleClashes(grid, selectedYear, guruPemulihanCode);
+        finalValidation = validateTimetable(grid, selectedYear, guruPemulihanCode);
       }
+      const newClashes = finalValidation.clashes;
       setSchedule(grid);
       setClashes(newClashes);
 
@@ -645,12 +673,12 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
         console.warn('Auto-save schedule notice:', err)
       );
 
-      if (newClashes.length > 0) {
-        setSaveStatus(`Amaran: ${newClashes.length} pertembungan guru dikesan${unplaced.length > 0 ? ` dan ${unplaced.length} waktu tidak dapat ditempatkan` : ''}. Sila guna Baiki Auto.`);
+      if (!finalValidation.isValid) {
+        setSaveStatus(`Amaran: ${finalValidation.summaryText}${unplaced.length > 0 ? ` (${unplaced.length} waktu tidak dapat ditempatkan)` : ''}`);
       } else if (unplaced.length > 0) {
-        setSaveStatus(`Jadual waktu berjaya dijana dengan sifar pertembungan! (${unplaced.length} waktu memerlukan pelarasan manual)`);
+        setSaveStatus(`${finalValidation.summaryText} (${unplaced.length} waktu memerlukan pelarasan manual)`);
       } else {
-        setSaveStatus('Jadual waktu berjaya dijana secara automatik dengan sifar pertembungan!');
+        setSaveStatus(`Jadual waktu berjaya dijana! ${finalValidation.summaryText}`);
       }
       setTimeout(() => setSaveStatus(null), 5000);
     } catch (err: any) {
@@ -866,6 +894,18 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
               </button>
 
               <button
+                onClick={() => setActiveTab('GURU_KOSONG')}
+                className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-black transition cursor-pointer ${
+                  activeTab === 'GURU_KOSONG'
+                    ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/30'
+                    : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                }`}
+              >
+                <Search className="w-3.5 h-3.5 text-emerald-300" />
+                <span>Semak Guru Kosong</span>
+              </button>
+
+              <button
                 onClick={() => setActiveTab('RELIEF')}
                 className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-black transition cursor-pointer ${
                   activeTab === 'RELIEF'
@@ -886,7 +926,7 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
                 }`}
               >
                 <Users className="w-3.5 h-3.5" />
-                <span>JG1–50 (Guru)</span>
+                <span>JG1–50 (Pilih Guru)</span>
               </button>
             </>
           )}
@@ -964,10 +1004,47 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
         )}
       </div>
 
+      {isAcademicAdmin && activeTab !== 'AGIHAN' && (
+        <div
+          className={`p-3.5 rounded-2xl border text-xs font-bold flex flex-wrap items-center justify-between gap-3 print:hidden ${
+            timetableValidation.isValid
+              ? 'bg-emerald-950/50 border-emerald-700/60 text-emerald-200'
+              : 'bg-rose-950/60 border-rose-600/70 text-rose-200'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {timetableValidation.isValid ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            )}
+            <span>{timetableValidation.summaryText}</span>
+            {timetableValidation.emptyRegularSlots.length > 0 && (
+              <span className="px-2 py-0.5 rounded-md bg-rose-500/20 border border-rose-500/40 text-rose-200 text-[10px] font-black">
+                {timetableValidation.emptyRegularSlots.length} Slot Kosong
+              </span>
+            )}
+          </div>
+          {!timetableValidation.isValid && (
+            <button
+              type="button"
+              onClick={() => {
+                const repaired = repairScheduleViolations(schedule, selectedYear, guruPemulihanCode);
+                handleUpdateSchedule(repaired.grid);
+              }}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-black uppercase tracking-wider cursor-pointer"
+            >
+              <Wrench className="w-3.5 h-3.5" />
+              <span>Baiki Automatik</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {saveStatus && (
         <div
           className={`p-3 rounded-xl border text-xs font-bold flex items-center gap-2 print:hidden ${
-            saveStatus.includes('Ralat')
+            saveStatus.includes('Ralat') || saveStatus.includes('Amaran')
               ? 'bg-rose-950/80 border-rose-700 text-rose-200'
               : 'bg-emerald-950/80 border-emerald-700 text-emerald-200'
           }`}
@@ -1084,6 +1161,16 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
             schoolCode={activeSchoolCode}
             schoolName={activeSchoolName}
             prasekolahTimetable={prasekolahDoc}
+          />
+        )}
+
+        {isAcademicAdmin && activeTab === 'GURU_KOSONG' && (
+          <SemakGuruKosongView
+            schedule={schedule}
+            academicYear={selectedYear}
+            teacherMapping={teacherMapping}
+            guruPemulihanCode={guruPemulihanCode}
+            prasekolahDoc={prasekolahDoc}
           />
         )}
 

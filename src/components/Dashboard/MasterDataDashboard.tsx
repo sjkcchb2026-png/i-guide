@@ -3221,6 +3221,7 @@ export default function MasterDataDashboard({
                     activeAcademicYear={selectedAcademicYear || '2027'}
                     schoolCode={activeSchoolCode}
                     schoolName={displaySchoolName}
+                    currentUser={currentUser}
                   />
                 ) : (
                   <div className="bg-white p-8 rounded-3xl border border-slate-200 shadow-md">

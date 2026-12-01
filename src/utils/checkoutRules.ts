@@ -294,6 +294,7 @@ export function isTeacherForTimetable(profile: {
   emel?: string;
   category?: string;
   role?: string;
+  leadershipRole?: string;
   position?: string;
   jawatan?: string;
 }): boolean {
@@ -324,8 +325,27 @@ export function isTeacherForTimetable(profile: {
     return true;
   }
 
-  // 3. 明确教师分类与角色
-  if (category === 'GURU' || category === 'PRINCIPAL' || role === 'GURU' || role === 'PRINCIPAL') {
+  // 3. 明确教师分类与角色（包含校长、副校长、管理员、学前班老师）
+  const leadershipRole = String(profile.leadershipRole || '').toUpperCase().trim();
+  const jawatan = String(profile.jawatan || '').toUpperCase().trim();
+  const combinedText = `${role} ${category} ${position} ${leadershipRole} ${jawatan}`;
+  if (
+    category === 'GURU' ||
+    category === 'PRINCIPAL' ||
+    role === 'GURU' ||
+    role === 'PRINCIPAL' ||
+    role.includes('GURU') ||
+    role.includes('PRINCIPAL') ||
+    role.includes('ADMIN') ||
+    role.includes('PK1') ||
+    role.includes('GPK') ||
+    role.includes('PK_HEM') ||
+    role.includes('PK_KK') ||
+    role.includes('PK_KOKO') ||
+    combinedText.includes('GURU BESAR') ||
+    combinedText.includes('GURU_BESAR') ||
+    combinedText.includes('PRASEKOLAH')
+  ) {
     return true;
   }
 
@@ -337,7 +357,9 @@ export function isTeacherForTimetable(profile: {
     position.includes('GPM') ||
     position.includes('GP') ||
     position.includes('GB') ||
-    position.startsWith('PK')
+    position.startsWith('PK') ||
+    position.includes('PK1') ||
+    position.includes('GPK')
   ) {
     return true;
   }

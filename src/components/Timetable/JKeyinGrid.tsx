@@ -9,7 +9,12 @@ import {
   getGradeDaySlots 
 } from './types';
 import { SubjectAllocationRow } from './SchoolTimetableMatrix';
-import { autoPairPKARInGrid, auditScheduleWorkload, repairScheduleViolations } from './autoScheduler';
+import {
+  autoPairPKARInGrid,
+  auditScheduleWorkload,
+  repairScheduleViolations,
+  validateTimetable,
+} from './autoScheduler';
 import {
   computeUnscheduledLessons,
   DragLessonCandidate,
@@ -145,18 +150,28 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
     [schedule, academicYear, teacherMapping.list]
   );
 
+  const timetableValidation = useMemo(
+    () => validateTimetable(schedule, academicYear, guruPemulihanCode),
+    [schedule, academicYear, guruPemulihanCode]
+  );
+
   const handleAutoRepairViolations = () => {
     const res = repairScheduleViolations(schedule, academicYear, guruPemulihanCode);
     onUpdateSchedule(res.grid);
-    if (res.remainingViolations.length === 0) {
+    if (res.validation.isValid && res.remainingViolations.length === 0) {
       setRepairFeedback({
         type: 'SUCCESS',
-        text: `Auto-Baiki 1-Klik selesai (${res.fixedCount} pelanggaran dibaiki): 0 跨休息 (Rehat) · 0 教师≥5连节 · 0 撞课。`,
+        text: `Auto-Baiki 1-Klik selesai (${res.fixedCount} pelanggaran dibaiki): ${res.validation.summaryText}`,
+      });
+    } else if (res.validation.isValid) {
+      setRepairFeedback({
+        type: 'SUCCESS',
+        text: `${res.validation.summaryText} (${res.fixedCount} pelanggaran dibaiki).`,
       });
     } else {
       setRepairFeedback({
         type: 'WARN',
-        text: `${res.fixedCount} kes berjaya dibaiki secara automatik. Masih terdapat ${res.remainingViolations.length} kes kekangan keras yang perlu disemak.`,
+        text: `${res.fixedCount} kes berjaya dibaiki secara automatik. Status semasa: ${res.validation.summaryText}`,
       });
     }
   };
@@ -1101,14 +1116,14 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                 )}
                 <div>
                   <div className="text-xs font-black uppercase tracking-wider text-white">
-                    {hasHardViolations
-                      ? `Amaran Kekangan Keras: ${crossRecessCount} 跨休息 (Rehat) · ${consecutive5Count} 教师≥5连节 · ${clashCount} 撞课`
-                      : 'Laporan Kesihatan Jadual: 0 跨休息 (Rehat) · 0 教师≥5连节 · 0 撞课 (Pertembungan)'}
+                    {timetableValidation.summaryText}
                   </div>
                   <div className="text-[11px] text-slate-300 mt-0.5">
                     {hasHardViolations
                       ? 'Sel merah di dalam jadual menandakan pelanggaran Rehat, guru mengajar ≥5 waktu berturut-turut, atau pertembungan guru.'
-                      : 'Semua blok 2/3 waktu mematuhi sempadan Rehat, tiada guru melebihi 4 waktu berturutan, dan tiada pertembungan masa.'}
+                      : timetableValidation.emptyRegularSlots.length > 0
+                      ? `Semua waktu ditempatkan mematuhi Rehat & had ≤4 waktu berturutan. Terdapat ${timetableValidation.emptyRegularSlots.length} petak kosong (ditandakan merah) untuk pelarasan manual.`
+                      : 'Semua blok 2/3 waktu mematuhi sempadan Rehat, tiada guru melebihi 4 waktu berturutan (Sebelum/Selepas Rehat), dan tiada pertembungan masa.'}
                   </div>
                 </div>
               </div>
@@ -1792,6 +1807,8 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                                       : targetSlotId === 'MEMBACA'
                                       ? 'bg-indigo-950/40 hover:bg-indigo-900/50'
                                       : 'bg-slate-800/60 hover:bg-slate-700/60'
+                                    : timetableValidation.emptyRegularSlotKeys.has(`${grade}_${day}_${targetSlotId}`)
+                                    ? 'bg-rose-950/40 ring-1 ring-inset ring-rose-500/70 hover:bg-rose-900/40'
                                     : 'hover:bg-slate-800/30'
                                 }`}
                               >
@@ -1846,6 +1863,10 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                                       );
                                     })()}
                                   </div>
+                                ) : timetableValidation.emptyRegularSlotKeys.has(`${grade}_${day}_${targetSlotId}`) ? (
+                                  <span className="text-[10px] font-black uppercase tracking-tight text-rose-300">
+                                    Kosong
+                                  </span>
                                 ) : (
                                   <span className="text-slate-600 text-xs">-</span>
                                 )}
@@ -2057,6 +2078,8 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                               ? isLocked
                                 ? 'bg-blue-950/50'
                                 : 'bg-slate-800/60 hover:bg-slate-700/60'
+                              : timetableValidation.emptyRegularSlotKeys.has(`${selectedGrade}_${day}_${slot.slotId}`)
+                              ? 'bg-rose-950/40 ring-1 ring-inset ring-rose-500/70 hover:bg-rose-900/40'
                               : 'hover:bg-slate-800/30'
                           }`}
                         >
@@ -2111,6 +2134,10 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                                 );
                               })()}
                             </div>
+                          ) : timetableValidation.emptyRegularSlotKeys.has(`${selectedGrade}_${day}_${slot.slotId}`) ? (
+                            <span className="text-[10px] font-black uppercase tracking-tight text-rose-300">
+                              Kosong
+                            </span>
                           ) : (
                             <span className="text-slate-600 text-xs">-</span>
                           )}
