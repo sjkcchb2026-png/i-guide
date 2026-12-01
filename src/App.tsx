@@ -26,6 +26,7 @@ import {
   scopedDocId,
   setRuntimeActiveSchoolCode,
 } from './utils/schoolTenant';
+import { OFFICIAL_TEACHERS } from './constants/officialRoster';
 import { School, Loader2, UserX, LogOut } from 'lucide-react';
 
 export default function App() {
@@ -489,35 +490,88 @@ export default function App() {
             }
           }
 
-          // Stage E: Fallback to YCC3404 official staff roster ONLY for YCC3404 accounts
-          if (!resolvedUserSnap.exists()) {
-            try {
-              const idToken = await user.getIdToken();
-              const res = await fetch('/api/auth/resolve-staff-profile', {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  Authorization: `Bearer ${idToken}`,
-                },
-                body: JSON.stringify({ email: userEmail, schoolCode: DEFAULT_SCHOOL_CODE }),
-              });
-              if (res.ok) {
-                const data = await res.json();
-                if (data.profile) {
-                  const linkedProfile = deepSanitizeFirestore({
-                    ...data.profile,
-                    uid: user.uid,
-                    schoolCode: 'YCC3404',
-                    isPreRegistered: false,
-                    active: true,
-                    updatedAt: serverTimestamp(),
-                  });
-                  await setDoc(userDocRef, linkedProfile, { merge: true });
-                  resolvedUserSnap = await getDoc(userDocRef);
-                }
+          // Stage E: Offline built-in YCC3404 official staff roster auto-provisioning (Static Firebase Hosting safe)
+          if (!resolvedUserSnap.exists() && userEmail) {
+            const normalizedEmail = userEmail.trim().toLowerCase();
+            const matchedRosterStaff = OFFICIAL_TEACHERS.find(
+              (t) => (t.email || '').trim().toLowerCase() === normalizedEmail
+            );
+
+            if (matchedRosterStaff) {
+              try {
+                const posUpper = (matchedRosterStaff.position || '').trim().toUpperCase();
+                const isPrincipal =
+                  matchedRosterStaff.role === 'PRINCIPAL' ||
+                  matchedRosterStaff.category === 'PRINCIPAL' ||
+                  posUpper === 'GB' ||
+                  posUpper === 'GURU BESAR';
+                const resolvedLeadershipRole = isPrincipal
+                  ? 'GURU_BESAR'
+                  : posUpper === 'PK 1' || posUpper === 'PK1'
+                  ? 'PK1'
+                  : posUpper === 'PK HEM' || posUpper === 'PK_HEM'
+                  ? 'PK_HEM'
+                  : posUpper === 'PK KK' || posUpper === 'PK_KK'
+                  ? 'PK_KK'
+                  : undefined;
+
+                const linkedProfile = deepSanitizeFirestore({
+                  uid: user.uid,
+                  personnelId: matchedRosterStaff.id,
+                  name: matchedRosterStaff.name,
+                  code: matchedRosterStaff.code,
+                  email: normalizedEmail,
+                  schoolCode: 'YCC3404',
+                  category: isPrincipal ? 'PRINCIPAL' : matchedRosterStaff.category || 'GURU',
+                  role: isPrincipal ? 'PRINCIPAL' : matchedRosterStaff.role || 'GURU',
+                  leadershipRole: resolvedLeadershipRole,
+                  position: matchedRosterStaff.position,
+                  ic: matchedRosterStaff.ic,
+                  phone: matchedRosterStaff.phone,
+                  staffFileNo: matchedRosterStaff.staffFileNo,
+                  majorOption: matchedRosterStaff.majorOption,
+                  gender: matchedRosterStaff.gender,
+                  hasClerkAccess: isPrincipal,
+                  isPreRegistered: false,
+                  active: true,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+
+                await setDoc(userDocRef, linkedProfile, { merge: true });
+                resolvedUserSnap = await getDoc(userDocRef);
+              } catch (rosterErr) {
+                console.warn('Stage E OFFICIAL_TEACHERS auto-provision error:', rosterErr);
               }
-            } catch (apiErr) {
-              console.warn('Stage E YCC3404 resolver error:', apiErr);
+            } else {
+              try {
+                const idToken = await user.getIdToken();
+                const res = await fetch('/api/auth/resolve-staff-profile', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${idToken}`,
+                  },
+                  body: JSON.stringify({ email: userEmail, schoolCode: DEFAULT_SCHOOL_CODE }),
+                });
+                if (res.ok) {
+                  const data = await res.json();
+                  if (data.profile) {
+                    const linkedProfile = deepSanitizeFirestore({
+                      ...data.profile,
+                      uid: user.uid,
+                      schoolCode: 'YCC3404',
+                      isPreRegistered: false,
+                      active: true,
+                      updatedAt: serverTimestamp(),
+                    });
+                    await setDoc(userDocRef, linkedProfile, { merge: true });
+                    resolvedUserSnap = await getDoc(userDocRef);
+                  }
+                }
+              } catch (apiErr) {
+                console.warn('Stage E YCC3404 API fallback notice:', apiErr);
+              }
             }
           }
         }

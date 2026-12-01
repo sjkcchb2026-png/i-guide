@@ -15,7 +15,6 @@ import {
   normalizePrasekolahTimetableDoc,
 } from '../../utils/prasekolahTimetable';
 import { TeacherTimetableView, LampiranBPrintableSheet } from './TeacherTimetableView';
-import { SemakGuruKosongView } from './SemakGuruKosongView';
 import { ReliefSchedulingView } from '../ReliefSchedulingView';
 import { exportAllTimetablesToExcel } from '../../utils/timetableExport';
 import { OFFICIAL_TEACHERS, generateTeacherShortCode } from '../../constants/officialRoster';
@@ -1152,7 +1151,7 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
           />
         )}
 
-        {isAcademicAdmin && activeTab === 'BGURU' && (
+        {isAcademicAdmin && (activeTab === 'BGURU' || activeTab === 'GURU_KOSONG') && (
           <BilikGuruReliefView
             schedule={schedule}
             academicYear={selectedYear}
@@ -1161,16 +1160,6 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
             schoolCode={activeSchoolCode}
             schoolName={activeSchoolName}
             prasekolahTimetable={prasekolahDoc}
-          />
-        )}
-
-        {isAcademicAdmin && activeTab === 'GURU_KOSONG' && (
-          <SemakGuruKosongView
-            schedule={schedule}
-            academicYear={selectedYear}
-            teacherMapping={teacherMapping}
-            guruPemulihanCode={guruPemulihanCode}
-            prasekolahDoc={prasekolahDoc}
           />
         )}
 

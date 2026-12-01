@@ -751,22 +751,29 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
         updatedAt: nowIso,
       });
 
-      // 1. Primary SSOT save to `mysg_catalog/YCC3404_${sesi}` (with schoolCode: 'YCC3404')
-      await setDoc(doc(db, 'mysg_catalog', mysgPrimaryDocId), payload, { merge: true });
-
-      // Mirror to `school_config` and `school_governance` as best-effort secondary copies
-      await Promise.all([
+      // 1. Parallel fault-tolerant save to `mysg_catalog`, `school_config`, and `school_governance`
+      // Continue 4-way sync as long as at least one collection succeeds; only throw if all three fail.
+      const catalogWriteResults = await Promise.allSettled([
+        setDoc(doc(db, 'mysg_catalog', mysgPrimaryDocId), payload, { merge: true }),
         setDoc(
           doc(db, 'school_config', legacyConfigDocId),
           { ...payload, id: legacyConfigDocId, schoolCode: 'YCC3404' },
           { merge: true }
-        ).catch(() => null),
+        ),
         setDoc(
           doc(db, 'school_governance', govDocId),
           { ...payload, id: govDocId, schoolCode: 'YCC3404' },
           { merge: true }
-        ).catch(() => null),
+        ),
       ]);
+
+      const anyCatalogSaved = catalogWriteResults.some((r) => r.status === 'fulfilled');
+      if (!anyCatalogSaved) {
+        const firstRejected = catalogWriteResults.find(
+          (r): r is PromiseRejectedResult => r.status === 'rejected'
+        );
+        throw firstRejected?.reason || new Error('Gagal menyimpan katalog MySG ke awan.');
+      }
 
       // 2. Sync to `governance_assignments` strictly scoped to `academicYear === ay` & `schoolCode`
       try {
