@@ -1,5 +1,5 @@
 // SJK (C) CHUNG HUA BALINGIAN Service Worker
-const CACHE_NAME = 'chb-attendance-v1';
+const CACHE_NAME = 'isepadu-v2';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',

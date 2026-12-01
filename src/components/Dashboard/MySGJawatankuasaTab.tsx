@@ -71,6 +71,7 @@ interface Props {
   personnel: PersonnelProfile[];
   currentUser?: UserProfile | null;
   items: MySGJawatankuasaItem[];
+  loading?: boolean;
   onItemsChange: (items: MySGJawatankuasaItem[]) => void;
   onSynced?: () => Promise<void>;
   logAuditTrail?: (
@@ -99,6 +100,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
   personnel,
   currentUser,
   items,
+  loading = false,
   onItemsChange,
   onSynced,
   logAuditTrail,
@@ -1178,21 +1180,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
 
             <button
               type="button"
-              onClick={() =>
-                onItemsChange(
-                  normalizeMySGItemsJKAhli(
-                    MYSG_DEFAULT_CATALOG.map((i) => ({ ...i, ahliList: [] }))
-                  )
-                )
-              }
-              className="px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer transition"
-            >
-              Reset Katalog Asal
-            </button>
-
-            <button
-              type="button"
-              disabled={saving}
+              disabled={saving || loading}
               onClick={handleSaveAndSyncAll}
               className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-black uppercase tracking-wider flex items-center gap-2 shadow-md cursor-pointer transition"
             >
@@ -1205,6 +1193,15 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
             </button>
           </div>
         </div>
+
+        {loading && (
+          <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs font-bold flex items-center gap-2">
+            <RefreshCw className="w-4 h-4 animate-spin text-indigo-600" />
+            <span>
+              Memuatkan katalog &amp; lantikan MySG Sesi {effectiveSession} secara masa nyata (onSnapshot)...
+            </span>
+          </div>
+        )}
 
         {/* Bottom bar inside Header: Sessional Makluman Sync toggle & Summary */}
         <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">

@@ -6,6 +6,7 @@ import {
   doc, 
   getDoc, 
   getDocs, 
+  onSnapshot,
   setDoc, 
   addDoc, 
   updateDoc, 
@@ -189,8 +190,9 @@ export default function MasterDataDashboard({
   // Governance, Import, and Override States
   const [governanceAssignments, setGovernanceAssignments] = useState<GovernanceAssignment[]>([]);
   const [mysgItems, setMysgItems] = useState<MySGJawatankuasaItem[]>(() =>
-    MYSG_DEFAULT_CATALOG.map((item) => ({ ...item }))
+    mergeMySGCatalogWithSaved(null)
   );
+  const [mysgLoading, setMysgLoading] = useState<boolean>(true);
   const [importSessions, setImportSessions] = useState<ImportSession[]>([]);
   const [auditTrail, setAuditTrail] = useState<AuditTrailEntry[]>([]);
   const [portfolioInput, setPortfolioInput] = useState('');
@@ -222,8 +224,120 @@ export default function MasterDataDashboard({
       fetchAllocations(selectedAcademicYear);
       fetchEnrollments(selectedAcademicYear);
       fetchGovernanceAssignments(selectedAcademicYear);
-      fetchMySGCatalog(selectedAcademicYear);
     }
+  }, [selectedAcademicYear, activeSchoolCode]);
+
+  // Real-time onSnapshot subscription for MySG catalog on academic year switch (strictly read-only, never auto-overwrites cloud)
+  useEffect(() => {
+    if (!selectedAcademicYear) return;
+    const resolvedSchoolCode = (activeSchoolCode || 'YCC3404').trim() || 'YCC3404';
+    const aySlug = (selectedAcademicYear || '2026').replace(/\//g, '-');
+    const mysgPrimaryId = `${resolvedSchoolCode}_${aySlug}`;
+    const catalogDocId = `mysg_catalog_${resolvedSchoolCode}_${aySlug}`;
+    const govDocId = scopedDocId(resolvedSchoolCode, `mysg_jawatankuasa_${aySlug}`);
+
+    setMysgLoading(true);
+    let cancelled = false;
+
+    const unsub = onSnapshot(
+      doc(db, 'mysg_catalog', mysgPrimaryId),
+      async (primarySnap) => {
+        if (cancelled) return;
+        if (
+          primarySnap.exists() &&
+          Array.isArray(primarySnap.data()?.items) &&
+          primarySnap.data().items.length > 0
+        ) {
+          setMysgItems(
+            mergeMySGCatalogWithSaved(primarySnap.data().items as MySGJawatankuasaItem[])
+          );
+          setMysgLoading(false);
+          return;
+        }
+
+        // Fallback read from school_config or school_governance if mysg_catalog doc does not exist yet
+        try {
+          const [configSnap, govSnap] = await Promise.all([
+            getDoc(doc(db, 'school_config', catalogDocId)).catch(() => null),
+            getDoc(doc(db, 'school_governance', govDocId)).catch(() => null),
+          ]);
+          if (cancelled) return;
+
+          if (
+            configSnap?.exists() &&
+            Array.isArray(configSnap.data()?.items) &&
+            configSnap.data().items.length > 0
+          ) {
+            setMysgItems(
+              mergeMySGCatalogWithSaved(configSnap.data().items as MySGJawatankuasaItem[])
+            );
+          } else if (
+            govSnap?.exists() &&
+            Array.isArray(govSnap.data()?.items) &&
+            govSnap.data().items.length > 0
+          ) {
+            setMysgItems(
+              mergeMySGCatalogWithSaved(govSnap.data().items as MySGJawatankuasaItem[])
+            );
+          } else {
+            // New session without saved cloud doc: display full 79-item catalog in memory without writing to Firestore
+            setMysgItems(mergeMySGCatalogWithSaved(null));
+          }
+        } catch (err) {
+          console.warn('Fallback read for MySG catalog error:', err);
+          if (!cancelled) {
+            setMysgItems(mergeMySGCatalogWithSaved(null));
+          }
+        } finally {
+          if (!cancelled) {
+            setMysgLoading(false);
+          }
+        }
+      },
+      async (err) => {
+        console.warn('onSnapshot mysg_catalog error, attempting fallback read:', err);
+        if (cancelled) return;
+        try {
+          const [configSnap, govSnap] = await Promise.all([
+            getDoc(doc(db, 'school_config', catalogDocId)).catch(() => null),
+            getDoc(doc(db, 'school_governance', govDocId)).catch(() => null),
+          ]);
+          if (cancelled) return;
+          if (
+            configSnap?.exists() &&
+            Array.isArray(configSnap.data()?.items) &&
+            configSnap.data().items.length > 0
+          ) {
+            setMysgItems(
+              mergeMySGCatalogWithSaved(configSnap.data().items as MySGJawatankuasaItem[])
+            );
+          } else if (
+            govSnap?.exists() &&
+            Array.isArray(govSnap.data()?.items) &&
+            govSnap.data().items.length > 0
+          ) {
+            setMysgItems(
+              mergeMySGCatalogWithSaved(govSnap.data().items as MySGJawatankuasaItem[])
+            );
+          } else {
+            setMysgItems(mergeMySGCatalogWithSaved(null));
+          }
+        } catch {
+          if (!cancelled) {
+            setMysgItems(mergeMySGCatalogWithSaved(null));
+          }
+        } finally {
+          if (!cancelled) {
+            setMysgLoading(false);
+          }
+        }
+      }
+    );
+
+    return () => {
+      cancelled = true;
+      unsub();
+    };
   }, [selectedAcademicYear, activeSchoolCode]);
 
   useEffect(() => {
@@ -3106,6 +3220,7 @@ export default function MasterDataDashboard({
                 personnel={personnel}
                 currentUser={currentUser}
                 items={mysgItems}
+                loading={mysgLoading}
                 onItemsChange={setMysgItems}
                 onSynced={async () => {
                   await fetchGovernanceAssignments(selectedAcademicYear);
