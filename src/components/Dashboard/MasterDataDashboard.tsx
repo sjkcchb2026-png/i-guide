@@ -234,6 +234,7 @@ export default function MasterDataDashboard({
     const aySlug = (selectedAcademicYear || '2026').replace(/\//g, '-');
     const mysgPrimaryId = `${resolvedSchoolCode}_${aySlug}`;
     const catalogDocId = `mysg_catalog_${resolvedSchoolCode}_${aySlug}`;
+    const directGovDocId = `mysg_jawatankuasa_${aySlug}`;
     const govDocId = scopedDocId(resolvedSchoolCode, `mysg_jawatankuasa_${aySlug}`);
 
     setMysgLoading(true);
@@ -241,24 +242,28 @@ export default function MasterDataDashboard({
 
     const unsub = onSnapshot(
       doc(db, 'mysg_catalog', mysgPrimaryId),
-      async (primarySnap) => {
+      async (snap) => {
         if (cancelled) return;
+        // Filter out local cache misses so an uncached doc never triggers premature fallback
+        if (snap.metadata.fromCache && !snap.exists()) return;
+
         if (
-          primarySnap.exists() &&
-          Array.isArray(primarySnap.data()?.items) &&
-          primarySnap.data().items.length > 0
+          snap.exists() &&
+          Array.isArray(snap.data()?.items) &&
+          snap.data().items.length > 0
         ) {
           setMysgItems(
-            mergeMySGCatalogWithSaved(primarySnap.data().items as MySGJawatankuasaItem[])
+            mergeMySGCatalogWithSaved(snap.data().items as MySGJawatankuasaItem[])
           );
           setMysgLoading(false);
           return;
         }
 
-        // Fallback read from school_config or school_governance if mysg_catalog doc does not exist yet
+        // Fallback read from school_config or school_governance only when server confirms mysg_catalog doc does not exist yet
         try {
-          const [configSnap, govSnap] = await Promise.all([
+          const [configSnap, directGovSnap, govSnap] = await Promise.all([
             getDoc(doc(db, 'school_config', catalogDocId)).catch(() => null),
+            getDoc(doc(db, 'school_governance', directGovDocId)).catch(() => null),
             getDoc(doc(db, 'school_governance', govDocId)).catch(() => null),
           ]);
           if (cancelled) return;
@@ -270,6 +275,14 @@ export default function MasterDataDashboard({
           ) {
             setMysgItems(
               mergeMySGCatalogWithSaved(configSnap.data().items as MySGJawatankuasaItem[])
+            );
+          } else if (
+            directGovSnap?.exists() &&
+            Array.isArray(directGovSnap.data()?.items) &&
+            directGovSnap.data().items.length > 0
+          ) {
+            setMysgItems(
+              mergeMySGCatalogWithSaved(directGovSnap.data().items as MySGJawatankuasaItem[])
             );
           } else if (
             govSnap?.exists() &&
@@ -298,8 +311,9 @@ export default function MasterDataDashboard({
         console.warn('onSnapshot mysg_catalog error, attempting fallback read:', err);
         if (cancelled) return;
         try {
-          const [configSnap, govSnap] = await Promise.all([
+          const [configSnap, directGovSnap, govSnap] = await Promise.all([
             getDoc(doc(db, 'school_config', catalogDocId)).catch(() => null),
+            getDoc(doc(db, 'school_governance', directGovDocId)).catch(() => null),
             getDoc(doc(db, 'school_governance', govDocId)).catch(() => null),
           ]);
           if (cancelled) return;
@@ -310,6 +324,14 @@ export default function MasterDataDashboard({
           ) {
             setMysgItems(
               mergeMySGCatalogWithSaved(configSnap.data().items as MySGJawatankuasaItem[])
+            );
+          } else if (
+            directGovSnap?.exists() &&
+            Array.isArray(directGovSnap.data()?.items) &&
+            directGovSnap.data().items.length > 0
+          ) {
+            setMysgItems(
+              mergeMySGCatalogWithSaved(directGovSnap.data().items as MySGJawatankuasaItem[])
             );
           } else if (
             govSnap?.exists() &&

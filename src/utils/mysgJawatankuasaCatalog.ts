@@ -1301,28 +1301,64 @@ export function mergeMySGCatalogWithSaved(
       };
     });
 
-  // If a legacy partial catalog (<= 45 items, e.g. from older 26-item or 43-item deduplicated version)
-  // was saved, preserve all existing saved items & their teacher appointments and backfill missing standard items from the 79-item MYSG_DEFAULT_CATALOG.
+  // If a legacy partial catalog (<= 45 items, e.g. from older 26/40/43-item deduplicated version)
+  // was saved in Firestore, upgrade it cleanly to the full 79-item MYSG_DEFAULT_CATALOG while preserving all existing teacher & AJK appointments.
   if (normalizedSaved.length > 0 && normalizedSaved.length <= 45) {
-    const existingKeys = new Set<string>();
-    normalizedSaved.forEach((item) => {
-      if (item.id) existingKeys.add(item.id.toUpperCase());
-      existingKeys.add(`${item.pillar}__${item.jawatanRasmi.toUpperCase().trim()}`);
-    });
+    const savedById = new Map<string, MySGJawatankuasaItem>();
+    const savedByComposite = new Map<string, MySGJawatankuasaItem>();
+    const savedByKodQueue = new Map<string, MySGJawatankuasaItem[]>();
 
-    MYSG_DEFAULT_CATALOG.forEach((def, defIdx) => {
-      const defId = getMySGItemId(def, defIdx);
-      const compKey = `${def.pillar}__${def.jawatanRasmi.toUpperCase().trim()}`;
-      if (!existingKeys.has(defId.toUpperCase()) && !existingKeys.has(compKey)) {
-        normalizedSaved.push({
-          ...def,
-          id: defId,
-          ahliList: def.ahliList ? [...def.ahliList] : [],
-        });
-        existingKeys.add(defId.toUpperCase());
-        existingKeys.add(compKey);
+    normalizedSaved.forEach((item, idx) => {
+      savedById.set(getMySGItemId(item, idx).toUpperCase(), item);
+      const compKey = `${item.pillar}__${item.jawatanRasmi.toUpperCase().trim()}`;
+      if (!savedByComposite.has(compKey)) {
+        savedByComposite.set(compKey, item);
+      }
+      const kodKey = (item.kodMySG || '').toUpperCase().trim();
+      if (kodKey) {
+        const list = savedByKodQueue.get(kodKey) || [];
+        list.push(item);
+        savedByKodQueue.set(kodKey, list);
       }
     });
+
+    const consumedSavedIds = new Set<string>();
+
+    const upgraded79 = MYSG_DEFAULT_CATALOG.map((def, defIdx) => {
+      const defId = getMySGItemId(def, defIdx);
+      const compKey = `${def.pillar}__${def.jawatanRasmi.toUpperCase().trim()}`;
+      let matched =
+        savedById.get(defId.toUpperCase()) || savedByComposite.get(compKey);
+
+      if (matched && consumedSavedIds.has(matched.id || '')) {
+        matched = undefined;
+      }
+
+      if (!matched) {
+        const kodKey = (def.kodMySG || '').toUpperCase().trim();
+        const candidates = savedByKodQueue.get(kodKey) || [];
+        matched = candidates.find((c) => !consumedSavedIds.has(c.id || ''));
+      }
+
+      if (matched && matched.id) {
+        consumedSavedIds.add(matched.id);
+      }
+
+      return {
+        ...def,
+        id: defId,
+        assignedTeacherId: matched?.assignedTeacherId || '',
+        assignedTeacherName: matched?.assignedTeacherName || '',
+        ahliList:
+          matched?.ahliList && matched.ahliList.length > 0
+            ? [...matched.ahliList]
+            : def.ahliList
+            ? [...def.ahliList]
+            : [],
+      };
+    });
+
+    return normalizeMySGItemsJKAhli(upgraded79);
   }
 
   return normalizeMySGItemsJKAhli(normalizedSaved);

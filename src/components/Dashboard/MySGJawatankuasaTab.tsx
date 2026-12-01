@@ -31,6 +31,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   query,
   where,
@@ -737,10 +738,13 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
       const aySlug = ay.replace(/\//g, '-');
       const mysgPrimaryDocId = `${resolvedSchoolCode}_${aySlug}`;
       const legacyConfigDocId = `mysg_catalog_${resolvedSchoolCode}_${aySlug}`;
+      const directGovDocId = `mysg_jawatankuasa_${aySlug}`;
       const govDocId = scopedDocId(resolvedSchoolCode, `mysg_jawatankuasa_${aySlug}`);
       const nowIso = new Date().toISOString();
 
+      // 0. Lock latest normalized form state in parent memory immediately
       const normalizedItems = normalizeMySGItemsJKAhli(items);
+      onItemsChange(normalizedItems);
 
       const payload = deepSanitizeFirestore({
         id: mysgPrimaryDocId,
@@ -753,29 +757,37 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
         updatedAt: nowIso,
       });
 
-      // 1. Parallel fault-tolerant save to `mysg_catalog`, `school_config`, and `school_governance`
-      // Continue 4-way sync as long as at least one collection succeeds; only throw if all three fail.
-      const catalogWriteResults = await Promise.allSettled([
-        setDoc(doc(db, 'mysg_catalog', mysgPrimaryDocId), payload, { merge: true }),
-        setDoc(
-          doc(db, 'school_config', legacyConfigDocId),
-          { ...payload, id: legacyConfigDocId, schoolCode: 'YCC3404' },
-          { merge: true }
-        ),
-        setDoc(
-          doc(db, 'school_governance', govDocId),
-          { ...payload, id: govDocId, schoolCode: 'YCC3404' },
-          { merge: true }
-        ),
+      // 1. Overwrite full document (no old array merge) into `mysg_catalog`, `school_config`, and `school_governance`
+      await setDoc(doc(db, 'mysg_catalog', mysgPrimaryDocId), payload);
+
+      await Promise.all([
+        setDoc(doc(db, 'school_config', legacyConfigDocId), {
+          ...payload,
+          id: legacyConfigDocId,
+          schoolCode: 'YCC3404',
+        }),
+        setDoc(doc(db, 'school_governance', directGovDocId), {
+          ...payload,
+          id: directGovDocId,
+          schoolCode: 'YCC3404',
+        }),
+        setDoc(doc(db, 'school_governance', govDocId), {
+          ...payload,
+          id: govDocId,
+          schoolCode: 'YCC3404',
+        }),
       ]);
 
-      const anyCatalogSaved = catalogWriteResults.some((r) => r.status === 'fulfilled');
-      if (!anyCatalogSaved) {
-        const firstRejected = catalogWriteResults.find(
-          (r): r is PromiseRejectedResult => r.status === 'rejected'
-        );
-        throw firstRejected?.reason || new Error('Gagal menyimpan katalog MySG ke awan.');
-      }
+      // 1B. Force read from Firestore server to lock UI to the exact server-saved items
+      const serverSnap = await getDocFromServer(doc(db, 'mysg_catalog', mysgPrimaryDocId));
+      const serverItems =
+        serverSnap.exists() &&
+        Array.isArray(serverSnap.data()?.items) &&
+        serverSnap.data().items.length > 0
+          ? (serverSnap.data().items as MySGJawatankuasaItem[])
+          : normalizedItems;
+      const lockedServerItems = mergeMySGCatalogWithSaved(serverItems);
+      onItemsChange(lockedServerItems);
 
       // 2. Sync to `governance_assignments` strictly scoped to `academicYear === ay` & `schoolCode`
       try {
@@ -794,7 +806,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
         await Promise.all(oldMySGDocs.map((d) => deleteDoc(d.ref).catch(() => null)));
 
         const govBatch = writeBatch(db);
-        normalizedItems.forEach((it, idx) => {
+        lockedServerItems.forEach((it, idx) => {
           const uniqueItemKey = getMySGItemId(it, idx).replace(/[^a-zA-Z0-9_-]/g, '_');
 
           // 2A: JR — Jawatan Rasmi & Penyelaras (Berat=3m, Sederhana=2m, Ringan=1m)
@@ -932,7 +944,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
       if (syncToMakluman) {
         try {
           const mBatch = writeBatch(db);
-          normalizedItems.forEach((it, idx) => {
+          lockedServerItems.forEach((it, idx) => {
             if (!it.assignedTeacherId || it.tahapBeban !== 'BERAT') return;
             const uniqueItemKey = getMySGItemId(it, idx).replace(/[^a-zA-Z0-9_-]/g, '_');
             const taskDocId = scopedDocId(
@@ -991,7 +1003,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
           'UPDATE',
           3,
           mysgPrimaryDocId,
-          `Simpan & Segerak 4-Arah Katalog JR & JK MySG Sesi ${ay} (${totalPenyelarasAssigned} JR, ${groupedJKCommittees.length} JK Induk, ${totalAhliAssigned} AJK)`
+          `Simpan & Segerak 4-Arah Katalog JR & JK MySG Sesi ${ay} (${lockedServerItems.length} Jawatan Katalog, ${totalPenyelarasAssigned} JR, ${groupedJKCommittees.length} JK Induk, ${totalAhliAssigned} AJK)`
         ).catch(() => null);
       }
 
@@ -999,9 +1011,11 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
         await onSynced().catch(() => null);
       }
 
+      onItemsChange(lockedServerItems);
+
       setBanner({
         type: 'success',
-        text: `Berjaya menyimpan & menyegerakkan ${totalPenyelarasAssigned} Jawatan Rasmi (JR) & ${totalAhliAssigned} Ahli Jawatankuasa (JK) ke mysg_catalog/${mysgPrimaryDocId} bagi ${displaySchoolName} (Sesi ${ay})!`,
+        text: `Berjaya menyimpan & menyegerakkan ${lockedServerItems.length} jawatan katalog (${totalPenyelarasAssigned} JR dilantik & ${totalAhliAssigned} AJK) ke mysg_catalog/${mysgPrimaryDocId} bagi ${displaySchoolName} (Sesi ${ay})!`,
       });
     } catch (err: any) {
       setBanner({

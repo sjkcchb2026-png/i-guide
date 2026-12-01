@@ -26,8 +26,35 @@ service cloud.firestore {
     function isSuperAdmin() {
       return isRealAuthenticatedUser() && (
         request.auth.token.email == 'sjkcchb2026@gmail.com' ||
-        request.auth.token.email == 'sean3919531@gmail.com'
+        request.auth.token.email == 'sean3919531@gmail.com' ||
+        request.auth.token.email == 'g-55297726@moe-dl.edu.my'
       );
+    }
+
+    function isOfficialSchoolLeadershipEmail() {
+      return isRealAuthenticatedUser() && (
+        request.auth.token.email == 'g-55297726@moe-dl.edu.my' ||
+        request.auth.token.email == 'g-36297763@moe-dl.edu.my' ||
+        request.auth.token.email == 'g-ipg007949@moe-dl.edu.my' ||
+        request.auth.token.email == 'g-54567390@moe-dl.edu.my'
+      );
+    }
+
+    function isOfficialMoeStaffEmail() {
+      return isRealAuthenticatedUser() &&
+        request.auth.token.keys().hasAny(['email']) &&
+        request.auth.token.email is string &&
+        (
+          request.auth.token.email.matches('.*@moe-dl\\.edu\\.my$') ||
+          request.auth.token.email == 'sjkcchb2026@gmail.com' ||
+          request.auth.token.email == 'sean3919531@gmail.com'
+        );
+    }
+
+    function normalizeSchoolCode(raw) {
+      return (raw is string && raw != '' && !(raw in ['YCC3404', 'ycc3404', 'SJKC_CHB', 'SJKC-CHB', 'CHB', 'DEFAULT', 'default']))
+        ? raw
+        : 'YCC3404';
     }
 
     function userExists() {
@@ -35,38 +62,40 @@ service cloud.firestore {
     }
 
     function userSchoolCode() {
-      return userExists() &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.keys().hasAny(['schoolCode']) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolCode is string &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolCode != ''
-          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolCode
-          : (userExists() &&
-             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.keys().hasAny(['schoolId']) &&
-             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolId is string &&
-             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolId != ''
-              ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolId
-              : 'YCC3404');
+      return isOfficialMoeStaffEmail()
+        ? 'YCC3404'
+        : (userExists() &&
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.keys().hasAny(['schoolCode']) &&
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolCode is string &&
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolCode != ''
+             ? normalizeSchoolCode(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolCode)
+             : (userExists() &&
+                get(/databases/$(database)/documents/users/$(request.auth.uid)).data.keys().hasAny(['schoolId']) &&
+                get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolId is string &&
+                get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolId != ''
+                 ? normalizeSchoolCode(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolId)
+                 : 'YCC3404'));
     }
 
     function docSchoolCode(data) {
       return data != null && data.keys().hasAny(['schoolCode']) && data.schoolCode is string && data.schoolCode != ''
-        ? data.schoolCode
+        ? normalizeSchoolCode(data.schoolCode)
         : (data != null && data.keys().hasAny(['schoolId']) && data.schoolId is string && data.schoolId != ''
-            ? data.schoolId
+            ? normalizeSchoolCode(data.schoolId)
             : 'YCC3404');
     }
 
     function belongsToCallerSchool(data) {
-      return isSuperAdmin() || docSchoolCode(data) == userSchoolCode();
+      return isSuperAdmin() || isOfficialSchoolLeadershipEmail() || data == null || docSchoolCode(data) == userSchoolCode();
     }
 
     function isSchoolAdmin(sc) {
-      return isSuperAdmin() || (
+      return isSuperAdmin() || (isOfficialSchoolLeadershipEmail() && normalizeSchoolCode(sc) == 'YCC3404') || (
         isRealAuthenticatedUser() && (
           (exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
-           docSchoolCode(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data) == sc) ||
+           docSchoolCode(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data) == normalizeSchoolCode(sc)) ||
           (userExists() &&
-           userSchoolCode() == sc &&
+           userSchoolCode() == normalizeSchoolCode(sc) &&
            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.active == true &&
            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['PRINCIPAL', 'principal', 'GURU_BESAR', 'guru_besar', 'ADMIN', 'admin', 'SYSTEM_ADMIN']) ||
           (exists(/databases/$(database)/documents/schools/$(sc)) && (
@@ -81,6 +110,7 @@ service cloud.firestore {
     function isAdmin() {
       return isRealAuthenticatedUser() && (
         isSuperAdmin() ||
+        isOfficialSchoolLeadershipEmail() ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
         (userExists() &&
          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.active == true &&
@@ -98,7 +128,7 @@ service cloud.firestore {
     }
 
     function isMurid() {
-      return isRealAuthenticatedUser() && (
+      return isRealAuthenticatedUser() && !isOfficialMoeStaffEmail() && (
         (request.auth.token.keys().hasAny(['email']) &&
          request.auth.token.email is string &&
          request.auth.token.email.matches('.*@murid\\.sjkcchb\\.edu\\.my$')) ||
@@ -109,11 +139,11 @@ service cloud.firestore {
     }
 
     function isNotMurid() {
-      return isRealAuthenticatedUser() && !isMurid();
+      return isRealAuthenticatedUser() && (isOfficialMoeStaffEmail() || !isMurid());
     }
 
     function isInspector() {
-      return isRealAuthenticatedUser() && (
+      return isRealAuthenticatedUser() && !isOfficialMoeStaffEmail() && (
         (request.auth.token.keys().hasAny(['email']) &&
          request.auth.token.email is string &&
          request.auth.token.email.matches('.*@visitor\\.sjkcchb\\.edu\\.my$')) ||
@@ -124,7 +154,7 @@ service cloud.firestore {
     }
 
     function isStaffWriter() {
-      return isNotMurid() && !isInspector();
+      return isRealAuthenticatedUser() && (isOfficialMoeStaffEmail() || (isNotMurid() && !isInspector()));
     }
 
     function isKokoManager() {
@@ -202,37 +232,37 @@ service cloud.firestore {
 
     // Institutional Configuration (Sessions, scale config, master locks)
     match /school_config/{configId} {
-      allow get: if isSignedIn() && belongsToCallerSchool(resource.data);
+      allow get: if isSignedIn() && (resource == null || belongsToCallerSchool(resource.data));
       allow list: if isSignedIn();
       allow create: if isStaffWriter() && belongsToCallerSchool(request.resource.data);
-      allow update: if isStaffWriter() && belongsToCallerSchool(resource.data) && belongsToCallerSchool(request.resource.data);
-      allow delete: if isSuperAdmin() || (isAdmin() && !isInspector() && belongsToCallerSchool(resource.data));
+      allow update: if isStaffWriter() && (resource == null || belongsToCallerSchool(resource.data)) && belongsToCallerSchool(request.resource.data);
+      allow delete: if isSuperAdmin() || (isAdmin() && !isInspector() && (resource == null || belongsToCallerSchool(resource.data)));
     }
 
     // MySG Official & Committee Catalog (Pengurusan JR & JK MySG: mysg_catalog/YCC3404_${sesi})
     match /mysg_catalog/{docId} {
-      allow get: if isNotMurid() && belongsToCallerSchool(resource.data);
+      allow get: if isNotMurid() && (resource == null || belongsToCallerSchool(resource.data));
       allow list: if isNotMurid();
       allow create: if isStaffWriter() && belongsToCallerSchool(request.resource.data);
-      allow update: if isStaffWriter() && belongsToCallerSchool(resource.data) && belongsToCallerSchool(request.resource.data);
-      allow delete: if isAdmin() && !isInspector() && belongsToCallerSchool(resource.data);
+      allow update: if isStaffWriter() && (resource == null || belongsToCallerSchool(resource.data)) && belongsToCallerSchool(request.resource.data);
+      allow delete: if isAdmin() && !isInspector() && (resource == null || belongsToCallerSchool(resource.data));
     }
 
     // School Governance & Security Configuration
     match /school_governance/{docId} {
-      allow get: if isNotMurid() && belongsToCallerSchool(resource.data);
+      allow get: if isNotMurid() && (resource == null || belongsToCallerSchool(resource.data));
       allow list: if isNotMurid();
-      allow create: if isAdmin() && !isInspector() && belongsToCallerSchool(request.resource.data);
-      allow update: if isAdmin() && !isInspector() && belongsToCallerSchool(resource.data) && belongsToCallerSchool(request.resource.data);
-      allow delete: if isAdmin() && !isInspector() && belongsToCallerSchool(resource.data);
+      allow create: if isStaffWriter() && belongsToCallerSchool(request.resource.data);
+      allow update: if isStaffWriter() && (resource == null || belongsToCallerSchool(resource.data)) && belongsToCallerSchool(request.resource.data);
+      allow delete: if isAdmin() && !isInspector() && (resource == null || belongsToCallerSchool(resource.data));
     }
 
     // Staff & Student accounts: Owner/email match allowed for login & provisioning; Staff can read/list within school; Admin operations scoped by schoolCode
     match /users/{userId} {
       allow get: if isRealAuthenticatedUser() && (
         isOwner(userId) ||
-        resource.data.email == request.auth.token.email ||
-        (isNotMurid() && belongsToCallerSchool(resource.data))
+        (resource != null && resource.data.email == request.auth.token.email) ||
+        (isNotMurid() && (resource == null || belongsToCallerSchool(resource.data)))
       );
       allow list: if isRealAuthenticatedUser() && (
         isNotMurid() ||
@@ -246,11 +276,11 @@ service cloud.firestore {
       );
       allow update: if !isInspector() && (
         isSuperAdmin() ||
-        (isOwner(userId) && belongsToCallerSchool(resource.data)) ||
-        (isRealAuthenticatedUser() && resource.data.email == request.auth.token.email) ||
-        (isAdmin() && belongsToCallerSchool(resource.data) && belongsToCallerSchool(request.resource.data))
+        (isOwner(userId) && (resource == null || belongsToCallerSchool(resource.data))) ||
+        (isRealAuthenticatedUser() && resource != null && resource.data.email == request.auth.token.email) ||
+        (isAdmin() && (resource == null || belongsToCallerSchool(resource.data)) && belongsToCallerSchool(request.resource.data))
       );
-      allow delete: if !isInspector() && (isSuperAdmin() || (isAdmin() && belongsToCallerSchool(resource.data)));
+      allow delete: if !isInspector() && (isSuperAdmin() || (isAdmin() && (resource == null || belongsToCallerSchool(resource.data))));
     }
 
     // Master Data: Personnel SSOT (Allow self email match for onboarding)
@@ -306,11 +336,11 @@ service cloud.firestore {
 
     // School Timetable Matrix and Schedule Grids
     match /school_timetables/{docId} {
-      allow get: if isSignedIn() && belongsToCallerSchool(resource.data);
+      allow get: if isSignedIn() && (resource == null || belongsToCallerSchool(resource.data));
       allow list: if isSignedIn();
       allow create: if isStaffWriter() && belongsToCallerSchool(request.resource.data);
-      allow update: if isStaffWriter() && belongsToCallerSchool(resource.data) && belongsToCallerSchool(request.resource.data);
-      allow delete: if isStaffWriter() && belongsToCallerSchool(resource.data);
+      allow update: if isStaffWriter() && (resource == null || belongsToCallerSchool(resource.data)) && belongsToCallerSchool(request.resource.data);
+      allow delete: if isStaffWriter() && (resource == null || belongsToCallerSchool(resource.data));
     }
 
     // Governance & Portfolios
@@ -588,20 +618,20 @@ service cloud.firestore {
 
     // Isolated Prasekolah Timetables (07:30-11:30 schedule + one-way relief config)
     match /prasekolah_timetables/{docId} {
-      allow get: if isNotMurid() && belongsToCallerSchool(resource.data);
+      allow get: if isNotMurid() && (resource == null || belongsToCallerSchool(resource.data));
       allow list: if isNotMurid();
       allow create: if isStaffWriter() && belongsToCallerSchool(request.resource.data);
-      allow update: if isStaffWriter() && belongsToCallerSchool(resource.data) && belongsToCallerSchool(request.resource.data);
-      allow delete: if isStaffWriter() && belongsToCallerSchool(resource.data);
+      allow update: if isStaffWriter() && (resource == null || belongsToCallerSchool(resource.data)) && belongsToCallerSchool(request.resource.data);
+      allow delete: if isStaffWriter() && (resource == null || belongsToCallerSchool(resource.data));
     }
 
     // AI Setiausaha Hub Documents (OPR SKPM, Memo Mesyuarat, Minit PKPA, Surat Lantikan MySG)
     match /ai_setiausaha_documents/{docId} {
-      allow get: if isNotMurid() && belongsToCallerSchool(resource.data);
+      allow get: if isNotMurid() && (resource == null || belongsToCallerSchool(resource.data));
       allow list: if isNotMurid();
       allow create: if isStaffWriter() && belongsToCallerSchool(request.resource.data);
-      allow update: if isStaffWriter() && belongsToCallerSchool(resource.data) && belongsToCallerSchool(request.resource.data);
-      allow delete: if isStaffWriter() && belongsToCallerSchool(resource.data);
+      allow update: if isStaffWriter() && (resource == null || belongsToCallerSchool(resource.data)) && belongsToCallerSchool(request.resource.data);
+      allow delete: if isStaffWriter() && (resource == null || belongsToCallerSchool(resource.data));
     }
 
     // Kawalan Program & PDCA Bersepadu (OPPM & PDCA currently closed to all users)
@@ -631,37 +661,37 @@ service cloud.firestore {
     }
 
     match /merit_demerit_rules/{ruleId} {
-      allow get: if isSignedIn() && belongsToCallerSchool(resource.data);
+      allow get: if isSignedIn() && (resource == null || belongsToCallerSchool(resource.data));
       allow list: if isSignedIn();
       allow create: if isStaffWriter() && belongsToCallerSchool(request.resource.data);
-      allow update: if isStaffWriter() && belongsToCallerSchool(resource.data) && belongsToCallerSchool(request.resource.data);
-      allow delete: if isAdmin() && !isInspector() && belongsToCallerSchool(resource.data);
+      allow update: if isStaffWriter() && (resource == null || belongsToCallerSchool(resource.data)) && belongsToCallerSchool(request.resource.data);
+      allow delete: if isAdmin() && !isInspector() && (resource == null || belongsToCallerSchool(resource.data));
     }
 
     match /sahsiah_config/{configId} {
-      allow get: if isSignedIn() && belongsToCallerSchool(resource.data);
+      allow get: if isSignedIn() && (resource == null || belongsToCallerSchool(resource.data));
       allow list: if isSignedIn();
       allow create: if isStaffWriter() && belongsToCallerSchool(request.resource.data);
-      allow update: if isStaffWriter() && belongsToCallerSchool(resource.data) && belongsToCallerSchool(request.resource.data);
-      allow delete: if isAdmin() && !isInspector() && belongsToCallerSchool(resource.data);
+      allow update: if isStaffWriter() && (resource == null || belongsToCallerSchool(resource.data)) && belongsToCallerSchool(request.resource.data);
+      allow delete: if isAdmin() && !isInspector() && (resource == null || belongsToCallerSchool(resource.data));
     }
 
     // Student Dual-Track Accounts (Readable by staff, inspector, murid, and Portal Kelas TV; writable by staff, murid, and Portal Kelas TV, NEVER inspector)
     match /sahsiah_student_accounts/{accountId} {
-      allow get: if isSignedIn() && belongsToCallerSchool(resource.data);
+      allow get: if isSignedIn() && (resource == null || belongsToCallerSchool(resource.data));
       allow list: if isSignedIn();
       allow create: if isSignedIn() && !isInspector() && belongsToCallerSchool(request.resource.data);
-      allow update: if isSignedIn() && !isInspector() && belongsToCallerSchool(resource.data) && belongsToCallerSchool(request.resource.data);
-      allow delete: if isAdmin() && !isInspector() && belongsToCallerSchool(resource.data);
+      allow update: if isSignedIn() && !isInspector() && (resource == null || belongsToCallerSchool(resource.data)) && belongsToCallerSchool(request.resource.data);
+      allow delete: if isAdmin() && !isInspector() && (resource == null || belongsToCallerSchool(resource.data));
     }
 
     // Real-time Merit/Demerit & Pet Interaction Transactions
     match /sahsiah_transactions/{txId} {
-      allow get: if isSignedIn() && belongsToCallerSchool(resource.data);
+      allow get: if isSignedIn() && (resource == null || belongsToCallerSchool(resource.data));
       allow list: if isSignedIn();
       allow create: if isSignedIn() && !isInspector() && belongsToCallerSchool(request.resource.data);
-      allow update: if isSignedIn() && !isInspector() && belongsToCallerSchool(resource.data) && belongsToCallerSchool(request.resource.data);
-      allow delete: if isAdmin() && !isInspector() && belongsToCallerSchool(resource.data);
+      allow update: if isSignedIn() && !isInspector() && (resource == null || belongsToCallerSchool(resource.data)) && belongsToCallerSchool(request.resource.data);
+      allow delete: if isAdmin() && !isInspector() && (resource == null || belongsToCallerSchool(resource.data));
     }
 
     // Rekod Sulit Hukuman Rotan — STRICTLY restricted to Guru Besar & PK HEM ONLY (never Inspector); male students only (gender == 'L'), max 3 strokes

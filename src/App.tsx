@@ -198,7 +198,9 @@ export default function App() {
         const isStudentAuthEmail = userEmail.endsWith('@murid.sjkcchb.edu.my');
         const isVisitorAuthEmail = userEmail.endsWith('@visitor.sjkcchb.edu.my');
         const isDesignatedAdmin =
-          userEmail === 'sjkcchb2026@gmail.com' || userEmail === 'sean3919531@gmail.com';
+          userEmail === 'sjkcchb2026@gmail.com' ||
+          userEmail === 'sean3919531@gmail.com' ||
+          userEmail === 'g-55297726@moe-dl.edu.my';
         const adminDocRef = doc(db, 'admins', user.uid);
         const adminSnap =
           isStudentAuthEmail || isVisitorAuthEmail
@@ -424,73 +426,7 @@ export default function App() {
             }
           }
 
-          // Stage C: Check `teachers` collection by email
-          if (!resolvedUserSnap.exists()) {
-            try {
-              const qTeachers = query(collection(db, 'teachers'), where('email', '==', userEmail));
-              const tSnap = await getDocs(qTeachers);
-              if (!tSnap.empty) {
-                const tDoc = tSnap.docs[0];
-                const tData: any = tDoc.data();
-                const matchedSchoolCode = resolveRecordSchoolCode(tData) || 'YCC3404';
-                const linkedProfile = deepSanitizeFirestore({
-                  uid: user.uid,
-                  name: tData.name || user.displayName || userEmail.split('@')[0],
-                  email: userEmail,
-                  schoolCode: matchedSchoolCode,
-                  category: 'GURU',
-                  role: 'GURU',
-                  ic: tData.ic || '',
-                  personnelId: tDoc.id,
-                  active: true,
-                  isPreRegistered: false,
-                  createdAt: serverTimestamp(),
-                  updatedAt: serverTimestamp(),
-                });
-                await setDoc(userDocRef, linkedProfile, { merge: true });
-                resolvedUserSnap = await getDoc(userDocRef);
-              }
-            } catch (tErr) {
-              console.warn('Stage C teachers email lookup:', tErr);
-            }
-          }
-
-          // Stage D: Check if email is listed in any registered school's adminEmails
-          if (!resolvedUserSnap.exists()) {
-            try {
-              const qSchools = query(
-                collection(db, 'schools'),
-                where('adminEmails', 'array-contains', userEmail)
-              );
-              const sSnap = await getDocs(qSchools);
-              if (!sSnap.empty) {
-                const sp = sSnap.docs[0].data() as SchoolProfile;
-                const matchedSchoolCode = normalizeActiveSchoolCode(
-                  sp.schoolCode || sSnap.docs[0].id
-                );
-                const linkedProfile = deepSanitizeFirestore({
-                  uid: user.uid,
-                  name: user.displayName || userEmail.split('@')[0] || 'Guru Besar',
-                  email: userEmail,
-                  schoolCode: matchedSchoolCode,
-                  category: 'PRINCIPAL',
-                  role: 'PRINCIPAL',
-                  leadershipRole: 'GURU_BESAR',
-                  hasClerkAccess: true,
-                  active: true,
-                  isPreRegistered: false,
-                  createdAt: serverTimestamp(),
-                  updatedAt: serverTimestamp(),
-                });
-                await setDoc(userDocRef, linkedProfile, { merge: true });
-                resolvedUserSnap = await getDoc(userDocRef);
-              }
-            } catch (sErr) {
-              console.warn('Stage D schools adminEmails lookup:', sErr);
-            }
-          }
-
-          // Stage E: Offline built-in YCC3404 official staff roster auto-provisioning (Static Firebase Hosting safe)
+          // Stage C: Offline built-in YCC3404 official staff roster auto-provisioning (Priority over generic `teachers` fallback)
           if (!resolvedUserSnap.exists() && userEmail) {
             const normalizedEmail = userEmail.trim().toLowerCase();
             const matchedRosterStaff = OFFICIAL_TEACHERS.find(
@@ -541,43 +477,143 @@ export default function App() {
                 await setDoc(userDocRef, linkedProfile, { merge: true });
                 resolvedUserSnap = await getDoc(userDocRef);
               } catch (rosterErr) {
-                console.warn('Stage E OFFICIAL_TEACHERS auto-provision error:', rosterErr);
+                console.warn('Stage C OFFICIAL_TEACHERS auto-provision error:', rosterErr);
               }
-            } else {
-              try {
-                const idToken = await user.getIdToken();
-                const res = await fetch('/api/auth/resolve-staff-profile', {
-                  method: 'POST',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${idToken}`,
-                  },
-                  body: JSON.stringify({ email: userEmail, schoolCode: DEFAULT_SCHOOL_CODE }),
+            }
+          }
+
+          // Stage D: Check `teachers` collection by email
+          if (!resolvedUserSnap.exists()) {
+            try {
+              const qTeachers = query(collection(db, 'teachers'), where('email', '==', userEmail));
+              const tSnap = await getDocs(qTeachers);
+              if (!tSnap.empty) {
+                const tDoc = tSnap.docs[0];
+                const tData: any = tDoc.data();
+                const matchedSchoolCode = resolveRecordSchoolCode(tData) || 'YCC3404';
+                const linkedProfile = deepSanitizeFirestore({
+                  uid: user.uid,
+                  name: tData.name || user.displayName || userEmail.split('@')[0],
+                  email: userEmail,
+                  schoolCode: matchedSchoolCode,
+                  category: 'GURU',
+                  role: 'GURU',
+                  ic: tData.ic || '',
+                  personnelId: tDoc.id,
+                  active: true,
+                  isPreRegistered: false,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
                 });
-                if (res.ok) {
-                  const data = await res.json();
-                  if (data.profile) {
-                    const linkedProfile = deepSanitizeFirestore({
-                      ...data.profile,
-                      uid: user.uid,
-                      schoolCode: 'YCC3404',
-                      isPreRegistered: false,
-                      active: true,
-                      updatedAt: serverTimestamp(),
-                    });
-                    await setDoc(userDocRef, linkedProfile, { merge: true });
-                    resolvedUserSnap = await getDoc(userDocRef);
-                  }
-                }
-              } catch (apiErr) {
-                console.warn('Stage E YCC3404 API fallback notice:', apiErr);
+                await setDoc(userDocRef, linkedProfile, { merge: true });
+                resolvedUserSnap = await getDoc(userDocRef);
               }
+            } catch (tErr) {
+              console.warn('Stage D teachers email lookup:', tErr);
+            }
+          }
+
+          // Stage E: Check if email is listed in any registered school's adminEmails
+          if (!resolvedUserSnap.exists()) {
+            try {
+              const qSchools = query(
+                collection(db, 'schools'),
+                where('adminEmails', 'array-contains', userEmail)
+              );
+              const sSnap = await getDocs(qSchools);
+              if (!sSnap.empty) {
+                const sp = sSnap.docs[0].data() as SchoolProfile;
+                const matchedSchoolCode = normalizeActiveSchoolCode(
+                  sp.schoolCode || sSnap.docs[0].id
+                );
+                const linkedProfile = deepSanitizeFirestore({
+                  uid: user.uid,
+                  name: user.displayName || userEmail.split('@')[0] || 'Guru Besar',
+                  email: userEmail,
+                  schoolCode: matchedSchoolCode,
+                  category: 'PRINCIPAL',
+                  role: 'PRINCIPAL',
+                  leadershipRole: 'GURU_BESAR',
+                  hasClerkAccess: true,
+                  active: true,
+                  isPreRegistered: false,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+                await setDoc(userDocRef, linkedProfile, { merge: true });
+                resolvedUserSnap = await getDoc(userDocRef);
+              }
+            } catch (sErr) {
+              console.warn('Stage E schools adminEmails lookup:', sErr);
             }
           }
         }
 
         if (resolvedUserSnap.exists()) {
           const profile = resolvedUserSnap.data() as UserProfile;
+
+          // Ensure existing profiles matching OFFICIAL_TEACHERS have accurate role, code, leadershipRole, and schoolCode
+          if (userEmail && !isStudentAuthEmail && !isVisitorAuthEmail) {
+            const matchedRosterStaff = OFFICIAL_TEACHERS.find(
+              (t) => (t.email || '').trim().toLowerCase() === userEmail
+            );
+            if (matchedRosterStaff) {
+              const posUpper = (matchedRosterStaff.position || '').trim().toUpperCase();
+              const isPrincipalRoster =
+                matchedRosterStaff.role === 'PRINCIPAL' ||
+                matchedRosterStaff.category === 'PRINCIPAL' ||
+                posUpper === 'GB' ||
+                posUpper === 'GURU BESAR';
+              const expectedLeadershipRole = isPrincipalRoster
+                ? 'GURU_BESAR'
+                : posUpper === 'PK 1' || posUpper === 'PK1'
+                ? 'PK1'
+                : posUpper === 'PK HEM' || posUpper === 'PK_HEM'
+                ? 'PK_HEM'
+                : posUpper === 'PK KK' || posUpper === 'PK_KK'
+                ? 'PK_KK'
+                : undefined;
+
+              let needsRosterSync = false;
+              const patch: Record<string, any> = {};
+
+              if (isPrincipalRoster && profile.role !== 'PRINCIPAL') {
+                profile.role = 'PRINCIPAL';
+                profile.category = 'PRINCIPAL';
+                profile.hasClerkAccess = true;
+                patch.role = 'PRINCIPAL';
+                patch.category = 'PRINCIPAL';
+                patch.hasClerkAccess = true;
+                needsRosterSync = true;
+              }
+              if (expectedLeadershipRole && profile.leadershipRole !== expectedLeadershipRole) {
+                profile.leadershipRole = expectedLeadershipRole as any;
+                patch.leadershipRole = expectedLeadershipRole;
+                needsRosterSync = true;
+              }
+              if (matchedRosterStaff.code && !(profile as any).code) {
+                (profile as any).code = matchedRosterStaff.code;
+                patch.code = matchedRosterStaff.code;
+                needsRosterSync = true;
+              }
+              if (matchedRosterStaff.position && !profile.position) {
+                profile.position = matchedRosterStaff.position;
+                patch.position = matchedRosterStaff.position;
+                needsRosterSync = true;
+              }
+              if (profile.schoolCode !== 'YCC3404') {
+                profile.schoolCode = 'YCC3404';
+                patch.schoolCode = 'YCC3404';
+                needsRosterSync = true;
+              }
+              if (needsRosterSync) {
+                await setDoc(userDocRef, deepSanitizeFirestore(patch), { merge: true }).catch(
+                  () => {}
+                );
+              }
+            }
+          }
+
           const resolvedCode = resolveRecordSchoolCode(profile) || 'YCC3404';
           const roleUpper = String(profile.role || '').trim().toUpperCase();
           const validRoles = [
