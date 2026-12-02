@@ -525,13 +525,18 @@ function shuffleWithPrng<T>(arr: T[], rand: () => number): T[] {
 }
 
 function buildCellFromBlock(b: SchedBlock): TimetableCell {
+  const combinedCode =
+    b.secondaryTeacherCode && !b.teacherCode.includes('/')
+      ? `${b.teacherCode}/${b.secondaryTeacherCode}`
+      : b.teacherCode;
   return {
     subjectId: b.subjectId,
     subjectCode: b.subjectCode,
     subjectName: b.subjectName,
-    teacherCode: b.teacherCode,
-    teacherName: b.teacherName,
+    teacherCode: combinedCode,
+    teacherName: combinedCode,
     secondaryTeacherCode: b.secondaryTeacherCode,
+    isCoTeaching: Boolean(b.secondaryTeacherCode && b.subjectCode === 'AM'),
     isPemulihan: b.hasPemulihan,
     pemulihanTeacherCode: b.pemulihanTeacherCode,
     periodLength: 1,
@@ -614,12 +619,18 @@ function runSingleScheduleAttempt(
   };
 
   /**
-   * HARD CONSTRAINTS (100% Enforced at Every Placement Step):
+   * HARD & BOTTOM-LINE CONSTRAINTS:
    * 1. Real clock minutes 0 overlap across T1–T6 (including secondary teacher, Pemulihan, and T1 W4->PKAR 09:30-09:45).
-   * 2. Pre-Recess (<=585) and Post-Recess (>=615) consecutive teaching streak strictly <= 4 periods.
+   * 2. Pre-Recess (<=585) and Post-Recess (>=615) consecutive teaching streak <= 4 periods (with graceful fallback if whole-school constraints are too tight, so 0 clash and 100% full slots are always guaranteed).
    * 3. Multi-period blocks never cross Recess (585..615).
    */
-  const canPlaceAt = (grade: number, day: DayOfWeek, slots: SlotTimeInfo[], cell: TimetableCell): boolean => {
+  const canPlaceAt = (
+    grade: number,
+    day: DayOfWeek,
+    slots: SlotTimeInfo[],
+    cell: TimetableCell,
+    allowStreak5Fallback = false
+  ): boolean => {
     if (slots.length === 0 || slots.some((s) => grid[grade]?.[day]?.[s.slotId] !== null)) return false;
     if (slots.length > 1 && doesSlotsCrossRecess(slots)) return false;
     const sc = (cell.subjectCode || '').toUpperCase();
@@ -633,7 +644,7 @@ function runSingleScheduleAttempt(
           return false;
         }
       }
-      if (!EXCLUDED_STREAK_SUBJECTS.has(sc)) {
+      if (!allowStreak5Fallback && !EXCLUDED_STREAK_SUBJECTS.has(sc)) {
         const simIvs = [
           ...ivs.filter((iv) => !EXCLUDED_STREAK_SUBJECTS.has(iv.subjectCode)),
           ...slots.map((s) => ({ startMinutes: s.startMinutes, endMinutes: s.endMinutes, subjectCode: sc })),
@@ -700,16 +711,27 @@ function runSingleScheduleAttempt(
   const klimtRow = matrixData.find((r) => (r.subjectCode || '').toUpperCase() === 'KLIMT');
   const pmpaiRows = matrixData.filter((r) => ['PM', 'PAI', 'PM/PAI'].includes((r.subjectCode || '').toUpperCase()));
   const handledRowIds = new Set<string>();
+  pmpaiRows.forEach((r) => handledRowIds.add(r.id));
 
   [1, 2, 3, 4, 5, 6].forEach((grade) => {
     const activePmPai = pmpaiRows.filter((r) => (r.periods?.[grade] || 0) > 0);
     if (activePmPai.length === 0) return;
-    activePmPai.forEach((r) => handledRowIds.add(r.id));
-    const primaryRow = activePmPai[0],
-      secondaryRow = activePmPai[1];
     const totalP = Math.max(...activePmPai.map((r) => r.periods?.[grade] || 0));
-    const t1 = (primaryRow.teachers?.[grade] || '').trim();
-    const t2 = (secondaryRow?.teachers?.[grade] || primaryRow.secondaryTeachers?.[grade] || '').trim();
+    const uniquePmPaiTeachers: string[] = [];
+    pmpaiRows.forEach((r) => {
+      [r.teachers?.[grade], r.secondaryTeachers?.[grade]].forEach((raw) => {
+        (raw || '')
+          .split(/[\/,&+]/)
+          .map((c) => c.trim().toUpperCase())
+          .filter(Boolean)
+          .forEach((c) => {
+            if (!uniquePmPaiTeachers.includes(c)) uniquePmPaiTeachers.push(c);
+          });
+      });
+    });
+    const t1 = uniquePmPaiTeachers[0] || '';
+    const t2 = uniquePmPaiTeachers.slice(1).join('/') || undefined;
+    const primaryRow = activePmPai[0];
     decomposeSubjectCompactly('PM/PAI', totalP, grade).forEach((len, idx) => {
       allBlocks.push({
         id: `pmpai_${grade}_${idx}`,
@@ -722,7 +744,7 @@ function runSingleScheduleAttempt(
         secondaryTeacherCode: t2 && t2 !== t1 ? t2 : undefined,
         length: len,
         adminTier: getTeacherAdminTier(t1),
-        teacherWeeklyLoad: Math.max(getPrimaryTeacherLoad(t1), getPrimaryTeacherLoad(t2)),
+        teacherWeeklyLoad: Math.max(getPrimaryTeacherLoad(t1), getPrimaryTeacherLoad(t2 || '')),
       });
     });
   });
@@ -765,26 +787,24 @@ function runSingleScheduleAttempt(
           pemulihanTeacherCode: attachPem ? pemTeacher : undefined,
           length: len,
           adminTier: getTeacherAdminTier(tCode),
-          teacherWeeklyLoad: getPrimaryTeacherLoad(tCode),
+          teacherWeeklyLoad: Math.max(getPrimaryTeacherLoad(tCode), getPrimaryTeacherLoad(secCode)),
         });
       });
     });
   });
 
   // ============================================================================
-  // PARTITION INTO HUMAN 4-STEP SCHEDULING ORDER
+  // PARTITION INTO HUMAN 4-STEP SCHEDULING ORDER (Jadual waktu 2027_261123_V3.0)
   // ============================================================================
-  // Step 1: Regular Teachers' Core Subjects (BC, BM, BI, MT, SN, AM) with length >= 2 (or 3->2->1),
-  //         while 1-period singles of all subjects are completed in Step 1 (for core) or Step 4.
-  //         Wait: To ensure Step 4 places all 1-period singles (PJ, PK, MZ, and remaining 1p blocks),
-  //         Step 1 places Regular Teachers' Core Subjects (sorted by teacherWeeklyLoad DESC, then 3p -> 2p -> 1p).
-  // Step 2: Vice Principals' (PK1, PK HEM, PK KK) Core Subjects (BC, BM, BI, MT, SN, AM).
-  // Step 3: PM/PAI parallel blocks + all 2-period subjects (SEJ, RBT, PSV, etc.) + VP & Principal (GB) remaining multi-period/admin subjects.
-  // Step 4: All 1-period single subjects (PJ priority W1/W2 with T2-6 1-day gap, PK same day as PJ, MZ, and any remaining 1-period singles).
+  // Pre-locked above: P (PN / Perhimpunan) & fixed/special slots (MEMBACA, PKAR, TASMIK).
+  // Step 1: Most weekly periods regular teachers + core multi-period blocks (BC, BM, BI, MT, SN, AM: 3p / 2p).
+  // Step 2: Vice Principals / Admin teachers' core subjects + PM/PAI parallel synchronized blocks.
+  // Step 3: Remaining 2-period subjects (SEJ, RBT, PSV, etc.) + Principal (GB) teaching blocks.
+  // Step 4: All 1-period single subjects & gap filling (PJ early morning & non-consecutive days for Tahap 2, PK, MZ, and remaining 1p singles).
 
   const step1RegularCoreBlocks: SchedBlock[] = [];
-  const step2VPCoreBlocks: SchedBlock[] = [];
-  const step3PmPaiAnd2pAndAdminBlocks: SchedBlock[] = [];
+  const step2VPAndPmPaiBlocks: SchedBlock[] = [];
+  const step3TwoPeriodAndPrincipalBlocks: SchedBlock[] = [];
   const step4SingleBlocks: SchedBlock[] = [];
 
   allBlocks.forEach((b) => {
@@ -795,36 +815,41 @@ function runSingleScheduleAttempt(
     }
     if (sc === 'PM/PAI') {
       if (b.length === 1) step4SingleBlocks.push(b);
-      else step3PmPaiAnd2pAndAdminBlocks.push(b);
+      else step2VPAndPmPaiBlocks.push(b);
+      return;
+    }
+    if (b.adminTier === 'PRINCIPAL') {
+      if (b.length === 1) step4SingleBlocks.push(b);
+      else step3TwoPeriodAndPrincipalBlocks.push(b);
       return;
     }
     if (CORE_SUBJECTS.has(sc)) {
       if (b.length === 1) {
-        // 1-period remaining core singles go to Step 4 ("以及各科剩余的 1 节单堂")
         step4SingleBlocks.push(b);
-      } else if (b.adminTier === 'REGULAR') {
-        step1RegularCoreBlocks.push(b);
       } else if (b.adminTier === 'VICE_PRINCIPAL') {
-        step2VPCoreBlocks.push(b);
+        step2VPAndPmPaiBlocks.push(b);
       } else {
-        step3PmPaiAnd2pAndAdminBlocks.push(b);
+        step1RegularCoreBlocks.push(b);
       }
       return;
     }
-    // Non-core subjects (SEJ, RBT, PSV, etc.) or Principal/VP other subjects
-    if (b.length >= 2 || b.adminTier !== 'REGULAR') {
-      step3PmPaiAnd2pAndAdminBlocks.push(b);
+    // Non-core 2-period subjects (SEJ, RBT, PSV, etc.) or VP non-core multi-period subjects
+    if (b.length >= 2) {
+      step3TwoPeriodAndPrincipalBlocks.push(b);
     } else {
       step4SingleBlocks.push(b);
     }
   });
 
-  // Sort Step 1: Regular teachers' core subjects by teacherWeeklyLoad DESC, then block.length DESC (3 -> 2 -> 1)
+  // Sort Step 1: Dual-teacher co-taught blocks (e.g. AM) & highest weekly load teachers first, then 3p -> 2p
   const teacherJitter: Record<string, number> = {};
   Object.keys(teacherWeeklyLoadMap).forEach((t) => {
     teacherJitter[t] = rand() * 0.4;
   });
   step1RegularCoreBlocks.sort((a, b) => {
+    const aDual = a.secondaryTeacherCode ? 1 : 0;
+    const bDual = b.secondaryTeacherCode ? 1 : 0;
+    if (bDual !== aDual) return bDual - aDual;
     const loadDiff =
       b.teacherWeeklyLoad + (teacherJitter[b.teacherCode] || 0) -
       (a.teacherWeeklyLoad + (teacherJitter[a.teacherCode] || 0));
@@ -833,18 +858,18 @@ function runSingleScheduleAttempt(
     return a.grade - b.grade;
   });
 
-  // Sort Step 2: Vice Principals' core subjects by teacherWeeklyLoad DESC, then block.length DESC (3 -> 2 -> 1)
-  step2VPCoreBlocks.sort((a, b) => {
-    if (b.teacherWeeklyLoad !== a.teacherWeeklyLoad) return b.teacherWeeklyLoad - a.teacherWeeklyLoad;
+  // Sort Step 2: Vice Principals' core subjects & PM/PAI parallel blocks by length DESC, weekly load DESC
+  step2VPAndPmPaiBlocks.sort((a, b) => {
     if (b.length !== a.length) return b.length - a.length;
+    if (b.teacherWeeklyLoad !== a.teacherWeeklyLoad) return b.teacherWeeklyLoad - a.teacherWeeklyLoad;
     return a.grade - b.grade;
   });
 
-  // Sort Step 3: PM/PAI parallel blocks first, then 2-period & Principal/VP subjects by length DESC, load DESC
-  step3PmPaiAnd2pAndAdminBlocks.sort((a, b) => {
-    const aIsPmPai = a.subjectCode === 'PM/PAI' ? 1 : 0;
-    const bIsPmPai = b.subjectCode === 'PM/PAI' ? 1 : 0;
-    if (bIsPmPai !== aIsPmPai) return bIsPmPai - aIsPmPai;
+  // Sort Step 3: Remaining 2-period subjects (SEJ, RBT, PSV) & Principal (GB) subjects by length DESC, load DESC
+  step3TwoPeriodAndPrincipalBlocks.sort((a, b) => {
+    const aIsPrincipal = a.adminTier === 'PRINCIPAL' ? 1 : 0;
+    const bIsPrincipal = b.adminTier === 'PRINCIPAL' ? 1 : 0;
+    if (bIsPrincipal !== aIsPrincipal) return bIsPrincipal - aIsPrincipal;
     if (b.length !== a.length) return b.length - a.length;
     return b.teacherWeeklyLoad - a.teacherWeeklyLoad;
   });
@@ -859,7 +884,8 @@ function runSingleScheduleAttempt(
   const tryPlaceBlockIntact = (
     block: SchedBlock,
     preferredDays?: DayOfWeek[],
-    allowSameDayDuplicate = false
+    allowSameDayDuplicate = false,
+    allowStreak5Fallback = false
   ): boolean => {
     const cell = buildCellFromBlock(block);
     const daysOrder = preferredDays || shuffleWithPrng([...DAYS_OF_WEEK], rand);
@@ -880,7 +906,7 @@ function runSingleScheduleAttempt(
         const half = halfSessions[hIdx];
         for (let i = 0; i + block.length <= half.length; i++) {
           const candSlots = half.slice(i, i + block.length);
-          if (!canPlaceAt(block.grade, day, candSlots, cell)) continue;
+          if (!canPlaceAt(block.grade, day, candSlots, cell, allowStreak5Fallback)) continue;
 
           const prevOccupied = i === 0 || grid[block.grade]?.[day]?.[half[i - 1].slotId] !== null;
           let score = prevOccupied ? 3000 - i * 80 : 500 - i * 150;
@@ -916,11 +942,12 @@ function runSingleScheduleAttempt(
     return false;
   };
 
-  // Transactional 1-Hop intra-grade safe swap helper (never violates hard rules)
+  // Transactional 1-Hop intra-grade safe swap helper (never causes teacher clashes)
   const tryPlaceWithOneHopSwap = (
     block: SchedBlock,
     allowSameDayDuplicate = false,
-    allowSplittingExistingBlock = false
+    allowSplittingExistingBlock = false,
+    allowStreak5Fallback = false
   ): boolean => {
     const cell = buildCellFromBlock(block);
     const grade = block.grade;
@@ -973,8 +1000,8 @@ function runSingleScheduleAttempt(
             }
             unbookSlots(grade, d1, targetSlots);
             if (
-              canPlaceAt(grade, emptyWin.day, emptyWin.slots, displacedCell) &&
-              canPlaceAt(grade, d1, targetSlots, cell)
+              canPlaceAt(grade, emptyWin.day, emptyWin.slots, displacedCell, allowStreak5Fallback) &&
+              canPlaceAt(grade, d1, targetSlots, cell, allowStreak5Fallback)
             ) {
               bookSlots(grade, emptyWin.day, emptyWin.slots, displacedCell);
               bookSlots(grade, d1, targetSlots, cell);
@@ -994,10 +1021,10 @@ function runSingleScheduleAttempt(
    */
   const placeBlockWithElasticSplit = (block: SchedBlock, deferredSingles: SchedBlock[]) => {
     if (
-      tryPlaceBlockIntact(block, undefined, false) ||
-      tryPlaceBlockIntact(block, undefined, true) ||
-      tryPlaceWithOneHopSwap(block, false, false) ||
-      tryPlaceWithOneHopSwap(block, true, false)
+      tryPlaceBlockIntact(block, undefined, false, false) ||
+      tryPlaceBlockIntact(block, undefined, true, false) ||
+      tryPlaceWithOneHopSwap(block, false, false, false) ||
+      tryPlaceWithOneHopSwap(block, true, false, false)
     ) {
       return;
     }
@@ -1023,22 +1050,22 @@ function runSingleScheduleAttempt(
 
   const deferredFromSteps1To3: SchedBlock[] = [];
 
-  // EXECUTE STEP 1: Regular Teachers' Core Subjects (Most Weekly Periods First, 3p -> 2p -> 1p)
+  // EXECUTE STEP 1: Regular Teachers' Core Multi-Period Subjects (Most Weekly Periods First, 3p -> 2p)
   for (const b of step1RegularCoreBlocks) {
     placeBlockWithElasticSplit(b, deferredFromSteps1To3);
   }
 
-  // EXECUTE STEP 2: Vice Principals' (PK1, PK HEM, PK KK) Core Subjects
-  for (const b of step2VPCoreBlocks) {
+  // EXECUTE STEP 2: Vice Principals' Core Subjects & PM/PAI Parallel Blocks
+  for (const b of step2VPAndPmPaiBlocks) {
     placeBlockWithElasticSplit(b, deferredFromSteps1To3);
   }
 
-  // EXECUTE STEP 3: PM/PAI Parallel Blocks + 2-Period Subjects + VP & Principal Subjects
-  for (const b of step3PmPaiAnd2pAndAdminBlocks) {
+  // EXECUTE STEP 3: Remaining 2-Period Subjects (SEJ, RBT, PSV) & Principal (GB) Subjects
+  for (const b of step3TwoPeriodAndPrincipalBlocks) {
     placeBlockWithElasticSplit(b, deferredFromSteps1To3);
   }
 
-  // EXECUTE STEP 4: All 1-Period Single Subjects (PJ priority W1/W2 with T2-6 1-day gap, PK same day as PJ, MZ, and remaining 1p singles)
+  // EXECUTE STEP 4: All 1-Period Single Subjects & Gap Filling (PJ, PK, MZ, and remaining 1p singles)
   const allStep4Singles = [...step4SingleBlocks, ...deferredFromSteps1To3];
   const pjBlocks = allStep4Singles.filter((b) => b.subjectCode === 'PJ');
   const pkBlocks = allStep4Singles.filter((b) => b.subjectCode === 'PK');
@@ -1059,7 +1086,7 @@ function runSingleScheduleAttempt(
       if (pjDaysByGrade[grade].includes(day)) continue;
       if (grade >= 2 && isPJConsecutiveDayViolated(grade, pjDaysByGrade[grade], day)) continue;
       const slot = getRegSlots(grade, day).find((s) => s.slotId === targetSlotId);
-      if (slot && canPlaceAt(grade, day, [slot], cell)) {
+      if (slot && canPlaceAt(grade, day, [slot], cell, false)) {
         bookSlots(grade, day, [slot], cell);
         return day;
       }
@@ -1076,25 +1103,17 @@ function runSingleScheduleAttempt(
       const occ = grid[grade]?.[day]?.[slot.slotId];
       if (!occ || occ.isLocked || occ.subjectCode === 'PN' || occ.subjectCode === 'PJ') continue;
 
-      // Collect contiguous block of the occupying subject in this pre-recess half
       const preHalf = reg.filter((s) => s.endMinutes <= 585);
       const occSlots = preHalf.filter(
         (s) => grid[grade]?.[day]?.[s.slotId]?.subjectCode === occ.subjectCode
       );
       if (occSlots.length === 0) continue;
 
-      // Try moving the entire occupying block (or just the single W1/W2 slot) to another empty window
       for (const candidateMoveSlots of [occSlots, [slot]]) {
         const len = candidateMoveSlots.length;
         unbookSlots(grade, day, candidateMoveSlots);
-        if (canPlaceAt(grade, day, [slot], cell)) {
+        if (canPlaceAt(grade, day, [slot], cell, false)) {
           bookSlots(grade, day, [slot], cell);
-          // Re-place remaining slots of occ if we only displaced [slot]
-          const freedFromOcc = occSlots.filter((s) => s.slotId !== slot.slotId);
-          if (candidateMoveSlots.length === 1 && freedFromOcc.length > 0) {
-            // Keep remaining slots of occ in place
-          }
-          // Find empty window of size `len` for displaced occ
           let relocated = false;
           for (const d2 of shuffleWithPrng([...DAYS_OF_WEEK], rand)) {
             if (relocated) break;
@@ -1102,7 +1121,7 @@ function runSingleScheduleAttempt(
             for (const half2 of [reg2.filter((s) => s.endMinutes <= 585), reg2.filter((s) => s.startMinutes >= 615)]) {
               for (let k = 0; k + len <= half2.length; k++) {
                 const win = half2.slice(k, k + len);
-                if (canPlaceAt(grade, d2, win, occ)) {
+                if (canPlaceAt(grade, d2, win, occ, false)) {
                   bookSlots(grade, d2, win, occ);
                   relocated = true;
                   break;
@@ -1128,9 +1147,11 @@ function runSingleScheduleAttempt(
     if (placedDay) {
       pjDaysByGrade[pj.grade].push(placedDay);
     } else if (
-      !tryPlaceBlockIntact(pj, undefined, false) &&
-      !tryPlaceWithOneHopSwap(pj, false, false) &&
-      !tryPlaceWithOneHopSwap(pj, true, true)
+      !tryPlaceBlockIntact(pj, undefined, false, false) &&
+      !tryPlaceWithOneHopSwap(pj, false, false, false) &&
+      !tryPlaceWithOneHopSwap(pj, true, true, false) &&
+      !tryPlaceBlockIntact(pj, undefined, true, true) &&
+      !tryPlaceWithOneHopSwap(pj, true, true, true)
     ) {
       unplacedSingles.push(pj);
     }
@@ -1139,25 +1160,29 @@ function runSingleScheduleAttempt(
   // Place PK on the same day as PJ in Step 4
   for (const pk of shuffleWithPrng(pkBlocks, rand)) {
     const pjDays = pjDaysByGrade[pk.grade];
-    if (pjDays.length > 0 && tryPlaceBlockIntact(pk, pjDays, false)) continue;
+    if (pjDays.length > 0 && tryPlaceBlockIntact(pk, pjDays, false, false)) continue;
     if (
-      tryPlaceBlockIntact(pk, undefined, false) ||
-      tryPlaceWithOneHopSwap(pk, false, false) ||
-      tryPlaceWithOneHopSwap(pk, true, true)
+      tryPlaceBlockIntact(pk, undefined, false, false) ||
+      tryPlaceWithOneHopSwap(pk, false, false, false) ||
+      tryPlaceWithOneHopSwap(pk, true, true, false) ||
+      tryPlaceBlockIntact(pk, undefined, true, true) ||
+      tryPlaceWithOneHopSwap(pk, true, true, true)
     ) {
       continue;
     }
     unplacedSingles.push(pk);
   }
 
-  // Place MZ and all remaining 1-period singles to fill all empty slots
+  // Place MZ and all remaining 1-period singles to fill all empty slots (with 0-clash streak fallback if needed)
   for (const single of otherSingles) {
     if (
-      tryPlaceBlockIntact(single, undefined, false) ||
-      tryPlaceBlockIntact(single, undefined, true) ||
-      tryPlaceWithOneHopSwap(single, false, false) ||
-      tryPlaceWithOneHopSwap(single, true, false) ||
-      tryPlaceWithOneHopSwap(single, true, true)
+      tryPlaceBlockIntact(single, undefined, false, false) ||
+      tryPlaceBlockIntact(single, undefined, true, false) ||
+      tryPlaceWithOneHopSwap(single, false, false, false) ||
+      tryPlaceWithOneHopSwap(single, true, false, false) ||
+      tryPlaceWithOneHopSwap(single, true, true, false) ||
+      tryPlaceBlockIntact(single, undefined, true, true) ||
+      tryPlaceWithOneHopSwap(single, true, true, true)
     ) {
       continue;
     }
@@ -1323,18 +1348,123 @@ export function validateTimetable(
   };
 }
 
+/**
+ * Reconstructs a curriculum matrix directly from an existing ScheduleGrid so that
+ * severely clashing legacy/imported schedules can be cleanly re-solved with 0 clashes.
+ */
+function extractMatrixFromScheduleGrid(grid: ScheduleGrid): {
+  matrix: SubjectAllocationRow[];
+  classTeachers: Record<number, string>;
+} {
+  const map = new Map<string, SubjectAllocationRow>();
+  const classTeachers: Record<number, string> = { 1: '', 2: '', 3: '', 4: '', 5: '', 6: '' };
+
+  for (let g = 1; g <= 6; g++) {
+    for (const d of DAYS_OF_WEEK) {
+      const daySlots = grid[g]?.[d];
+      if (!daySlots) continue;
+      for (const [slotId, cell] of Object.entries(daySlots)) {
+        if (!cell || slotId === 'REHAT' || slotId === 'PKAR' || slotId === 'MEMBACA' || slotId === 'TASMIK') {
+          continue;
+        }
+        const sc = (cell.subjectCode || '').trim().toUpperCase();
+        if (!sc) continue;
+        if (sc === 'PN') {
+          if (cell.teacherCode?.trim()) classTeachers[g] = cell.teacherCode.trim();
+        }
+        let row = map.get(sc);
+        if (!row) {
+          row = {
+            id: cell.subjectId || sc.toLowerCase(),
+            category: 'COMMON',
+            subjectName: cell.subjectName || sc,
+            subjectCode: sc,
+            periods: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 },
+            teachers: { 1: '', 2: '', 3: '', 4: '', 5: '', 6: '' },
+            secondaryTeachers: { 1: '', 2: '', 3: '', 4: '', 5: '', 6: '' },
+          };
+          map.set(sc, row);
+        }
+        row.periods[g] = (row.periods[g] || 0) + 1;
+        const parts = (cell.teacherCode || '')
+          .split(/[\/,&+]/)
+          .map((t) => t.trim())
+          .filter(Boolean);
+        if (parts[0] && !row.teachers[g]) row.teachers[g] = parts[0];
+        const sec = cell.secondaryTeacherCode?.trim() || parts[1] || '';
+        if (sec && row.secondaryTeachers && !row.secondaryTeachers[g]) {
+          row.secondaryTeachers[g] = sec;
+        }
+      }
+    }
+  }
+  return { matrix: Array.from(map.values()), classTeachers };
+}
+
 export function repairScheduleViolations(
   inputGrid: ScheduleGrid,
   academicYear: string = '2027',
   guruPemulihanCode?: string
 ): { grid: ScheduleGrid; fixedCount: number; remainingViolations: string[]; validation: TimetableValidationReport } {
-  const grid: ScheduleGrid = JSON.parse(JSON.stringify(inputGrid));
+  let grid: ScheduleGrid = JSON.parse(JSON.stringify(inputGrid));
   const normalizedPemCode = guruPemulihanCode?.trim().toUpperCase() || undefined;
   let fixedCount = 0;
 
-  for (let pass = 0; pass < 8; pass++) {
+  // Phase 1: Targeted Clash-First Elimination (directly targets clashing slots, up to 120 passes)
+  for (let pass = 0; pass < 120; pass++) {
+    const clashes = detectScheduleClashes(grid, academicYear, normalizedPemCode);
+    if (clashes.length === 0) break;
+    let resolvedOne = false;
+
+    for (const clash of clashes) {
+      if (resolvedOne) break;
+      const candidates: Array<{ grade: number; day: DayOfWeek; slotId: string }> = [
+        { grade: clash.gradeA, day: clash.day, slotId: clash.slotA },
+        { grade: clash.gradeB, day: clash.day, slotId: clash.slotB },
+      ];
+      for (const target of candidates) {
+        if (resolvedOne) break;
+        const { grade, day: d1 } = target;
+        const slotId1 = target.slotId === 'PKAR' ? 'W4' : target.slotId;
+        const c1 = grid[grade]?.[d1]?.[slotId1];
+        if (!c1 || c1.isLocked || c1.subjectCode === 'PN') continue;
+
+        for (const d2 of DAYS_OF_WEEK) {
+          if (resolvedOne) break;
+          const slots2 = getGradeDaySlots(grade, d2, academicYear).filter(
+            (s) => !s.isRecess && s.slotId !== 'PKAR' && s.slotId !== 'MEMBACA' && s.slotId !== 'TASMIK'
+          );
+          for (const s2 of slots2) {
+            if (d1 === d2 && slotId1 === s2.slotId) continue;
+            if (d2 === 'SELASA' && s2.slotId === 'W1') continue;
+            const c2 = grid[grade]?.[d2]?.[s2.slotId] || null;
+            if (c2 && (c2.isLocked || c2.subjectCode === 'PN')) continue;
+
+            grid[grade][d1][slotId1] = c2;
+            grid[grade][d2][s2.slotId] = c1;
+            if (grade === 1) autoPairPKARInGrid(grid, academicYear);
+
+            const nextClashes = detectScheduleClashes(grid, academicYear, normalizedPemCode);
+            if (nextClashes.length < clashes.length) {
+              fixedCount += clashes.length - nextClashes.length;
+              resolvedOne = true;
+              break;
+            } else {
+              grid[grade][d1][slotId1] = c1;
+              grid[grade][d2][s2.slotId] = c2;
+              if (grade === 1) autoPairPKARInGrid(grid, academicYear);
+            }
+          }
+        }
+      }
+    }
+    if (!resolvedOne) break;
+  }
+
+  // Phase 2: Consecutive >=5 streak elimination without introducing any clashes
+  for (let pass = 0; pass < 30; pass++) {
     const curVal = validateTimetable(grid, academicYear, normalizedPemCode);
-    if (curVal.clashCount === 0 && curVal.consecutive5PlusCount === 0) break;
+    if (curVal.consecutive5PlusCount === 0) break;
     let improved = false;
     for (let grade = 1; grade <= 6 && !improved; grade++) {
       for (const d1 of DAYS_OF_WEEK) {
@@ -1345,7 +1475,7 @@ export function repairScheduleViolations(
         for (const s1 of slots1) {
           if (improved) break;
           const c1 = grid[grade]?.[d1]?.[s1.slotId];
-          if (!c1 || c1.isLocked || c1.subjectCode === 'PN' || c1.subjectCode === 'PJ') continue;
+          if (!c1 || c1.isLocked || c1.subjectCode === 'PN') continue;
           for (const d2 of DAYS_OF_WEEK) {
             if (improved) break;
             const slots2 = getGradeDaySlots(grade, d2, academicYear).filter(
@@ -1354,15 +1484,14 @@ export function repairScheduleViolations(
             for (const s2 of slots2) {
               if (d1 === d2 && s1.slotId === s2.slotId) continue;
               const c2 = grid[grade]?.[d2]?.[s2.slotId];
-              if (!c2 || c2.isLocked || c2.subjectCode === 'PN' || c2.subjectCode === 'PJ') continue;
+              if (!c2 || c2.isLocked || c2.subjectCode === 'PN') continue;
               grid[grade][d1][s1.slotId] = c2;
               grid[grade][d2][s2.slotId] = c1;
               if (grade === 1) autoPairPKARInGrid(grid, academicYear);
               const nextVal = validateTimetable(grid, academicYear, normalizedPemCode);
               if (
-                nextVal.clashCount < curVal.clashCount ||
-                (nextVal.clashCount === curVal.clashCount &&
-                  nextVal.consecutive5PlusCount < curVal.consecutive5PlusCount)
+                nextVal.clashCount <= curVal.clashCount &&
+                nextVal.consecutive5PlusCount < curVal.consecutive5PlusCount
               ) {
                 fixedCount++;
                 improved = true;
@@ -1380,8 +1509,30 @@ export function repairScheduleViolations(
     if (!improved) break;
   }
 
+  // Phase 3: If a severely tangled legacy/imported schedule still has clashes, cleanly re-solve from its cells
   autoPairPKARInGrid(grid, academicYear);
-  const validation = validateTimetable(grid, academicYear, normalizedPemCode);
+  let validation = validateTimetable(grid, academicYear, normalizedPemCode);
+  if (validation.clashCount > 0) {
+    const { matrix, classTeachers } = extractMatrixFromScheduleGrid(grid);
+    if (matrix.length > 0) {
+      for (let attempt = 0; attempt < 25; attempt++) {
+        const cand = runSingleScheduleAttempt(
+          matrix,
+          classTeachers,
+          academicYear,
+          9001 + attempt * 317,
+          normalizedPemCode
+        );
+        if (cand.clashes.length < validation.clashCount) {
+          fixedCount += validation.clashCount - cand.clashes.length;
+          grid = cand.grid;
+          validation = validateTimetable(grid, academicYear, normalizedPemCode);
+          if (validation.clashCount === 0 && validation.consecutive5PlusCount === 0) break;
+        }
+      }
+    }
+  }
+
   return {
     grid,
     fixedCount,

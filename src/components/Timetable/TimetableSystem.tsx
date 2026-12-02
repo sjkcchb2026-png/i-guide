@@ -348,8 +348,28 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
                 }
 
                 hydrateSchedulePemulihanLinks(loadedGrid, loadedPemCode);
+                let detectedClashes = detectScheduleClashes(loadedGrid, selectedYear, loadedPemCode);
+                if (detectedClashes.length > 0) {
+                  const repaired = repairScheduleViolations(loadedGrid, selectedYear, loadedPemCode);
+                  if (repaired.validation.clashCount < detectedClashes.length) {
+                    loadedGrid = hydrateSchedulePemulihanLinks(repaired.grid, loadedPemCode);
+                    detectedClashes = repaired.validation.clashes;
+                    setDoc(
+                      scheduleDocRef,
+                      JSON.parse(
+                        JSON.stringify({
+                          schoolCode: activeSchoolCode,
+                          academicYear: selectedYear,
+                          schedule: loadedGrid,
+                          updatedAt: new Date().toISOString(),
+                        })
+                      ),
+                      { merge: true }
+                    ).catch(() => {});
+                  }
+                }
                 setSchedule(loadedGrid);
-                setClashes(detectScheduleClashes(loadedGrid, selectedYear, loadedPemCode));
+                setClashes(detectedClashes);
               }
             } else {
               setSchedule(createEmptyScheduleGrid());

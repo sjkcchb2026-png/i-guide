@@ -192,10 +192,18 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
         teacherList: teacherMapping.list,
       });
       autoPairPKARInGrid(res.schedule, academicYear);
+      let importedSchedule = res.schedule;
+      const initialClashes = validateTimetable(importedSchedule, academicYear, guruPemulihanCode).clashCount;
+      if (initialClashes > 0) {
+        const repaired = repairScheduleViolations(importedSchedule, academicYear, guruPemulihanCode);
+        if (repaired.validation.clashCount < initialClashes) {
+          importedSchedule = repaired.grid;
+        }
+      }
       if (onUpdateClassTeachers) {
         onUpdateClassTeachers(res.classTeachers);
       }
-      onUpdateSchedule(res.schedule);
+      onUpdateSchedule(importedSchedule);
       if (res.importedCellsCount > 0) {
         setExcelImportMessage({
           type: 'SUCCESS',

@@ -36,6 +36,7 @@ import { InstallAppModal } from './InstallAppModal';
 import { SchoolLogo } from './SchoolLogo';
 import { DEFAULT_SCHOOL_CODE, resolveRecordSchoolCode } from '../utils/schoolTenant';
 import { deepSanitizeFirestore } from '../utils/sanitizeFirestore';
+import { OFFICIAL_TEACHERS } from '../constants/officialRoster';
 
 export const ACCESS_DENIED_NOT_SCHOOL_MEMBER =
   'Akses Ditolak: Bukan Warga SJK(C) Chung Hua Balingian';
@@ -510,11 +511,28 @@ export const LoginView: React.FC<LoginViewProps> = ({
     setErrorMsg(null);
     setResetStatus(null);
 
-    const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail) {
+    const rawInput = email.trim();
+    if (!rawInput) {
       setErrorMsg('请输入您的 DELIMa 或工作邮箱 (Sila masukkan emel anda)');
       return;
     }
+
+    // Allow official teachers (e.g. HO HUI HUA / g-36297763@moe-dl.edu.my / 710811135336 / HHH) to enter email, name, short code, or IC
+    const normalizedInputLower = rawInput.toLowerCase();
+    const normalizedInputUpper = rawInput.toUpperCase().replace(/\s+/g, ' ');
+    const normalizedIcCandidate = rawInput.replace(/[\s-]/g, '');
+    const matchedOfficialTeacher = OFFICIAL_TEACHERS.find(
+      (t) =>
+        t.email.toLowerCase() === normalizedInputLower ||
+        t.name.toUpperCase() === normalizedInputUpper ||
+        t.code.toUpperCase() === normalizedInputUpper ||
+        (t.ic && t.ic === normalizedIcCandidate)
+    );
+
+    const cleanEmail = matchedOfficialTeacher
+      ? matchedOfficialTeacher.email.toLowerCase().trim()
+      : normalizedInputLower;
+
     if (!password || password.length < 6) {
       setErrorMsg('密码最少需 6 位字符 (Kata laluan sekurang-kurangnya 6 aksara)');
       return;
@@ -532,8 +550,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
       }
       if (isRegisterAccountMode) {
         const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-        if (fullName.trim()) {
-          await updateProfile(cred.user, { displayName: fullName.trim() }).catch(() => {});
+        if (fullName.trim() || matchedOfficialTeacher?.name) {
+          await updateProfile(cred.user, {
+            displayName: fullName.trim() || matchedOfficialTeacher?.name || '',
+          }).catch(() => {});
         }
         onLoginSuccess();
         return;
@@ -543,14 +563,61 @@ export const LoginView: React.FC<LoginViewProps> = ({
         onLoginSuccess();
         return;
       } catch (signInErr: any) {
-        // If a pre-registered teacher/principal logs in for the first time with default password, create the Firebase Auth user so App.tsx can verify users/${uid} against YCC3404 roster
+        const cleanPw = password.trim();
+        const isOfficialPasswordMatch =
+          cleanPw === '12345678' ||
+          (matchedOfficialTeacher &&
+            (cleanPw === matchedOfficialTeacher.ic ||
+              cleanPw.toUpperCase() === (matchedOfficialTeacher.staffFileNo || '').toUpperCase() ||
+              cleanPw.toUpperCase() ===
+                (matchedOfficialTeacher.staffFileNo || '').replace(/\./g, '').toUpperCase() ||
+              cleanPw === 'sjkcchb2026'));
+
         if (
-          (signInErr?.code === 'auth/user-not-found' || signInErr?.code === 'auth/invalid-credential') &&
-          password === '12345678'
+          (signInErr?.code === 'auth/user-not-found' ||
+            signInErr?.code === 'auth/invalid-credential' ||
+            signInErr?.code === 'auth/wrong-password') &&
+          isOfficialPasswordMatch
         ) {
-          await createUserWithEmailAndPassword(auth, cleanEmail, password);
-          onLoginSuccess();
-          return;
+          // 1. If the Firebase Auth user already exists under one of the official default passwords (12345678 or IC), try signing in with those
+          const fallbackPasswords = Array.from(
+            new Set(
+              [
+                cleanPw,
+                '12345678',
+                matchedOfficialTeacher?.ic || '',
+                matchedOfficialTeacher?.staffFileNo || '',
+                'sjkcchb2026',
+              ].filter((p) => p && p.length >= 6)
+            )
+          );
+
+          for (const candidatePw of fallbackPasswords) {
+            if (candidatePw === password) continue;
+            try {
+              await signInWithEmailAndPassword(auth, cleanEmail, candidatePw);
+              onLoginSuccess();
+              return;
+            } catch {
+              // continue to next candidate or creation
+            }
+          }
+
+          // 2. If user does not exist in Firebase Auth yet, auto-create the Firebase Auth account for this official YCC3404 teacher
+          try {
+            const cred = await createUserWithEmailAndPassword(auth, cleanEmail, cleanPw);
+            if (matchedOfficialTeacher?.name) {
+              await updateProfile(cred.user, { displayName: matchedOfficialTeacher.name }).catch(
+                () => {}
+              );
+            }
+            onLoginSuccess();
+            return;
+          } catch (createErr: any) {
+            if (createErr?.code !== 'auth/email-already-in-use') {
+              throw createErr;
+            }
+          }
         }
         throw signInErr;
       }
@@ -586,11 +653,15 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
       let msg = isRegisterAccountMode ? 'Pendaftaran akaun gagal.' : '登录失败，请检查账号与密码。';
       if (err.code === 'auth/email-already-in-use') {
-        msg = 'E-mel ini telah didaftarkan. Sila gunakan tab "Log Masuk" untuk memasuki sistem.';
+        msg = isRegisterAccountMode
+          ? 'E-mel ini telah didaftarkan. Sila gunakan tab "Log Masuk" untuk memasuki sistem.'
+          : 'Kata laluan tidak sepadan dengan kata laluan yang telah ditukar sebelum ini. Sila klik "Lupa Kata Laluan?" untuk menetapkan semula melalui e-mel DELIMa.';
       } else if (err.code === 'auth/operation-not-allowed') {
         msg = '⚠️ Firebase 控制台尚未启用【电子邮件/密码】登录方式！';
       } else if (err.code === 'auth/user-not-found' || err.code === 'auth/invalid-credential') {
-        msg = `${ACCESS_DENIED_NOT_SCHOOL_MEMBER} (E-mel atau kata laluan tidak sah)`;
+        msg = matchedOfficialTeacher
+          ? `Kata laluan bagi ${matchedOfficialTeacher.name} (${cleanEmail}) tidak sepadan. Sila cuba kata laluan piawai (12345678) atau No. KP (${matchedOfficialTeacher.ic}), atau klik "Lupa Kata Laluan?" untuk tetapan semula.`
+          : `${ACCESS_DENIED_NOT_SCHOOL_MEMBER} (E-mel atau kata laluan tidak sah)`;
       } else if (err.code === 'auth/wrong-password') {
         msg = '密码错误，请输入本系统独立密码（Kata laluan asal piawai: 12345678）。';
       } else if (err.code === 'auth/too-many-requests') {

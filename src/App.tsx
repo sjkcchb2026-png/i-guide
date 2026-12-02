@@ -331,17 +331,20 @@ export default function App() {
             const qUsers = query(collection(db, 'users'), where('email', '==', userEmail));
             const querySnap = await getDocs(qUsers);
             if (!querySnap.empty) {
-              const matchedDoc = querySnap.docs[0];
+              const matchedDoc =
+                querySnap.docs.find((d) => !(d.data() as any)?.mergedIntoUid) || querySnap.docs[0];
               const preData = matchedDoc.data() as UserProfile;
               const matchedSchoolCode = resolveRecordSchoolCode(preData) || 'YCC3404';
+              const wasMergedStub = Boolean((preData as any)?.mergedIntoUid);
               const linkedProfile = deepSanitizeFirestore({
                 ...preData,
                 uid: user.uid,
                 schoolCode: matchedSchoolCode,
                 isPreRegistered: false,
-                active: preData.active !== false,
+                active: wasMergedStub ? true : preData.active !== false,
                 updatedAt: serverTimestamp(),
               });
+              delete (linkedProfile as any).mergedIntoUid;
               await setDoc(userDocRef, linkedProfile, { merge: true });
               if (matchedDoc.id !== user.uid) {
                 await setDoc(
@@ -350,7 +353,6 @@ export default function App() {
                     mergedIntoUid: user.uid,
                     schoolCode: matchedSchoolCode,
                     isPreRegistered: false,
-                    active: false,
                   },
                   { merge: true }
                 ).catch(() => {});
@@ -552,7 +554,7 @@ export default function App() {
         if (resolvedUserSnap.exists()) {
           const profile = resolvedUserSnap.data() as UserProfile;
 
-          // Ensure existing profiles matching OFFICIAL_TEACHERS have accurate role, code, leadershipRole, and schoolCode
+          // Ensure existing profiles matching OFFICIAL_TEACHERS have accurate role, code, leadershipRole, active=true, and schoolCode
           if (userEmail && !isStudentAuthEmail && !isVisitorAuthEmail) {
             const matchedRosterStaff = OFFICIAL_TEACHERS.find(
               (t) => (t.email || '').trim().toLowerCase() === userEmail
@@ -564,6 +566,12 @@ export default function App() {
                 matchedRosterStaff.category === 'PRINCIPAL' ||
                 posUpper === 'GB' ||
                 posUpper === 'GURU BESAR';
+              const expectedRole: UserRole = isPrincipalRoster
+                ? 'PRINCIPAL'
+                : (matchedRosterStaff.role as UserRole) || 'GURU';
+              const expectedCategory: StaffCategory = isPrincipalRoster
+                ? 'PRINCIPAL'
+                : (matchedRosterStaff.category as StaffCategory) || 'GURU';
               const expectedLeadershipRole = isPrincipalRoster
                 ? 'GURU_BESAR'
                 : posUpper === 'PK 1' || posUpper === 'PK1'
@@ -577,18 +585,37 @@ export default function App() {
               let needsRosterSync = false;
               const patch: Record<string, any> = {};
 
-              if (isPrincipalRoster && profile.role !== 'PRINCIPAL') {
-                profile.role = 'PRINCIPAL';
-                profile.category = 'PRINCIPAL';
-                profile.hasClerkAccess = true;
-                patch.role = 'PRINCIPAL';
-                patch.category = 'PRINCIPAL';
-                patch.hasClerkAccess = true;
+              const curRoleUpper = String(profile.role || '').trim().toUpperCase();
+              if (
+                (isPrincipalRoster && curRoleUpper !== 'PRINCIPAL') ||
+                (!isPrincipalRoster &&
+                  !['GURU', 'PRINCIPAL', 'GURU_BESAR', 'AKP', 'ADMIN', 'SYSTEM_ADMIN'].includes(
+                    curRoleUpper
+                  ))
+              ) {
+                profile.role = expectedRole;
+                profile.category = expectedCategory;
+                patch.role = expectedRole;
+                patch.category = expectedCategory;
+                if (isPrincipalRoster) {
+                  profile.hasClerkAccess = true;
+                  patch.hasClerkAccess = true;
+                }
+                needsRosterSync = true;
+              }
+              if (profile.active === false) {
+                profile.active = true;
+                patch.active = true;
                 needsRosterSync = true;
               }
               if (expectedLeadershipRole && profile.leadershipRole !== expectedLeadershipRole) {
                 profile.leadershipRole = expectedLeadershipRole as any;
                 patch.leadershipRole = expectedLeadershipRole;
+                needsRosterSync = true;
+              }
+              if (matchedRosterStaff.name && !profile.name) {
+                profile.name = matchedRosterStaff.name;
+                patch.name = matchedRosterStaff.name;
                 needsRosterSync = true;
               }
               if (matchedRosterStaff.code && !(profile as any).code) {

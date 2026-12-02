@@ -26,6 +26,7 @@ import {
   Check,
   Link2,
   Layers,
+  ScrollText,
 } from 'lucide-react';
 import {
   collection,
@@ -61,6 +62,7 @@ import {
 } from '../../utils/mysgJawatankuasaCatalog';
 import { belongsToSchool, scopedDocId } from '../../utils/schoolTenant';
 import { deepSanitizeFirestore } from '../../utils/sanitizeFirestore';
+import ModuleSuratLantikan, { SuratLantikanMode } from '../AISetiausaha/ModuleSuratLantikan';
 
 interface Props {
   activeSchoolCode: string;
@@ -159,6 +161,22 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
   const [importPreviewTab, setImportPreviewTab] = useState<'JR' | 'JK' | 'TAKWIM'>('JR');
   const [syncImportedTakwim, setSyncImportedTakwim] = useState<boolean>(true);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Jana Surat Lantikan Modal state (3 Modes: TEACHER, COMMITTEE, BATCH_ALL)
+  const [showSuratModal, setShowSuratModal] = useState<boolean>(false);
+  const [suratModalMode, setSuratModalMode] = useState<SuratLantikanMode>('TEACHER');
+  const [suratTargetTeacherKey, setSuratTargetTeacherKey] = useState<string>('');
+  const [suratTargetCommitteeKey, setSuratTargetCommitteeKey] = useState<string>('');
+
+  const openSuratLantikanModal = (mode: SuratLantikanMode, targetKey?: string) => {
+    setSuratModalMode(mode);
+    if (mode === 'TEACHER') {
+      setSuratTargetTeacherKey(targetKey || '');
+    } else if (mode === 'COMMITTEE') {
+      setSuratTargetCommitteeKey(targetKey || '');
+    }
+    setShowSuratModal(true);
+  };
 
   const effectiveSession = selectedAcademicYear || '2026';
   const isCurrentSession =
@@ -1194,6 +1212,15 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
 
             <button
               type="button"
+              onClick={() => openSuratLantikanModal('TEACHER')}
+              className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-300 text-xs font-black uppercase tracking-wider flex items-center gap-1.5 shadow-md cursor-pointer transition border border-slate-700"
+            >
+              <ScrollText className="w-4 h-4 text-amber-400" />
+              <span>📜 Jana Surat Lantikan</span>
+            </button>
+
+            <button
+              type="button"
               disabled={saving || loading}
               onClick={handleSaveAndSyncAll}
               className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-black uppercase tracking-wider flex items-center gap-2 shadow-md cursor-pointer transition"
@@ -1312,11 +1339,23 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                     🏛️ JK: + {r.ahliCount || 0} AJK ({r.ahliCount || 0}m)
                   </div>
                 </div>
-                <span
-                  className={`px-2.5 py-1 rounded-xl border text-xs font-black shrink-0 ${badgeColor}`}
-                >
-                  {r.totalMata}m
-                </span>
+                <div className="flex flex-col items-end gap-1.5 shrink-0">
+                  <span
+                    className={`px-2.5 py-1 rounded-xl border text-xs font-black ${badgeColor}`}
+                  >
+                    {r.totalMata}m
+                  </span>
+                  {(r.positionCount > 0 || (r.ahliCount || 0) > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => openSuratLantikanModal('TEACHER', r.teacherId || r.teacherName)}
+                      className="px-2 py-0.5 rounded-lg bg-slate-900 hover:bg-indigo-700 text-amber-300 hover:text-white text-[10px] font-black cursor-pointer transition flex items-center gap-1"
+                      title={`Jana Surat Lantikan untuk ${r.teacherName}`}
+                    >
+                      <span>📜 Surat</span>
+                    </button>
+                  )}
+                </div>
               </div>
             );
           })}
@@ -1788,6 +1827,21 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                       </td>
                       <td className="py-3 px-3 text-center">
                         <div className="flex items-center justify-center gap-1">
+                          {(item.assignedTeacherId || item.assignedTeacherName) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openSuratLantikanModal(
+                                  'TEACHER',
+                                  item.assignedTeacherId || item.assignedTeacherName || ''
+                                )
+                              }
+                              className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-black cursor-pointer transition"
+                              title={`Jana Surat Lantikan untuk ${item.assignedTeacherName}`}
+                            >
+                              📜 Surat
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => handleStartEditJr(item, idx)}
@@ -1894,6 +1948,15 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                           {group.jawatankuasaInduk}
                         </h4>
                       </div>
+
+                      <button
+                        type="button"
+                        onClick={() => openSuratLantikanModal('COMMITTEE', group.indukKey)}
+                        className="px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-teal-700 text-amber-300 hover:text-white text-[10px] font-black uppercase flex items-center gap-1 shrink-0 cursor-pointer shadow-xs transition"
+                        title={`Jana Surat Lantikan Jawatankuasa: ${group.jawatankuasaInduk}`}
+                      >
+                        <span>📜 Surat</span>
+                      </button>
                     </div>
 
                     {/* Section 1: Read-only Synced Setiausaha / Penyelaras from JR tab */}
@@ -2535,6 +2598,53 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                   </div>
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL 3: JANA SURAT LANTIKAN RASMI MYSG (INDIVIDU / JK / PUKAL)       */}
+      {/* ===================================================================== */}
+      {showSuratModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-slate-50 rounded-3xl border border-slate-300 shadow-2xl max-w-6xl w-full max-h-[94vh] flex flex-col overflow-hidden">
+            <div className="bg-slate-900 text-white px-5 py-4 flex items-center justify-between gap-3 shrink-0 print:hidden">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-2xl bg-amber-400/20 border border-amber-400/40 flex items-center justify-center text-amber-300">
+                  <ScrollText className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="text-[10px] font-black uppercase tracking-widest text-amber-400">
+                    Penjana Surat Lantikan Rasmi MySG KPM · Sesi {effectiveSession}
+                  </div>
+                  <h4 className="text-sm sm:text-base font-black">
+                    {displaySchoolName} ({activeSchoolCode || 'YCC3404'})
+                  </h4>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSuratModal(false)}
+                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-rose-600 text-slate-200 hover:text-white text-xs font-black flex items-center gap-1 cursor-pointer transition"
+              >
+                <X className="w-4 h-4" />
+                <span>Tutup</span>
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-6 overflow-y-auto flex-1">
+              <ModuleSuratLantikan
+                mysgItems={items}
+                personnel={personnel}
+                academicYear={effectiveSession}
+                schoolCode={activeSchoolCode || 'YCC3404'}
+                schoolName={displaySchoolName}
+                principalName="TEO YANG MING"
+                initialViewMode={suratModalMode}
+                initialTeacherKey={suratTargetTeacherKey}
+                initialCommitteeKey={suratTargetCommitteeKey}
+              />
             </div>
           </div>
         </div>
