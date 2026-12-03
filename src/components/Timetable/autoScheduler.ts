@@ -1403,10 +1403,15 @@ function runSingleScheduleAttempt(
     const isMovableCell = (c: TimetableCell | null | undefined, allowPj = false): c is TimetableCell =>
       Boolean(c && !c.isLocked && c.subjectCode !== 'PN' && (allowPj || c.subjectCode !== 'PJ'));
 
-    // Strategy A: 2-hop intra-grade chain (E <- C2 <- C1 <- block)
+    // Strategy A: 2-hop intra-grade chain (E <- C2 <- C1 <- block) with bounded search budget
+    let chainOps = 0;
+    const MAX_CHAIN_OPS = 2500;
     for (const e of emptySlotsInGrade) {
+      if (chainOps >= MAX_CHAIN_OPS) break;
       for (const d2 of DAYS_OF_WEEK) {
+        if (chainOps >= MAX_CHAIN_OPS) break;
         for (const s2 of getRegSlots(grade, d2)) {
+          if (++chainOps > MAX_CHAIN_OPS) break;
           const c2 = grid[grade]?.[d2]?.[s2.slotId];
           if (!isMovableCell(c2)) continue;
           if (!allowSameDayDuplicate && d2 !== e.day && countSubjectPeriodsOnDay(grade, e.day, c2.subjectCode) > 0)
@@ -1421,12 +1426,13 @@ function runSingleScheduleAttempt(
 
           let placedVia2Hop = false;
           for (const d1 of DAYS_OF_WEEK) {
-            if (placedVia2Hop) break;
+            if (placedVia2Hop || chainOps >= MAX_CHAIN_OPS) break;
             const exSame = countSubjectPeriodsOnDay(grade, d1, block.subjectCode);
             if (!allowSameDayDuplicate && exSame > 0) continue;
             if (!bypassDailySubjectCap && exSame + 1 > getMaxDailyPeriodsForSubject(block.subjectCode)) continue;
 
             for (const s1 of getRegSlots(grade, d1)) {
+              if (++chainOps > MAX_CHAIN_OPS) break;
               if (d1 === d2 && s1.slotId === s2.slotId) continue;
               if (d1 === e.day && s1.slotId === e.slot.slotId) continue;
               const c1 = grid[grade]?.[d1]?.[s1.slotId];
@@ -1455,7 +1461,10 @@ function runSingleScheduleAttempt(
 
     // Strategy B: Cross-grade Teacher Liberation on an empty slot E in `grade`
     const cellTeachers = new Set(getAllCellTeacherCodes(cell, normalizedPemCode));
+    let libOps = 0;
+    const MAX_LIB_OPS = 1500;
     for (const e of emptySlotsInGrade) {
+      if (libOps >= MAX_LIB_OPS) break;
       const exSame = countSubjectPeriodsOnDay(grade, e.day, block.subjectCode);
       if (!allowSameDayDuplicate && exSame > 0) continue;
       if (!bypassDailySubjectCap && exSame + 1 > getMaxDailyPeriodsForSubject(block.subjectCode)) continue;
@@ -1485,8 +1494,9 @@ function runSingleScheduleAttempt(
       // B1: Try moving blocker into an empty slot in `b.otherGrade`
       let liberated = false;
       for (const dAlt of DAYS_OF_WEEK) {
-        if (liberated) break;
+        if (liberated || libOps >= MAX_LIB_OPS) break;
         for (const sAlt of getRegSlots(b.otherGrade, dAlt)) {
+          if (++libOps > MAX_LIB_OPS) break;
           if (dAlt === e.day && sAlt.slotId === b.slot.slotId) continue;
           if (grid[b.otherGrade]?.[dAlt]?.[sAlt.slotId] !== null) continue;
           if (
@@ -1504,8 +1514,9 @@ function runSingleScheduleAttempt(
 
       // B2: Even when `b.otherGrade` has 0 empty slots, swap `b.cell` with a non-conflicting cell `swapCell` in `b.otherGrade`
       for (const dAlt of DAYS_OF_WEEK) {
-        if (liberated) break;
+        if (liberated || libOps >= MAX_LIB_OPS) break;
         for (const sAlt of getRegSlots(b.otherGrade, dAlt)) {
+          if (++libOps > MAX_LIB_OPS) break;
           if (dAlt === e.day && sAlt.slotId === b.slot.slotId) continue;
           const swapCell = grid[b.otherGrade]?.[dAlt]?.[sAlt.slotId];
           if (!isMovableCell(swapCell)) continue;
@@ -1728,12 +1739,13 @@ function runSingleScheduleAttempt(
     }
   }
 
-  // Left-Shift Session Compaction: Ensure contiguous packing with 0 middle gaps (trying <=4, then <=5, then emergency 99)
+  // Left-Shift Session Compaction: Ensure contiguous packing with 0 middle gaps (capped at 30 iterations per day)
   [1, 2, 3, 4, 5, 6].forEach((grade) => {
     DAYS_OF_WEEK.forEach((day) => {
       const reg = getRegSlots(grade, day);
       let moved = true;
-      while (moved) {
+      let iter = 0;
+      while (moved && iter++ < 30) {
         moved = false;
         for (let i = 0; i < reg.length - 1; i++) {
           if (grid[grade]?.[day]?.[reg[i].slotId] !== null) continue;
@@ -1785,10 +1797,45 @@ function runSingleScheduleAttempt(
     });
   });
 
-  // Final Zero-Slot-Kosong rescue sweep for any straggler singles after compaction moved gaps
+  // Guaranteed Fill (0 Slot Kosong Fallback):
+  // 1) Re-try any unplaced singles with relaxed 0-clash swaps after compaction
+  // 2) If literally no 0-clash slot exists, place into the class's empty slot with minimum clash (highlighted red for manual tweak) rather than leaving an empty slot or dropping the lesson!
+  const forceFillEmptySlotEvenWithClash = (single: SchedBlock): boolean => {
+    const cell = buildCellFromBlock(single);
+    const grade = single.grade;
+    const cellTeachers = getAllCellTeacherCodes(cell, normalizedPemCode);
+    let bestEmpty: { day: DayOfWeek; slot: SlotTimeInfo; cost: number } | null = null;
+
+    for (const day of DAYS_OF_WEEK) {
+      for (const s of getRegSlots(grade, day)) {
+        if (grid[grade]?.[day]?.[s.slotId] !== null) continue;
+        let clashCount = 0;
+        for (const t of cellTeachers) {
+          const ivs = ensureTeacherDay(t, day);
+          if (isTeacherBusyInTimeRange(ivs, day, s.startMinutes, s.endMinutes, cell.subjectCode)) {
+            clashCount++;
+          }
+        }
+        const pjPenalty = single.subjectCode !== 'PJ' && (s.slotId === 'W1' || s.slotId === 'W2') ? 0.5 : 0;
+        const streak = getSimulatedMaxHalfDayStreak(day, [s], cell);
+        const streakPenalty = streak >= 6 ? 0.3 : streak === 5 ? 0.1 : 0;
+        const cost = clashCount * 10 + pjPenalty + streakPenalty;
+        if (!bestEmpty || cost < bestEmpty.cost) {
+          bestEmpty = { day, slot: s, cost };
+        }
+      }
+    }
+
+    if (bestEmpty) {
+      bookSlots(grade, bestEmpty.day, [bestEmpty.slot], cell);
+      return true;
+    }
+    return false;
+  };
+
   const stillUnplaced: SchedBlock[] = [];
   for (const single of unplacedSingles) {
-    if (!placeSingleWithZeroSlotGuarantee(single)) {
+    if (!placeSingleWithZeroSlotGuarantee(single) && !forceFillEmptySlotEvenWithClash(single)) {
       stillUnplaced.push(single);
     }
   }
@@ -1948,81 +1995,45 @@ export function validateTimetable(
   };
 }
 
-/**
- * Reconstructs a curriculum matrix directly from an existing ScheduleGrid so that
- * severely clashing legacy/imported schedules can be cleanly re-solved with 0 clashes.
- */
-function extractMatrixFromScheduleGrid(grid: ScheduleGrid): {
-  matrix: SubjectAllocationRow[];
-  classTeachers: Record<number, string>;
-} {
-  const map = new Map<string, SubjectAllocationRow>();
-  const classTeachers: Record<number, string> = { 1: '', 2: '', 3: '', 4: '', 5: '', 6: '' };
-
+const countEmptyRegularSlotsFast = (grid: ScheduleGrid, academicYear: string): number => {
+  let emptyCount = 0;
   for (let g = 1; g <= 6; g++) {
+    let gradeNonPnCount = 0;
     for (const d of DAYS_OF_WEEK) {
-      const daySlots = grid[g]?.[d];
-      if (!daySlots) continue;
-      for (const [slotId, cell] of Object.entries(daySlots)) {
-        if (
-          !cell ||
-          slotId === 'REHAT' ||
-          slotId === 'PKAR' ||
-          slotId === 'MEMBACA' ||
-          slotId === 'TASMIK' ||
-          (g === 1 && slotId === 'W5' && cell.isAutoPKAR)
-        ) {
-          continue;
-        }
-        const addRow = (scCode: string, subjName: string, teacherRaw: string, secRaw: string, len: number) => {
-          let row = map.get(scCode);
-          if (!row) {
-            row = {
-              id: cell.subjectId || scCode.toLowerCase(),
-              category: 'COMMON',
-              subjectName: subjName || scCode,
-              subjectCode: scCode,
-              periods: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 },
-              teachers: { 1: '', 2: '', 3: '', 4: '', 5: '', 6: '' },
-              secondaryTeachers: { 1: '', 2: '', 3: '', 4: '', 5: '', 6: '' },
-            };
-            map.set(scCode, row);
-          }
-          row.periods[g] = Math.round(((row.periods[g] || 0) + len) * 10) / 10;
-          const parts = (teacherRaw || '')
-            .split(/[\/,&+]/)
-            .map((t) => t.trim())
-            .filter(Boolean);
-          if (parts[0] && !row.teachers[g]) row.teachers[g] = parts[0];
-          const sec = secRaw?.trim() || parts[1] || '';
-          if (sec && row.secondaryTeachers && !row.secondaryTeachers[g]) {
-            row.secondaryTeachers[g] = sec;
-          }
-        };
-
-        if (Array.isArray(cell.klinikHalfEntries) && cell.klinikHalfEntries.length > 0) {
-          cell.klinikHalfEntries.forEach((entry) => {
-            addRow(entry.code.toUpperCase(), entry.name || entry.code, entry.teacherCode, '', Number(entry.len || 0.5));
-          });
-          continue;
-        }
-
-        const sc = (cell.subjectCode || '').trim().toUpperCase();
-        if (!sc) continue;
-        if (sc === 'PN') {
-          if (cell.teacherCode?.trim()) classTeachers[g] = cell.teacherCode.trim();
-        }
-        addRow(sc, cell.subjectName || sc, cell.teacherCode || '', cell.secondaryTeacherCode || '', cell.periodLength ?? 1);
-        if (cell.isPemulihan && cell.pemulihanSubjectCode) {
-          const pCode = cell.pemulihanSubjectCode.trim().toUpperCase();
-          const pTeacher = resolveCellPemulihanTeacher(cell);
-          addRow(pCode, getSubjectFullName(pCode), pTeacher, '', cell.pemulihanPeriodLength ?? 0.5);
+      const regSlots = getGradeDaySlots(g, d, academicYear).filter(
+        (s) =>
+          !s.isRecess &&
+          !s.isSpecialLocked &&
+          s.slotId !== 'PKAR' &&
+          s.slotId !== 'MEMBACA' &&
+          s.slotId !== 'TASMIK' &&
+          !(g === 1 && s.slotId === 'W5')
+      );
+      for (const s of regSlots) {
+        const c = grid[g]?.[d]?.[s.slotId];
+        if (c && c.subjectCode && c.subjectCode.toUpperCase() !== 'PN') {
+          gradeNonPnCount++;
         }
       }
     }
+    if (gradeNonPnCount === 0) continue;
+    for (const d of DAYS_OF_WEEK) {
+      const regSlots = getGradeDaySlots(g, d, academicYear).filter(
+        (s) =>
+          !s.isRecess &&
+          !s.isSpecialLocked &&
+          s.slotId !== 'PKAR' &&
+          s.slotId !== 'MEMBACA' &&
+          s.slotId !== 'TASMIK' &&
+          !(g === 1 && s.slotId === 'W5')
+      );
+      for (const s of regSlots) {
+        if (!grid[g]?.[d]?.[s.slotId]) emptyCount++;
+      }
+    }
   }
-  return { matrix: Array.from(map.values()), classTeachers };
-}
+  return emptyCount;
+};
 
 export function repairScheduleViolations(
   inputGrid: ScheduleGrid,
@@ -2032,21 +2043,25 @@ export function repairScheduleViolations(
   let grid: ScheduleGrid = JSON.parse(JSON.stringify(inputGrid));
   const normalizedPemCode = guruPemulihanCode?.trim().toUpperCase() || undefined;
   let fixedCount = 0;
+  const repairStart = Date.now();
+  const REPAIR_TIME_BUDGET_MS = 450;
 
-  // Phase 1: Targeted Clash-First Elimination (directly targets clashing slots, up to 120 passes)
-  for (let pass = 0; pass < 120; pass++) {
+  // Phase 1: Targeted Clash-First Elimination (strictly forbids increasing empty regular slots: afterEmptyCount <= beforeEmptyCount)
+  for (let pass = 0; pass < 60; pass++) {
+    if (Date.now() - repairStart > REPAIR_TIME_BUDGET_MS) break;
     const clashes = detectScheduleClashes(grid, academicYear, normalizedPemCode);
     if (clashes.length === 0) break;
+    const beforeEmptyCount = countEmptyRegularSlotsFast(grid, academicYear);
     let resolvedOne = false;
 
     for (const clash of clashes) {
-      if (resolvedOne) break;
+      if (resolvedOne || Date.now() - repairStart > REPAIR_TIME_BUDGET_MS) break;
       const candidates: Array<{ grade: number; day: DayOfWeek; slotId: string }> = [
         { grade: clash.gradeA, day: clash.day, slotId: clash.slotA },
         { grade: clash.gradeB, day: clash.day, slotId: clash.slotB },
       ];
       for (const target of candidates) {
-        if (resolvedOne) break;
+        if (resolvedOne || Date.now() - repairStart > REPAIR_TIME_BUDGET_MS) break;
         const { grade, day: d1 } = target;
         const slotId1 = target.slotId;
         const c1 = grid[grade]?.[d1]?.[slotId1];
@@ -2073,7 +2088,8 @@ export function repairScheduleViolations(
             grid[grade][d2][s2.slotId] = c1;
 
             const nextClashes = detectScheduleClashes(grid, academicYear, normalizedPemCode);
-            if (nextClashes.length < clashes.length) {
+            const afterEmptyCount = countEmptyRegularSlotsFast(grid, academicYear);
+            if (nextClashes.length < clashes.length && afterEmptyCount <= beforeEmptyCount) {
               fixedCount += clashes.length - nextClashes.length;
               resolvedOne = true;
               break;
@@ -2088,14 +2104,17 @@ export function repairScheduleViolations(
     if (!resolvedOne) break;
   }
 
-  // Phase 1B: Empty Regular Slot Compaction (close any middle gaps without introducing clashes)
-  for (let pass = 0; pass < 30; pass++) {
-    const curVal = validateTimetable(grid, academicYear, normalizedPemCode);
-    if (curVal.emptyRegularSlots.length === 0) break;
+  // Phase 1B: Empty Regular Slot Compaction (close middle gaps without adding clashes or empty slots)
+  for (let pass = 0; pass < 20; pass++) {
+    if (Date.now() - repairStart > REPAIR_TIME_BUDGET_MS) break;
+    const beforeEmptyCount = countEmptyRegularSlotsFast(grid, academicYear);
+    if (beforeEmptyCount === 0) break;
+    const beforeClashCount = detectScheduleClashes(grid, academicYear, normalizedPemCode).length;
     let moved = false;
+
     for (let grade = 1; grade <= 6 && !moved; grade++) {
       for (const d of DAYS_OF_WEEK) {
-        if (moved) break;
+        if (moved || Date.now() - repairStart > REPAIR_TIME_BUDGET_MS) break;
         const reg = getGradeDaySlots(grade, d, academicYear).filter(
           (s) =>
             !s.isRecess &&
@@ -2112,12 +2131,9 @@ export function repairScheduleViolations(
             if (!cNext || cNext.isLocked || cNext.subjectCode === 'PN') continue;
             grid[grade][d][reg[i].slotId] = cNext;
             grid[grade][d][reg[j].slotId] = null;
-            const nextVal = validateTimetable(grid, academicYear, normalizedPemCode);
-            if (
-              nextVal.clashCount <= curVal.clashCount &&
-              nextVal.consecutive6PlusCount <= curVal.consecutive6PlusCount &&
-              nextVal.emptyRegularSlots.length <= curVal.emptyRegularSlots.length
-            ) {
+            const afterClashCount = detectScheduleClashes(grid, academicYear, normalizedPemCode).length;
+            const afterEmptyCount = countEmptyRegularSlotsFast(grid, academicYear);
+            if (afterClashCount <= beforeClashCount && afterEmptyCount <= beforeEmptyCount) {
               fixedCount++;
               moved = true;
               break;
@@ -2132,14 +2148,23 @@ export function repairScheduleViolations(
     if (!moved) break;
   }
 
-  // Phase 2: Consecutive streak minimization (eliminate >=6 first, then try reducing 5 down to <=4 without clashes or empty slots)
-  for (let pass = 0; pass < 40; pass++) {
+  // Phase 2: Bounded Consecutive Streak Minimization (strictly <= 450ms total budget, only swaps teachers who actually have >=5 streaks, never drops lessons or increases empty slots)
+  for (let pass = 0; pass < 15; pass++) {
+    if (Date.now() - repairStart > REPAIR_TIME_BUDGET_MS) break;
     const curVal = validateTimetable(grid, academicYear, normalizedPemCode);
     if (curVal.consecutive5PlusCount === 0) break;
+
+    const flaggedTeachers = new Set<string>();
+    curVal.consecutive5PlusViolations.forEach((msg) => {
+      const m = msg.match(/^Guru\s+([^\s(]+)/i);
+      if (m?.[1]) flaggedTeachers.add(m[1].trim().toUpperCase());
+    });
+    if (flaggedTeachers.size === 0) break;
+
     let improved = false;
     for (let grade = 1; grade <= 6 && !improved; grade++) {
       for (const d1 of DAYS_OF_WEEK) {
-        if (improved) break;
+        if (improved || Date.now() - repairStart > REPAIR_TIME_BUDGET_MS) break;
         const slots1 = getGradeDaySlots(grade, d1, academicYear).filter(
           (s) =>
             !s.isRecess &&
@@ -2150,11 +2175,14 @@ export function repairScheduleViolations(
             !(grade === 1 && s.slotId === 'W5')
         );
         for (const s1 of slots1) {
-          if (improved) break;
+          if (improved || Date.now() - repairStart > REPAIR_TIME_BUDGET_MS) break;
           const c1 = grid[grade]?.[d1]?.[s1.slotId];
           if (!c1 || c1.isLocked || c1.subjectCode === 'PN') continue;
+          const c1Teachers = getAllCellTeacherCodes(c1, normalizedPemCode);
+          if (!c1Teachers.some((t) => flaggedTeachers.has(t))) continue;
+
           for (const d2 of DAYS_OF_WEEK) {
-            if (improved) break;
+            if (improved || Date.now() - repairStart > REPAIR_TIME_BUDGET_MS) break;
             const slots2 = getGradeDaySlots(grade, d2, academicYear).filter(
               (s) =>
                 !s.isRecess &&
@@ -2170,6 +2198,14 @@ export function repairScheduleViolations(
               if (!c2 || c2.isLocked || c2.subjectCode === 'PN') continue;
               grid[grade][d1][s1.slotId] = c2;
               grid[grade][d2][s2.slotId] = c1;
+
+              const afterClashCount = detectScheduleClashes(grid, academicYear, normalizedPemCode).length;
+              if (afterClashCount > curVal.clashCount) {
+                grid[grade][d1][s1.slotId] = c1;
+                grid[grade][d2][s2.slotId] = c2;
+                continue;
+              }
+
               const nextVal = validateTimetable(grid, academicYear, normalizedPemCode);
               const improvesStreak =
                 nextVal.consecutive6PlusCount < curVal.consecutive6PlusCount ||
@@ -2195,47 +2231,8 @@ export function repairScheduleViolations(
     if (!improved) break;
   }
 
-  // Phase 3: If clashes, empty regular slots, or >=6 consecutive streaks remain, cleanly re-solve from existing cells
   autoPairPKARInGrid(grid, academicYear);
-  let validation = validateTimetable(grid, academicYear, normalizedPemCode);
-  if (
-    validation.clashCount > 0 ||
-    validation.emptyRegularSlots.length > 0 ||
-    validation.consecutive6PlusCount > 0
-  ) {
-    const { matrix, classTeachers } = extractMatrixFromScheduleGrid(grid);
-    if (matrix.length > 0) {
-      for (let attempt = 0; attempt < 25; attempt++) {
-        const cand = runSingleScheduleAttempt(
-          matrix,
-          classTeachers,
-          academicYear,
-          9001 + attempt * 317,
-          normalizedPemCode
-        );
-        const candVal = validateTimetable(cand.grid, academicYear, normalizedPemCode);
-        const betterClashes = candVal.clashCount < validation.clashCount;
-        const sameClashesBetterEmpty =
-          candVal.clashCount === validation.clashCount &&
-          candVal.emptyRegularSlots.length < validation.emptyRegularSlots.length;
-        const sameClashesSameEmptyBetterStreak =
-          candVal.clashCount === validation.clashCount &&
-          candVal.emptyRegularSlots.length === validation.emptyRegularSlots.length &&
-          (candVal.consecutive6PlusCount < validation.consecutive6PlusCount ||
-            (candVal.consecutive6PlusCount === validation.consecutive6PlusCount &&
-              candVal.consecutive5PlusCount < validation.consecutive5PlusCount));
-
-        if (betterClashes || sameClashesBetterEmpty || sameClashesSameEmptyBetterStreak) {
-          fixedCount +=
-            Math.max(0, validation.clashCount - candVal.clashCount) +
-            Math.max(0, validation.emptyRegularSlots.length - candVal.emptyRegularSlots.length);
-          grid = cand.grid;
-          validation = candVal;
-          if (validation.isValid && validation.consecutive5PlusCount === 0) break;
-        }
-      }
-    }
-  }
+  const validation = validateTimetable(grid, academicYear, normalizedPemCode);
 
   return {
     grid,
@@ -2249,7 +2246,8 @@ export function repairScheduleViolations(
   };
 }
 
-export const MAX_ATTEMPTS = 60;
+export const MAX_ATTEMPTS = 12;
+const AUTO_SCHEDULE_TIME_BUDGET_MS = 1500;
 let autoVariationCounter = 0;
 
 export function generateAutoSchedule(
@@ -2262,6 +2260,7 @@ export function generateAutoSchedule(
   const effectiveSeed = variationSeed !== undefined ? variationSeed : autoVariationCounter++;
   const cleanMatrix: SubjectAllocationRow[] = JSON.parse(JSON.stringify(matrixData));
   const normalizedPemCode = guruPemulihanCode?.trim().toUpperCase() || undefined;
+  const startTime = Date.now();
   let best: {
     grid: ScheduleGrid;
     clashes: TimetableClash[];
@@ -2272,21 +2271,25 @@ export function generateAutoSchedule(
   } | null = null;
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    if (attempt > 0 && Date.now() - startTime >= AUTO_SCHEDULE_TIME_BUDGET_MS) {
+      break;
+    }
     const seed = effectiveSeed * 9973 + attempt * 613 + 17;
     const cand = runSingleScheduleAttempt(cleanMatrix, classTeachers, academicYear, seed, normalizedPemCode);
     const candVal = validateTimetable(cand.grid, academicYear, normalizedPemCode);
     const emptyCount = candVal.emptyRegularSlots.length;
 
-    // Strict Priority Ranking:
-    // 1) 0 real-clock clashes
-    // 2) 0 Slot Kosong (0 unplaced, 0 empty regular slots, 0 middle gaps)
-    // 3) 0 sessions >= 6 consecutive (hard ceiling <= 5)
-    // 4) Avoid 5-consecutive sessions whenever possible (prefer <= 4)
+    // Co-Primary Hard Gates:
+    // 1) 0 Empty Slots & 0 Unplaced (unplaced.length === 0 && emptyCount === 0 && middleGaps === 0)
+    // 2) 0 Real-Clock Clashes (clashes.length === 0)
+    // 3) Hard ceiling <= 5 consecutive (0 sessions >= 6)
+    // 4) Soft preference <= 4 consecutive (avoid 5 consecutive whenever possible)
+    const zeroClashes = cand.clashes.length === 0;
+    const zeroEmpty = cand.unplaced.length === 0 && emptyCount === 0 && cand.audit.middleGaps === 0;
     const score =
-      (cand.clashes.length === 0 ? 1_000_000_000 : -cand.clashes.length * 500_000_000) +
-      (cand.unplaced.length === 0 && emptyCount === 0 && cand.audit.middleGaps === 0
-        ? 400_000_000
-        : -(cand.unplaced.length + emptyCount + cand.audit.middleGaps) * 100_000_000) +
+      (zeroClashes && zeroEmpty ? 2_000_000_000 : 0) +
+      (zeroClashes ? 500_000_000 : -cand.clashes.length * 500_000_000) +
+      (zeroEmpty ? 500_000_000 : -(cand.unplaced.length + emptyCount + cand.audit.middleGaps) * 500_000_000) +
       (cand.audit.consecutive6PlusViolations === 0
         ? 100_000_000
         : -cand.audit.consecutive6PlusViolations * 50_000_000) +
@@ -2302,11 +2305,9 @@ export function generateAutoSchedule(
 
     if (!best || score > best.score) best = { ...cand, emptyCount, score };
     if (
-      attempt >= 12 &&
-      cand.clashes.length === 0 &&
-      cand.unplaced.length === 0 &&
-      emptyCount === 0 &&
-      cand.audit.middleGaps === 0 &&
+      attempt >= 3 &&
+      zeroClashes &&
+      zeroEmpty &&
       cand.audit.consecutive5PlusViolations === 0 &&
       cand.audit.pjConsecutiveViolations === 0 &&
       cand.audit.pjSlotViolations === 0 &&
