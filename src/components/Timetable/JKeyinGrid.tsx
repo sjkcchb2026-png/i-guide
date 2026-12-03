@@ -1099,11 +1099,13 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
       {(() => {
         const crossRecessCount = consecutiveFatigueAudit.crossRecessIssues.length;
         const consecutive5Count = consecutiveFatigueAudit.consecutiveFiveWarnings.length;
+        const consecutive6Count = consecutiveFatigueAudit.consecutiveSixErrorCount;
         const clashCount = clashes.length;
         const hasHardViolations =
           crossRecessCount > 0 ||
-          consecutive5Count > 0 ||
+          consecutive6Count > 0 ||
           clashCount > 0 ||
+          timetableValidation.emptyRegularSlots.length > 0 ||
           !consecutiveFatigueAudit.isSnAmCompliant ||
           !consecutiveFatigueAudit.isBcCompliant;
 
@@ -1128,10 +1130,10 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                   </div>
                   <div className="text-[11px] text-slate-300 mt-0.5">
                     {hasHardViolations
-                      ? 'Sel merah di dalam jadual menandakan pelanggaran Rehat, guru mengajar ≥5 waktu berturut-turut, atau pertembungan guru.'
-                      : timetableValidation.emptyRegularSlots.length > 0
-                      ? `Semua waktu ditempatkan mematuhi Rehat & had ≤4 waktu berturutan. Terdapat ${timetableValidation.emptyRegularSlots.length} petak kosong (ditandakan merah) untuk pelarasan manual.`
-                      : 'Semua blok 2/3 waktu mematuhi sempadan Rehat, tiada guru melebihi 4 waktu berturutan (Sebelum/Selepas Rehat), dan tiada pertembungan masa.'}
+                      ? 'Sel merah di dalam jadual menandakan slot kosong, pelanggaran Rehat, guru >5 waktu berturut-turut, atau pertembungan guru.'
+                      : consecutive5Count > 0
+                      ? `0 slot kosong & 0 pertembungan guru. Terdapat ${consecutive5Count} sesi 5 waktu berturut-turut (dalam had maks ≤5, cuba elakkan jika boleh).`
+                      : 'Semua waktu terisi (0 slot kosong), semua blok mematuhi sempadan Rehat, guru ≤4 waktu berturutan, dan tiada pertembungan masa.'}
                   </div>
                 </div>
               </div>
@@ -1198,32 +1200,38 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                   </span>
                 </span>
 
-                {/* 4. Consecutive >=5 Periods Check */}
+                {/* 4. Consecutive 5 / >5 Periods Check */}
                 <span
                   className={`px-2.5 py-1 rounded-lg border flex items-center gap-1.5 ${
                     consecutiveFatigueAudit.isFatigueFree
                       ? 'bg-emerald-950/60 border-emerald-600/50 text-emerald-300'
-                      : 'bg-rose-950/80 border-rose-500 text-rose-200'
+                      : consecutive6Count > 0
+                      ? 'bg-rose-950/80 border-rose-500 text-rose-200'
+                      : 'bg-amber-950/70 border-amber-500/60 text-amber-200'
                   }`}
                 >
                   {consecutiveFatigueAudit.isFatigueFree ? (
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
                   ) : (
-                    <Flame className="w-3.5 h-3.5 text-rose-400 animate-pulse" />
+                    <Flame className={`w-3.5 h-3.5 ${consecutive6Count > 0 ? 'text-rose-400 animate-pulse' : 'text-amber-400'}`} />
                   )}
                   <span>
-                    Guru ≥5w Berturut:{' '}
+                    Guru ≥5w Berturut (Maks ≤5):{' '}
                     {consecutiveFatigueAudit.isFatigueFree ? '0 Guru' : `${consecutive5Count} Sesi`}
                   </span>
                 </span>
 
                 {/* 1-Click Auto-Repair Button */}
-                {hasHardViolations && (
+                {(hasHardViolations || consecutive5Count > 0) && (
                   <button
                     type="button"
                     onClick={handleAutoRepairViolations}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black uppercase tracking-wider shadow-lg shadow-rose-900/40 transition cursor-pointer"
-                    title="Susun semula secara automatik untuk membaiki pelanggaran Rehat, ≥5 waktu berturutan, dan pertembungan guru"
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-white font-black uppercase tracking-wider shadow-lg transition cursor-pointer ${
+                      hasHardViolations
+                        ? 'bg-rose-600 hover:bg-rose-500 shadow-rose-900/40'
+                        : 'bg-amber-600 hover:bg-amber-500 shadow-amber-900/40'
+                    }`}
+                    title="Susun semula secara automatik untuk mengisi slot kosong, membaiki pelanggaran Rehat, mengurangkan ≥5 waktu berturutan, dan pertembungan guru"
                   >
                     <Wrench className="w-3.5 h-3.5" />
                     <span>Auto-Baiki 1-Klik</span>

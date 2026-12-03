@@ -1639,8 +1639,7 @@ export function repairEmptyClassSlots(ctx: RepairEmptyClassSlotsParams): number 
         const partnerLessons = lessons.filter(
           (l) =>
             l.classId === blocking.classId &&
-            l.day === e.day &&
-            l.periodNumber !== e.period &&
+            !(l.day === e.day && l.periodNumber === e.period) &&
             l.countsAsClassPeriod &&
             !l.isPemulihan &&
             !l.isPN &&
@@ -1651,12 +1650,14 @@ export function repairEmptyClassSlots(ctx: RepairEmptyClassSlotsParams): number 
         );
         for (const partner of partnerLessons) {
           if (placedOne) break;
+          const pDay = partner.day;
+          const pPeriod = partner.periodNumber;
           unplaceLesson(blocking);
           unplaceLesson(partner);
-          const okB = canPlaceCandidateAt(blocking.classId, bLevel, blocking.subjectCode, blocking.teacherId, e.day, partner.periodNumber, 12, false);
+          const okB = canPlaceCandidateAt(blocking.classId, bLevel, blocking.subjectCode, blocking.teacherId, pDay, pPeriod, 12, false);
           const okP = okB && canPlaceCandidateAt(partner.classId, bLevel, partner.subjectCode, partner.teacherId, e.day, e.period, 12, false);
           if (okB && okP) {
-            const mB = placeLessonObj(blocking.classId, blocking.className, blocking.subjectCode, blocking.subjectName, blocking.teacherId, blocking.teacherName, e.day, partner.periodNumber, blocking.id);
+            const mB = placeLessonObj(blocking.classId, blocking.className, blocking.subjectCode, blocking.subjectName, blocking.teacherId, blocking.teacherName, pDay, pPeriod, blocking.id);
             const mP = placeLessonObj(partner.classId, partner.className, partner.subjectCode, partner.subjectName, partner.teacherId, partner.teacherName, e.day, e.period, partner.id);
             if (canPlaceCandidateAt(asg.classId, classLevel, asg.canonicalSubjectCode, asg.teacherId, e.day, e.period, 12, false)) {
               placeLessonObj(
@@ -1678,7 +1679,7 @@ export function repairEmptyClassSlots(ctx: RepairEmptyClassSlotsParams): number 
             unplaceLesson(mP);
           }
           placeLessonObj(blocking.classId, blocking.className, blocking.subjectCode, blocking.subjectName, blocking.teacherId, blocking.teacherName, e.day, e.period, blocking.id);
-          placeLessonObj(partner.classId, partner.className, partner.subjectCode, partner.subjectName, partner.teacherId, partner.teacherName, e.day, partner.periodNumber, partner.id);
+          placeLessonObj(partner.classId, partner.className, partner.subjectCode, partner.subjectName, partner.teacherId, partner.teacherName, pDay, pPeriod, partner.id);
         }
       }
 

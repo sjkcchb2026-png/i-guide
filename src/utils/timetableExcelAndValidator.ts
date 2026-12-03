@@ -85,6 +85,7 @@ export interface ConsecutiveFatigueAuditResult {
   isBcCompliant: boolean;
   isNoCrossRecessCompliant: boolean;
   isFatigueFree: boolean;
+  consecutiveSixErrorCount: number;
 }
 
 const PRE_REHAT_SLOTS = ['W1', 'W2', 'W3', 'W4', 'W5'];
@@ -417,6 +418,7 @@ export function validateScheduleConsecutiveAndFatigue(
 
       const preChain = findMaxStreakIntervals(ivs.filter((iv) => iv.endMinutes <= 585));
       if (preChain.length >= 5) {
+        const isOver5 = preChain.length >= 6;
         preChain.forEach((s) => {
           consecutiveFiveCellKeys.add(`${s.grade}_${day}_${s.slotId}`);
         });
@@ -429,14 +431,16 @@ export function validateScheduleConsecutiveAndFatigue(
         consecutiveFiveWarnings.push({
           id: `fatigue_pre_${teacherCode}_${day}`,
           type: 'CONSECUTIVE_5_FATIGUE',
-          severity: 'ERROR',
+          severity: isOver5 ? 'ERROR' : 'WARNING',
           day,
           teacherCode,
           teacherName: tName,
           halfSession: 'PAGI_W1_W5',
           slotIds: PRE_REHAT_SLOTS,
-          title: `Langgar Had ≥5 Waktu Berturut-turut: ${teacherCode} (${tName}) — ${day} (Sebelum Rehat)`,
-          message: `Guru [${teacherCode}] ${tName} mengajar ≥5 waktu berturut-turut sebelum Rehat pada hari ${day}: ${preChain
+          title: isOver5
+            ? `Langgar Had >5 Waktu Berturut-turut: ${teacherCode} (${tName}) — ${day} (Sebelum Rehat)`
+            : `Makluman 5 Waktu Berturut-turut (Had Maks ≤5): ${teacherCode} (${tName}) — ${day} (Sebelum Rehat)`,
+          message: `Guru [${teacherCode}] ${tName} mengajar ${preChain.length} waktu berturut-turut sebelum Rehat pada hari ${day}: ${preChain
             .map((s) => `T.${s.grade} ${s.slotId}(${s.subjectCode})`)
             .join(' → ')}.`,
         });
@@ -444,6 +448,7 @@ export function validateScheduleConsecutiveAndFatigue(
 
       const postChain = findMaxStreakIntervals(ivs.filter((iv) => iv.startMinutes >= 615));
       if (postChain.length >= 5) {
+        const isOver5 = postChain.length >= 6;
         postChain.forEach((s) => {
           consecutiveFiveCellKeys.add(`${s.grade}_${day}_${s.slotId}`);
         });
@@ -456,14 +461,16 @@ export function validateScheduleConsecutiveAndFatigue(
         consecutiveFiveWarnings.push({
           id: `fatigue_post_${teacherCode}_${day}`,
           type: 'CONSECUTIVE_5_FATIGUE',
-          severity: 'ERROR',
+          severity: isOver5 ? 'ERROR' : 'WARNING',
           day,
           teacherCode,
           teacherName: tName,
           halfSession: 'TENGAH_HARI_W6_W10',
           slotIds: POST_REHAT_SLOTS,
-          title: `Langgar Had ≥5 Waktu Berturut-turut: ${teacherCode} (${tName}) — ${day} (Selepas Rehat)`,
-          message: `Guru [${teacherCode}] ${tName} mengajar ≥5 waktu berturut-turut selepas Rehat pada hari ${day}: ${postChain
+          title: isOver5
+            ? `Langgar Had >5 Waktu Berturut-turut: ${teacherCode} (${tName}) — ${day} (Selepas Rehat)`
+            : `Makluman 5 Waktu Berturut-turut (Had Maks ≤5): ${teacherCode} (${tName}) — ${day} (Selepas Rehat)`,
+          message: `Guru [${teacherCode}] ${tName} mengajar ${postChain.length} waktu berturut-turut selepas Rehat pada hari ${day}: ${postChain
             .map((s) => `T.${s.grade} ${s.slotId}(${s.subjectCode})`)
             .join(' → ')}.`,
         });
@@ -472,6 +479,7 @@ export function validateScheduleConsecutiveAndFatigue(
   });
 
   const allIssues = [...crossRecessIssues, ...snAmIssues, ...bcIssues, ...consecutiveFiveWarnings];
+  const consecutiveSixErrorCount = consecutiveFiveWarnings.filter((w) => w.severity === 'ERROR').length;
 
   return {
     snAmIssues,
@@ -486,6 +494,7 @@ export function validateScheduleConsecutiveAndFatigue(
     isBcCompliant: bcIssues.length === 0,
     isNoCrossRecessCompliant: crossRecessIssues.length === 0,
     isFatigueFree: consecutiveFiveWarnings.length === 0,
+    consecutiveSixErrorCount,
   };
 }
 
