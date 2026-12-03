@@ -231,46 +231,47 @@ export function buildDefaultCurriculumMatrix(
       periods: { 1: 0, 2: 0, 3: 0, 4: 2, 5: 2, 6: 2 },
       teachers: t({ 1: '', 2: '', 3: '', 4: 'VY', 5: 'VY', 6: 'VY' }),
     },
-    // 16. Program Pembentukan Karakter (PKAR Isnin - Jumaat, Tahun 1 Sahaja)
+    // 16. Klinik Bahasa & Sains (Tahun 1 – Tahun 3: KLIBM, KLIBI, KLIMT, KLISN, KLIBC)
+    // Tahun 1: Auto-link W5 (09:15–09:45) sebagai Klinik (15m) + PKAR (15m) dengan guru yang sama
     {
-      id: 'pkar_1',
-      category: 'KP2027_ONLY',
-      subjectName: 'PROGRAM PEMBENTUKAN KARAKTER (ISNIN)',
-      subjectCode: 'PKAR_1',
-      periods: { 1: kp(1) ? 0.5 : 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 },
-      teachers: t({ 1: 'SW', 2: '', 3: '', 4: '', 5: '', 6: '' }),
+      id: 'klibm',
+      category: 'COMMON',
+      subjectName: 'KLINIK BAHASA MELAYU (T.1: W5 + PKAR)',
+      subjectCode: 'KLIBM',
+      periods: { 1: 1, 2: 0.5, 3: 0.5, 4: 0, 5: 0, 6: 0 },
+      teachers: t({ 1: 'JW', 2: 'LMI', 3: 'LMI', 4: '', 5: '', 6: '' }),
     },
     {
-      id: 'pkar_2',
-      category: 'KP2027_ONLY',
-      subjectName: 'PROGRAM PEMBENTUKAN KARAKTER (SELASA)',
-      subjectCode: 'PKAR_2',
-      periods: { 1: kp(1) ? 0.5 : 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 },
-      teachers: t({ 1: 'SW', 2: '', 3: '', 4: '', 5: '', 6: '' }),
+      id: 'klibi',
+      category: 'COMMON',
+      subjectName: 'KLINIK BAHASA INGGERIS (T.1: W5 + PKAR)',
+      subjectCode: 'KLIBI',
+      periods: { 1: 1, 2: 0.5, 3: 0.5, 4: 0, 5: 0, 6: 0 },
+      teachers: t({ 1: 'DT', 2: 'DT', 3: 'DT', 4: '', 5: '', 6: '' }),
     },
     {
-      id: 'pkar_3',
-      category: 'KP2027_ONLY',
-      subjectName: 'PROGRAM PEMBENTUKAN KARAKTER (RABU)',
-      subjectCode: 'PKAR_3',
-      periods: { 1: kp(1) ? 0.5 : 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 },
-      teachers: t({ 1: 'SW', 2: '', 3: '', 4: '', 5: '', 6: '' }),
+      id: 'klimt',
+      category: 'COMMON',
+      subjectName: 'KLINIK MATEMATIK (T.1: W5 + PKAR)',
+      subjectCode: 'KLIMT',
+      periods: { 1: 1, 2: 0.5, 3: 0.5, 4: 0, 5: 0, 6: 0 },
+      teachers: t({ 1: 'VY', 2: 'VY', 3: 'VY', 4: '', 5: '', 6: '' }),
     },
     {
-      id: 'pkar_4',
-      category: 'KP2027_ONLY',
-      subjectName: 'PROGRAM PEMBENTUKAN KARAKTER (KHAMIS)',
-      subjectCode: 'PKAR_4',
-      periods: { 1: kp(1) ? 0.5 : 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 },
-      teachers: t({ 1: 'SW', 2: '', 3: '', 4: '', 5: '', 6: '' }),
+      id: 'klisn',
+      category: 'COMMON',
+      subjectName: 'KLINIK SAINS (T.1: W5 + PKAR)',
+      subjectCode: 'KLISN',
+      periods: { 1: 1, 2: 0.5, 3: 0.5, 4: 0, 5: 0, 6: 0 },
+      teachers: t({ 1: 'NCY', 2: 'NCY', 3: 'NCY', 4: '', 5: '', 6: '' }),
     },
     {
-      id: 'pkar_5',
-      category: 'KP2027_ONLY',
-      subjectName: 'PROGRAM PEMBENTUKAN KARAKTER (JUMAAT)',
-      subjectCode: 'PKAR_5',
-      periods: { 1: kp(1) ? 0.5 : 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 },
-      teachers: t({ 1: 'SW', 2: '', 3: '', 4: '', 5: '', 6: '' }),
+      id: 'klibc',
+      category: 'COMMON',
+      subjectName: 'KLINIK BAHASA CINA (T.1: W5 + PKAR)',
+      subjectCode: 'KLIBC',
+      periods: { 1: 1, 2: 0.5, 3: 0.5, 4: 0, 5: 0, 6: 0 },
+      teachers: t({ 1: 'SW', 2: 'LSC', 3: 'LSC', 4: '', 5: '', 6: '' }),
     },
   ];
 }
@@ -278,7 +279,7 @@ export function buildDefaultCurriculumMatrix(
 export function hasAnyTeacherAssigned(rows: SubjectAllocationRow[]): boolean {
   return rows.some((r) => {
     const code = (r.subjectCode || '').toUpperCase();
-    if (code === 'PN' || code.startsWith('PKAR') || code === 'MEMBACA') return false;
+    if (code === 'PN' || code.startsWith('PKAR') || code === 'MEMBACA' || code === 'KEROHANIAN') return false;
     return [1, 2, 3, 4, 5, 6].some((g) => Boolean(r.teachers?.[g]?.trim()));
   });
 }
@@ -295,7 +296,8 @@ export function hydrateMatrixTeachers(
     KLIBM: { 1: 'JW', 2: 'LMI', 3: 'LMI', 4: 'LRR', 5: 'LRR', 6: 'KL' },
     KLIBI: { 1: 'DT', 2: 'DT', 3: 'DT', 4: 'DT', 5: 'DT', 6: 'DT' },
     KLIBC: { 1: 'SW', 2: 'LSC', 3: 'LSC', 4: 'TYM', 5: 'LCI', 6: 'LCI' },
-    KLIMT: { 1: 'VY', 2: 'VY', 3: 'TKI', 4: 'HHH', 5: 'HHH', 6: 'HHH' },
+    KLIMT: { 1: 'VY', 2: 'VY', 3: 'VY', 4: 'HHH', 5: 'HHH', 6: 'HHH' },
+    KLISN: { 1: 'NCY', 2: 'NCY', 3: 'NCY', 4: 'NCY', 5: 'NCY', 6: 'NCY' },
   };
 
   return rows.map((row) => {

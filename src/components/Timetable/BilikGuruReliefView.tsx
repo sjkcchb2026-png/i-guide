@@ -40,6 +40,7 @@ import {
   isKP2027Year1Active,
   parseTeacherCodes,
   resolveCellPemulihanTeacher,
+  resolvePemulihanTagFromSubject,
   resolveTeacherFullDisplay,
   resolveTeacherNameOnly,
 } from '../../utils/lampiranData';
@@ -599,7 +600,7 @@ export const BilikGuruReliefView: React.FC<BilikGuruReliefViewProps> = ({
             <strong>GURU TIDAK HADIR:</strong> ${absentSummary}
           </div>
           <div style="font-size:10px;color:#334155;margin-top:4px;">
-            Waktu Rasmi: W1–W5 (07:10–09:40) • Rehat (09:40–10:10) • W6–W10 (10:10–12:40) • W11 Klinik (12:40–13:10)
+            Waktu Rasmi (T1–T6): 07:00–07:15 Membaca/Kerohanian • W1–W5 (07:15–09:45) • Rehat (09:45–10:15) • W6–W11 (10:15–13:15)
           </div>
         </div>
         <table style="width:100%;border-collapse:collapse;font-size:11px;margin-bottom:16px;">
@@ -752,23 +753,21 @@ export const BilikGuruReliefView: React.FC<BilikGuruReliefViewProps> = ({
       isTasmik?: boolean;
     }[] = [];
 
-    if (isT1Shifted) {
-      cols.push({
-        id: 'MEMBACA',
-        headerTop: 'MEMBACA',
-        headerSub: '07:15 - 07:30',
-        headerT1Sub: '(T1)',
-        t1SlotId: 'MEMBACA',
-        isMembaca: true,
-      });
-    }
+    cols.push({
+      id: 'MEMBACA',
+      headerTop: isFriday ? 'KEROHANIAN' : 'MEMBACA',
+      headerSub: '07:00 - 07:15',
+      headerT1Sub: '(T1–T6 · 0w)',
+      t1SlotId: 'MEMBACA',
+      t26SlotId: 'MEMBACA',
+      isMembaca: true,
+    });
 
     cols.push(
       {
         id: 'COL_1',
         headerTop: 'W1',
         headerSub: '07:15 - 07:45',
-        headerT1Sub: isT1Shifted ? '(T1: 07:30 - 08:00)' : undefined,
         t1SlotId: 'W1',
         t26SlotId: 'W1',
       },
@@ -776,7 +775,6 @@ export const BilikGuruReliefView: React.FC<BilikGuruReliefViewProps> = ({
         id: 'COL_2',
         headerTop: 'W2',
         headerSub: '07:45 - 08:15',
-        headerT1Sub: isT1Shifted ? '(T1: 08:00 - 08:30)' : undefined,
         t1SlotId: 'W2',
         t26SlotId: 'W2',
       },
@@ -784,7 +782,6 @@ export const BilikGuruReliefView: React.FC<BilikGuruReliefViewProps> = ({
         id: 'COL_3',
         headerTop: 'W3',
         headerSub: '08:15 - 08:45',
-        headerT1Sub: isT1Shifted ? '(T1: 08:30 - 09:00)' : undefined,
         t1SlotId: 'W3',
         t26SlotId: 'W3',
       },
@@ -792,7 +789,6 @@ export const BilikGuruReliefView: React.FC<BilikGuruReliefViewProps> = ({
         id: 'COL_4',
         headerTop: 'W4',
         headerSub: '08:45 - 09:15',
-        headerT1Sub: isT1Shifted ? '(T1: 09:00 - 09:30)' : undefined,
         t1SlotId: 'W4',
         t26SlotId: 'W4',
       },
@@ -800,22 +796,11 @@ export const BilikGuruReliefView: React.FC<BilikGuruReliefViewProps> = ({
         id: 'COL_5',
         headerTop: 'W5',
         headerSub: '09:15 - 09:45',
-        headerT1Sub: isT1Shifted ? '(T2–T6)' : undefined,
-        t1SlotId: isT1Shifted ? undefined : 'W5',
+        headerT1Sub: isT1Shifted ? '(T1: Klinik+PKAR)' : undefined,
+        t1SlotId: 'W5',
         t26SlotId: 'W5',
       }
     );
-
-    if (isT1Shifted) {
-      cols.push({
-        id: 'PKAR',
-        headerTop: 'PKAR',
-        headerSub: '09:30 - 09:45',
-        headerT1Sub: '(T1: PKAR 09:30 - 09:45)',
-        t1SlotId: 'PKAR',
-        isPkar: true,
-      });
-    }
 
     cols.push({
       id: 'REHAT',
@@ -827,30 +812,31 @@ export const BilikGuruReliefView: React.FC<BilikGuruReliefViewProps> = ({
     });
 
     cols.push(
-      { id: 'COL_6', headerTop: isT1Shifted ? 'W6 (T1:W5)' : 'W6', headerSub: '10:15 - 10:45', t1SlotId: isT1Shifted ? 'W5' : 'W6', t26SlotId: 'W6' },
-      { id: 'COL_7', headerTop: isT1Shifted ? 'W7 (T1:W6)' : 'W7', headerSub: '10:45 - 11:15', t1SlotId: isT1Shifted ? 'W6' : 'W7', t26SlotId: 'W7' }
+      { id: 'COL_6', headerTop: 'W6', headerSub: '10:15 - 10:45', t1SlotId: 'W6', t26SlotId: 'W6' },
+      { id: 'COL_7', headerTop: 'W7', headerSub: '10:45 - 11:15', t1SlotId: 'W7', t26SlotId: 'W7' }
     );
 
     if (isFriday) {
       cols.push({
         id: 'COL_8',
-        headerTop: isT1Shifted ? 'W8 (T1:W7)' : 'W8',
+        headerTop: 'W8',
         headerSub: '11:15 - 11:45',
-        t1SlotId: isT1Shifted ? 'W7' : undefined,
+        headerT1Sub: '(T1–T3 TASMIK)',
+        t1SlotId: 'TASMIK',
         t26SlotId: 'W8',
       });
     } else {
       cols.push(
-        { id: 'COL_8', headerTop: isT1Shifted ? 'W8 (T1:W7)' : 'W8', headerSub: '11:15 - 11:45', t1SlotId: isT1Shifted ? 'W7' : 'W8', t26SlotId: 'W8' },
-        { id: 'COL_9', headerTop: isT1Shifted ? 'W9 (T1:W8)' : 'W9', headerSub: '11:45 - 12:15', t1SlotId: isT1Shifted ? 'W8' : 'W9', t26SlotId: 'W9' },
-        { id: 'COL_10', headerTop: isT1Shifted ? 'W10 (T1:W9)' : 'W10', headerSub: '12:15 - 12:45', t1SlotId: isT1Shifted ? 'W9' : 'W10', t26SlotId: 'W10' }
+        { id: 'COL_8', headerTop: 'W8', headerSub: '11:15 - 11:45', t1SlotId: 'W8', t26SlotId: 'W8' },
+        { id: 'COL_9', headerTop: 'W9', headerSub: '11:45 - 12:15', t1SlotId: 'W9', t26SlotId: 'W9' },
+        { id: 'COL_10', headerTop: 'W10', headerSub: '12:15 - 12:45', t1SlotId: 'W10', t26SlotId: 'W10' }
       );
       if (isMonTue) {
         cols.push({
           id: 'COL_11',
-          headerTop: isT1Shifted ? 'W11 (T1:W10)' : 'W11',
+          headerTop: 'W11',
           headerSub: '12:45 - 13:15',
-          t1SlotId: isT1Shifted ? 'W10' : 'W11',
+          t1SlotId: 'W11',
           t26SlotId: 'W11',
         });
       }
@@ -1198,17 +1184,17 @@ export const BilikGuruReliefView: React.FC<BilikGuruReliefViewProps> = ({
               Tapisan automatik 7/8 subjek teras, <strong>PM/PK/PSV/MZ/Klinik → Tiada Ganti</strong>, <strong>PJ → Gabung Kelas PJ</strong>, pengimbangan beban waktu terendah (keutamaan guru subjek sama) & perlindungan pengecualian <strong>Guru Besar</strong> (hanya masuk jika semua guru lapang mencapai ≥ 9 waktu).
             </p>
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-slate-300">
+              <span className="px-2 py-0.5 rounded bg-indigo-950/40 border border-indigo-700/40 text-indigo-300">
+                Pagi: <strong>07:00–07:15</strong> (Membaca/Kerohanian)
+              </span>
               <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800">
-                Waktu 1–5: <strong className="text-indigo-300">07:10–09:40</strong>
+                Waktu 1–5: <strong className="text-indigo-300">07:15–09:45</strong>
               </span>
               <span className="px-2 py-0.5 rounded bg-amber-950/40 border border-amber-700/40 text-amber-300">
-                Rehat: <strong>09:40–10:10</strong>
+                Rehat: <strong>09:45–10:15</strong>
               </span>
               <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800">
-                Waktu 6–10: <strong className="text-indigo-300">10:10–12:40</strong>
-              </span>
-              <span className="px-2 py-0.5 rounded bg-teal-950/40 border border-teal-700/40 text-teal-300">
-                Waktu 11 (Klinik): <strong>12:40–13:10</strong>
+                Waktu 6–11: <strong className="text-indigo-300">10:15–13:15</strong>
               </span>
             </div>
           </div>
@@ -2013,7 +1999,7 @@ export const BilikGuruReliefView: React.FC<BilikGuruReliefViewProps> = ({
               HARI: {selectedDay}
             </span>
             <span className="text-xs text-slate-400">
-              Waktu Tamat: {isFriday ? '11:45 (T1–T3) / 12:15 (T4–T6)' : isMonTue ? '13:15' : '12:45 (T1) / 13:15 (T2–T6)'}
+              Waktu Tamat: {isFriday ? '11:15 (T1–T3) / 11:45 (T4–T6)' : isMonTue ? '13:15' : '12:45'}
             </span>
           </div>
         </div>
@@ -2106,27 +2092,11 @@ export const BilikGuruReliefView: React.FC<BilikGuruReliefViewProps> = ({
                       );
                     }
 
-                    const rawCell = schedule[grade]?.[selectedDay]?.[slotId];
-                    const w4Cell =
-                      isYear1Row && slotId === 'PKAR' ? schedule[1]?.[selectedDay]?.['W4'] : null;
-                    const cell =
-                      isYear1Row && slotId === 'PKAR'
-                        ? {
-                            subjectId: 'pkar',
-                            subjectCode: 'PKAR',
-                            subjectName: 'PROGRAM PEMBENTUKAN KARAKTER',
-                            teacherCode:
-                              rawCell?.teacherCode?.trim() ||
-                              (w4Cell && w4Cell.subjectCode !== 'PN' ? w4Cell.teacherCode : '') ||
-                              '-',
-                            periodLength: 0.5,
-                            isLocked: true,
-                          }
-                        : rawCell;
-
+                    const cell = schedule[grade]?.[selectedDay]?.[slotId];
                     const reliefItem = reliefSlotByGradeAndSlotId.get(`${grade}__${slotId}`);
                     const cellTeachers = parseTeacherCodes(cell?.teacherCode);
                     const hasAbsentTeacher = Boolean(reliefItem);
+                    const isT1W5Klinik = grade === 1 && slotId === 'W5';
 
                     return (
                       <td
@@ -2136,7 +2106,7 @@ export const BilikGuruReliefView: React.FC<BilikGuruReliefViewProps> = ({
                             ? reliefItem?.reliefMode === 'TUKAR_WAKTU_KELAS_SAMA'
                               ? 'bg-indigo-950/60 border-indigo-500/60 ring-1 ring-indigo-500/40'
                               : 'bg-rose-950/60 border-rose-500/60 ring-1 ring-rose-500/40'
-                            : col.isPkar
+                            : isT1W5Klinik || col.isPkar
                             ? 'bg-emerald-950/20'
                             : col.isMembaca
                             ? 'bg-indigo-950/20'
@@ -2190,7 +2160,7 @@ export const BilikGuruReliefView: React.FC<BilikGuruReliefViewProps> = ({
                             )}
                             {cell.isPemulihan && (
                               <div className="text-[8px] font-black text-emerald-300 print:text-black">
-                                {cell.subjectCode.toUpperCase() === 'MT' ? 'PMT' : 'PBM'}
+                                {resolvePemulihanTagFromSubject(cell.subjectCode, cell.pemulihanSubjectCode).code}
                                 {(() => {
                                   const pemT = resolveCellPemulihanTeacher(cell, guruPemulihanCode);
                                   return pemT ? ` (${pemT})` : '';

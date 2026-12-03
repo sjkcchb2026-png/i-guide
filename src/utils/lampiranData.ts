@@ -18,20 +18,30 @@ export interface TeacherDirectoryEntry {
 }
 
 export interface OptionAColumnDef {
-  colIndex: number; // 1..12 (excluding Day column)
-  slotId: string; // 'W1'..'W5', 'REHAT', 'W6'..'W11'
-  headerLabel: string; // e.g. 'W1', 'W6 (T1:W5)', 'REHAT'
+  colIndex: number; // 0..12 (0 = 07:00-07:15 Membaca/Kerohanian, 1..12 = W1..W5, REHAT, W6..W11)
+  slotId: string; // 'MEMBACA', 'W1'..'W5', 'REHAT', 'W6'..'W11'
+  headerLabel: string; // e.g. 'MEMBACA / KEROHANIAN', 'W1'..'W11', 'REHAT'
   periodLabel: string;
   t2To6Time: string;
   displayTime: string; // Spaced clock format e.g. '07:15 - 07:45'
-  t1ShiftedTime?: string; // Present on Cols 1..5
-  t1BracketTime?: string; // '[07:30-08:00]' etc. on Cols 1..4
   isPreRecess: boolean;
   isRecess: boolean;
+  isMorningFixed?: boolean;
   isPKARColumn?: boolean;
 }
 
 export const OPTION_A_COLUMNS: OptionAColumnDef[] = [
+  {
+    colIndex: 0,
+    slotId: 'MEMBACA',
+    headerLabel: 'PAGI (07:00)',
+    periodLabel: 'PAGI',
+    t2To6Time: '07:00-07:15',
+    displayTime: '07:00 - 07:15',
+    isPreRecess: true,
+    isRecess: false,
+    isMorningFixed: true,
+  },
   {
     colIndex: 1,
     slotId: 'W1',
@@ -39,8 +49,6 @@ export const OPTION_A_COLUMNS: OptionAColumnDef[] = [
     periodLabel: '1',
     t2To6Time: '07:15-07:45',
     displayTime: '07:15 - 07:45',
-    t1ShiftedTime: '(T1: 07:30 - 08:00)',
-    t1BracketTime: '[07:30-08:00]',
     isPreRecess: true,
     isRecess: false,
   },
@@ -51,8 +59,6 @@ export const OPTION_A_COLUMNS: OptionAColumnDef[] = [
     periodLabel: '2',
     t2To6Time: '07:45-08:15',
     displayTime: '07:45 - 08:15',
-    t1ShiftedTime: '(T1: 08:00 - 08:30)',
-    t1BracketTime: '[08:00-08:30]',
     isPreRecess: true,
     isRecess: false,
   },
@@ -63,8 +69,6 @@ export const OPTION_A_COLUMNS: OptionAColumnDef[] = [
     periodLabel: '3',
     t2To6Time: '08:15-08:45',
     displayTime: '08:15 - 08:45',
-    t1ShiftedTime: '(T1: 08:30 - 09:00)',
-    t1BracketTime: '[08:30-09:00]',
     isPreRecess: true,
     isRecess: false,
   },
@@ -75,8 +79,6 @@ export const OPTION_A_COLUMNS: OptionAColumnDef[] = [
     periodLabel: '4',
     t2To6Time: '08:45-09:15',
     displayTime: '08:45 - 09:15',
-    t1ShiftedTime: '(T1: 09:00 - 09:30)',
-    t1BracketTime: '[09:00-09:30]',
     isPreRecess: true,
     isRecess: false,
   },
@@ -87,7 +89,6 @@ export const OPTION_A_COLUMNS: OptionAColumnDef[] = [
     periodLabel: '5',
     t2To6Time: '09:15-09:45',
     displayTime: '09:15 - 09:45',
-    t1ShiftedTime: '(T1: PKAR 09:30 - 09:45)',
     isPreRecess: true,
     isRecess: false,
     isPKARColumn: true,
@@ -105,7 +106,7 @@ export const OPTION_A_COLUMNS: OptionAColumnDef[] = [
   {
     colIndex: 7,
     slotId: 'W6',
-    headerLabel: 'W6 (T1:W5)',
+    headerLabel: 'W6',
     periodLabel: '6',
     t2To6Time: '10:15-10:45',
     displayTime: '10:15 - 10:45',
@@ -115,7 +116,7 @@ export const OPTION_A_COLUMNS: OptionAColumnDef[] = [
   {
     colIndex: 8,
     slotId: 'W7',
-    headerLabel: 'W7 (T1:W6)',
+    headerLabel: 'W7',
     periodLabel: '7',
     t2To6Time: '10:45-11:15',
     displayTime: '10:45 - 11:15',
@@ -125,7 +126,7 @@ export const OPTION_A_COLUMNS: OptionAColumnDef[] = [
   {
     colIndex: 9,
     slotId: 'W8',
-    headerLabel: 'W8 (T1:W7)',
+    headerLabel: 'W8',
     periodLabel: '8',
     t2To6Time: '11:15-11:45',
     displayTime: '11:15 - 11:45',
@@ -135,7 +136,7 @@ export const OPTION_A_COLUMNS: OptionAColumnDef[] = [
   {
     colIndex: 10,
     slotId: 'W9',
-    headerLabel: 'W9 (T1:W8)',
+    headerLabel: 'W9',
     periodLabel: '9',
     t2To6Time: '11:45-12:15',
     displayTime: '11:45 - 12:15',
@@ -145,7 +146,7 @@ export const OPTION_A_COLUMNS: OptionAColumnDef[] = [
   {
     colIndex: 11,
     slotId: 'W10',
-    headerLabel: 'W10 (T1:W9)',
+    headerLabel: 'W10',
     periodLabel: '10',
     t2To6Time: '12:15-12:45',
     displayTime: '12:15 - 12:45',
@@ -155,7 +156,7 @@ export const OPTION_A_COLUMNS: OptionAColumnDef[] = [
   {
     colIndex: 12,
     slotId: 'W11',
-    headerLabel: 'W11 (T1:W10)',
+    headerLabel: 'W11',
     periodLabel: '11',
     t2To6Time: '12:45-13:15',
     displayTime: '12:45 - 13:15',
@@ -172,6 +173,8 @@ export const REHAT_VERTICAL_LETTER: Record<DayOfWeek, string> = {
   JUMAAT: 'T',
 };
 
+export const KLINIK_SUBJECT_CODES = ['KLIBM', 'KLIBI', 'KLIMT', 'KLISN', 'KLIBC'] as const;
+
 export const SUBJECT_FULL_NAMES: Record<string, string> = {
   PN: 'PERHIMPUNAN RASMI',
   BC: 'BAHASA CINA',
@@ -183,6 +186,7 @@ export const SUBJECT_FULL_NAMES: Record<string, string> = {
   'PM/PAI': 'PENDIDIKAN MORAL / ISLAM',
   PJ: 'PENDIDIKAN JASMANI',
   PK: 'PENDIDIKAN KESIHATAN',
+  PJPK: 'PENDIDIKAN JASMANI & KESIHATAN',
   SN: 'SAINS',
   SEJ: 'SEJARAH',
   RBT: 'REKA BENTUK & TEKNOLOGI',
@@ -194,14 +198,33 @@ export const SUBJECT_FULL_NAMES: Record<string, string> = {
   TD: 'TEKNOLOGI & DIGITAL',
   PKAR: 'PROGRAM PEMBENTUKAN KARAKTER',
   MEMBACA: 'PROGRAM MEMBACA',
+  KEROHANIAN: 'KELAS KEROHANIAN',
   TASMIK: 'PROGRAM TASMIK',
   PBM: 'PEMULIHAN BAHASA MELAYU',
+  PBI: 'PEMULIHAN BAHASA INGGERIS',
   PMT: 'PEMULIHAN MATEMATIK',
+  PSN: 'PEMULIHAN SAINS',
+  PBC: 'PEMULIHAN BAHASA CINA',
+  KLINIK: 'PROGRAM KLINIK',
   KLIBM: 'KLINIK BAHASA MELAYU',
   KLIBI: 'KLINIK BAHASA INGGERIS',
   KLIBC: 'KLINIK BAHASA CINA',
   KLIMT: 'KLINIK MATEMATIK',
+  KLISN: 'KLINIK SAINS',
 };
+
+export function resolvePemulihanTagFromSubject(subjectCode?: string, pemCode?: string): { code: string; name: string } {
+  const explicit = (pemCode || '').trim().toUpperCase();
+  if (explicit && SUBJECT_FULL_NAMES[explicit]) {
+    return { code: explicit, name: SUBJECT_FULL_NAMES[explicit] };
+  }
+  const upper = (subjectCode || '').trim().toUpperCase();
+  if (upper === 'BI') return { code: 'KLIBI', name: SUBJECT_FULL_NAMES.KLIBI };
+  if (upper === 'MT') return { code: 'KLIMT', name: SUBJECT_FULL_NAMES.KLIMT };
+  if (upper === 'SN' || upper === 'AM') return { code: 'KLISN', name: SUBJECT_FULL_NAMES.KLISN };
+  if (upper === 'BC') return { code: 'KLIBC', name: SUBJECT_FULL_NAMES.KLIBC };
+  return { code: 'KLIBM', name: SUBJECT_FULL_NAMES.KLIBM };
+}
 
 export function getSubjectFullName(code: string, fallbackName?: string): string {
   const clean = (code || '').trim().toUpperCase();
@@ -344,7 +367,10 @@ export function hydrateSchedulePemulihanLinks(
         const sCode = (cell.subjectCode || '').trim().toUpperCase();
         if (cell.isPemulihan && !cell.pemulihanManualOverride) {
           cell.pemulihanTeacherCode = designated;
-        } else if ((sCode === 'KLIBM' || sCode === 'KLIMT' || sCode === 'PBM' || sCode === 'PMT') && !cell.teacherCode?.trim()) {
+        } else if (
+          (sCode === 'KLIBM' || sCode === 'KLIBI' || sCode === 'KLIMT' || sCode === 'KLISN' || sCode === 'KLIBC' || sCode === 'PBM' || sCode === 'PMT') &&
+          !cell.teacherCode?.trim()
+        ) {
           cell.teacherCode = designated;
         }
       });
@@ -366,14 +392,15 @@ export interface OptionACellEntry {
   subjectName: string;
   time: string;
   periodLength: number;
-  isYear1Morning?: boolean; // Cols 1..4 on Tahun 1 -> #FEF9C3 + [HH:MM-HH:MM] in #B45309
+  isYear1Morning?: boolean;
   year1ClockBracket?: string;
-  isPKAR?: boolean; // Col 5 on Tahun 1 -> #DCFCE7 + '09:30-09:45 (+0.5 Waktu)' in #15803D
+  isPKAR?: boolean; // W5 on Tahun 1 -> #DCFCE7 (Klinik 15m + PKAR 15m)
   isPN?: boolean;
   isTasmik?: boolean;
-  isPemulihanSlot?: boolean; // Linked PBM / PMT slot for Guru Pemulihan Khas
-  hasMembacaT1?: boolean; // Top badge on Col 1: e.g. 'MEMBACA T.1 [07:15-07:30]' or 'AGAMA T.1 [07:15-07:30]'
-  membacaLabel?: string; // Dynamic customized label for Year 1 07:15-07:30 morning program badge
+  isMorningDuty?: boolean; // 07:00-07:15 Membaca / Kerohanian (0w load)
+  isPemulihanSlot?: boolean; // Linked Klinik / Pemulihan slot
+  hasMembacaT1?: boolean;
+  membacaLabel?: string;
 }
 
 export interface LampiranBAnalysisRow {
@@ -520,7 +547,7 @@ export function buildTeacherOptionAMatrix(
   const taughtGrades = new Set<number>();
 
   DAYS_OF_WEEK.forEach((day) => {
-    // Initialize all 11 teaching columns cleanly
+    // Initialize all unified columns (MEMBACA, W1..W5, W6..W11) cleanly
     OPTION_A_COLUMNS.filter((c) => !c.isRecess).forEach((c) => {
       grid[day][c.slotId] = null;
     });
@@ -542,33 +569,44 @@ export function buildTeacherOptionAMatrix(
       recordAnalysis('PN', 'PERHIMPUNAN RASMI', 0, 'SEMUA', 1);
     }
 
-    // 2. Check Year 1 Morning Program (07:15-07:30 slotId 'MEMBACA', customizable e.g. Program Membaca / Program Agama)
-    let hasMembacaT1Today = false;
-    let membacaBadgeText = 'MEMBACA T.1 [07:15-07:30]';
-    if (isT1Shifted) {
-      const membCell = schedule[1]?.[day]?.['MEMBACA'];
+    // 2. Check Morning Fixed Slot (07:00-07:15: Program Membaca Mon-Thu / Kelas Kerohanian Fri) across Grades 1..6 (0 regular period load)
+    const morningMatchedGrades: number[] = [];
+    let morningSubjectCode = day === 'JUMAAT' ? 'KEROHANIAN' : 'MEMBACA';
+    let morningSubjectName = day === 'JUMAAT' ? 'KELAS KEROHANIAN' : 'PROGRAM MEMBACA';
+    [1, 2, 3, 4, 5, 6].forEach((g) => {
+      const membCell = schedule[g]?.[day]?.['MEMBACA'];
       if (membCell && doesCellMatchTeacherEntry(membCell, tCode, teacherEntry)) {
-        hasMembacaT1Today = true;
-        const mLen = membCell.periodLength ?? 0.5;
-        const customCode = (membCell.subjectCode || 'MEMBACA').trim().toUpperCase();
-        const customName =
-          membCell.subjectName && membCell.subjectName.trim()
-            ? membCell.subjectName.trim().toUpperCase()
-            : getSubjectFullName(customCode, 'PROGRAM MEMBACA');
-        membacaBadgeText = `${customCode} T.1 [07:15-07:30]`;
-        daily[day] += mLen;
-        taughtGrades.add(1);
-        recordAnalysis(customCode, customName, 1, 'Tahun 1', mLen);
+        morningMatchedGrades.push(g);
+        if (membCell.subjectCode?.trim()) {
+          morningSubjectCode = membCell.subjectCode.trim().toUpperCase();
+        }
+        if (membCell.subjectName?.trim()) {
+          morningSubjectName = membCell.subjectName.trim().toUpperCase();
+        }
       }
+    });
+    if (morningMatchedGrades.length > 0) {
+      grid[day]['MEMBACA'] = {
+        grade: morningMatchedGrades[0],
+        gradeLabel:
+          morningMatchedGrades.length === 6
+            ? 'SEMUA'
+            : morningMatchedGrades.map((g) => `T.${g}`).join(','),
+        subjectCode: morningSubjectCode,
+        subjectName: morningSubjectName,
+        time: '07:00-07:15',
+        periodLength: 0, // Does NOT count towards weekly teaching periods
+        isMorningDuty: true,
+      };
     }
 
-    // 3. Scan Grades 1..6 regular slots (plus Friday / post-school Tasmik if within teacher's schedule)
+    // 3. Scan Grades 1..6 unified slots (direct slotId alignment, 0 offset!)
     const extraTasmikRecordedToday = new Set<string>();
 
     [1, 2, 3, 4, 5, 6].forEach((grade) => {
       const gradeSlots = getGradeDaySlots(grade, day, academicYear);
       gradeSlots.forEach((gs) => {
-        if (gs.isRecess || gs.slotId === 'PKAR' || gs.slotId === 'MEMBACA') return;
+        if (gs.isRecess || gs.slotId === 'MEMBACA') return;
         const cell = schedule[grade]?.[day]?.[gs.slotId];
         if (!cell || !cell.subjectCode || cell.subjectCode.toUpperCase() === 'PN') return;
 
@@ -579,14 +617,30 @@ export function buildTeacherOptionAMatrix(
         if (!mainstreamMatch && !pemulihanMatch) return;
 
         const baseUpper = (cell.subjectCode || '').trim().toUpperCase();
+
+        // Tahun 1 W5 (09:15-09:45): Combined Klinik (15m / 0.5w) + PKAR (15m / 0.5w)
+        if (grade === 1 && gs.slotId === 'W5' && (cell.isAutoPKAR || baseUpper.includes('PKAR') || baseUpper.startsWith('KLI'))) {
+          const klinikCode = (cell.klinikSubjectCode || baseUpper.split('+')[0] || 'KLINIK').trim().toUpperCase();
+          const klinikName = getSubjectFullName(klinikCode, 'PROGRAM KLINIK');
+          const totalLen = cell.periodLength ?? 1;
+          grid[day]['W5'] = {
+            grade: 1,
+            gradeLabel: 'T.1',
+            subjectCode: `${klinikCode}+PKAR`,
+            subjectName: `${klinikName} + PKAR`,
+            time: '09:15-09:45',
+            periodLength: totalLen,
+            isPKAR: true,
+          };
+          daily[day] += totalLen;
+          taughtGrades.add(1);
+          recordAnalysis(klinikCode, klinikName, 1, 'Tahun 1', 0.5);
+          recordAnalysis('PKAR', 'PROGRAM PEMBENTUKAN KARAKTER', 1, 'Tahun 1', 0.5);
+          return;
+        }
+
         const { code: subjCode, name: subjName } = pemulihanMatch
-          ? {
-              code: baseUpper === 'MT' ? 'PMT' : 'PBM',
-              name:
-                baseUpper === 'MT'
-                  ? 'PEMULIHAN MATEMATIK'
-                  : 'PEMULIHAN BAHASA MELAYU',
-            }
+          ? resolvePemulihanTagFromSubject(baseUpper, cell.pemulihanSubjectCode)
           : resolveTeacherSubjectForCell(
               tCode,
               cell.subjectCode,
@@ -605,7 +659,6 @@ export function buildTeacherOptionAMatrix(
           taughtGrades.add(grade);
           recordAnalysis('TASMIK', 'PROGRAM TASMIK', grade, `Tahun ${grade}`, len);
 
-          // If Tasmik coincides with one of the 12-col post-recess times (e.g. Friday 11:15-11:45 / 11:45-12:15), show in grid if empty
           const matchedCol = OPTION_A_COLUMNS.find(
             (c) => !c.isRecess && c.t2To6Time === `${gs.startTime}-${gs.endTime}`
           );
@@ -622,38 +675,14 @@ export function buildTeacherOptionAMatrix(
           return;
         }
 
-        // Map Grade 1 post-recess slots W5..W10 -> Cols W6..W11
-        let colSlotId = gs.slotId;
-        if (grade === 1 && isT1Shifted) {
-          if (gs.slotId === 'W5') colSlotId = 'W6';
-          else if (gs.slotId === 'W6') colSlotId = 'W7';
-          else if (gs.slotId === 'W7') colSlotId = 'W8';
-          else if (gs.slotId === 'W8') colSlotId = 'W9';
-          else if (gs.slotId === 'W9') colSlotId = 'W10';
-          else if (gs.slotId === 'W10') colSlotId = 'W11';
-        }
-
-        const isY1MorningCol =
-          grade === 1 && isT1Shifted && ['W1', 'W2', 'W3', 'W4'].includes(gs.slotId);
-        const colDef = OPTION_A_COLUMNS.find((c) => c.slotId === colSlotId);
-
-        const prevEntry = grid[day][colSlotId];
+        const colSlotId = gs.slotId;
         grid[day][colSlotId] = {
           grade,
           subjectCode: subjCode,
           subjectName: subjName,
           time: `${gs.startTime}-${gs.endTime}`,
           periodLength: len,
-          isYear1Morning: isY1MorningCol,
-          year1ClockBracket: isY1MorningCol
-            ? colDef?.t1BracketTime || `[${gs.startTime}-${gs.endTime}]`
-            : undefined,
-          isPemulihanSlot: pemulihanMatch || subjCode === 'PBM' || subjCode === 'PMT',
-          hasMembacaT1: colSlotId === 'W1' ? (prevEntry?.hasMembacaT1 || hasMembacaT1Today) : undefined,
-          membacaLabel:
-            colSlotId === 'W1' && (prevEntry?.hasMembacaT1 || hasMembacaT1Today)
-              ? prevEntry?.membacaLabel || membacaBadgeText
-              : undefined,
+          isPemulihanSlot: pemulihanMatch || KLINIK_SUBJECT_CODES.includes(subjCode as any) || ['PBM', 'PBI', 'PMT', 'PSN', 'PBC'].includes(subjCode),
         };
 
         daily[day] += len;
@@ -661,55 +690,6 @@ export function buildTeacherOptionAMatrix(
         recordAnalysis(subjCode, subjName, grade, `Tahun ${grade}`, len);
       });
     });
-
-    // Attach Morning Program T.1 badge onto Col 1 (W1) even if teacher doesn't teach W1 (or already has PN/lesson)
-    if (hasMembacaT1Today) {
-      const w1Existing = grid[day]['W1'];
-      if (w1Existing) {
-        w1Existing.hasMembacaT1 = true;
-        w1Existing.membacaLabel = membacaBadgeText;
-      } else {
-        grid[day]['W1'] = {
-          grade: 1,
-          subjectCode: '',
-          subjectName: '',
-          time: '07:15-07:30',
-          periodLength: 0,
-          hasMembacaT1: true,
-          membacaLabel: membacaBadgeText,
-        };
-      }
-    }
-
-    // 4. Auto-populate Col 5 (W5 column) with PKAR (T.1) (+0.5 Waktu) whenever:
-    //    - teacher teaches Tahun 1 W4 (Col 4) on this day, OR
-    //    - schedule[1][day]['PKAR'] explicitly lists this teacherCode.
-    if (isT1Shifted) {
-      const y1W4 = schedule[1]?.[day]?.['W4'];
-      const y1Pkar = schedule[1]?.[day]?.['PKAR'];
-      const w4Assigned =
-        y1W4 &&
-        y1W4.subjectCode?.toUpperCase() !== 'PN' &&
-        doesCellMatchTeacherEntry(y1W4, tCode, teacherEntry);
-      const pkarAssigned =
-        y1Pkar && doesCellMatchTeacherEntry(y1Pkar, tCode, teacherEntry);
-
-      if (w4Assigned || pkarAssigned) {
-        const pkarLen = y1Pkar?.periodLength ?? 0.5;
-        grid[day]['W5'] = {
-          grade: 1,
-          gradeLabel: 'T.1',
-          subjectCode: 'PKAR',
-          subjectName: 'PROGRAM PEMBENTUKAN KARAKTER',
-          time: '09:30-09:45',
-          periodLength: pkarLen,
-          isPKAR: true,
-        };
-        daily[day] += pkarLen;
-        taughtGrades.add(1);
-        recordAnalysis('PKAR', 'PROGRAM PEMBENTUKAN KARAKTER', 1, 'Tahun 1', pkarLen);
-      }
-    }
   });
 
   // Summarize weekly totals & subjectCounts
@@ -836,49 +816,40 @@ export function buildClassLampiranAAnalysis(
   DAYS_OF_WEEK.forEach((day) => {
     const slots = getGradeDaySlots(grade, day, academicYear);
     slots.forEach((s) => {
-      if (s.isRecess) return;
+      if (s.isRecess || s.slotId === 'MEMBACA') return;
       const cell = schedule[grade]?.[day]?.[s.slotId];
-
-      // Handle Tahun 1 PKAR even if PKAR slot wasn't materialized yet in legacy docs
-      if (s.slotId === 'PKAR' && isT1Shifted) {
-        const pkarTeacher =
-          cell?.teacherCode?.trim() || schedule[1]?.[day]?.['W4']?.teacherCode?.trim() || '';
-        const pkarLen = cell?.periodLength ?? 0.5;
-        if (cell || pkarTeacher) {
-          const key = `PKAR__${pkarTeacher}`;
-          const existing = grouped.get(key);
-          if (existing) existing.bilWaktu += pkarLen;
-          else {
-            grouped.set(key, {
-              rawTeacherCode: pkarTeacher,
-              subjectCode: 'PKAR',
-              subjectName: 'PROGRAM PEMBENTUKAN KARAKTER',
-              bilWaktu: pkarLen,
-            });
-          }
-        }
-        return;
-      }
-
       if (!cell || !cell.subjectCode) return;
       const sCode = cell.subjectCode.trim().toUpperCase();
 
-      // Only include MEMBACA or TASMIK in analysis if a teacher was assigned
-      if ((s.slotId === 'MEMBACA' || sCode === 'MEMBACA' || s.slotId === 'TASMIK' || sCode === 'TASMIK') && !cell.teacherCode?.trim()) {
+      // Tahun 1 W5 (Klinik + PKAR) -> break into 0.5 Klinik + 0.5 PKAR for Lampiran A analysis
+      if (grade === 1 && s.slotId === 'W5' && (cell.isAutoPKAR || sCode.includes('PKAR') || sCode.startsWith('KLI'))) {
+        hasAnyScheduledRegular = true;
+        const klinikCode = (cell.klinikSubjectCode || sCode.split('+')[0] || 'KLINIK').trim().toUpperCase();
+        const tCode = (cell.teacherCode || '').trim();
+        [
+          { code: klinikCode, name: getSubjectFullName(klinikCode, 'PROGRAM KLINIK'), len: 0.5 },
+          { code: 'PKAR', name: 'PROGRAM PEMBENTUKAN KARAKTER', len: 0.5 },
+        ].forEach((part) => {
+          const key = `${part.code}__${tCode}`;
+          const ex = grouped.get(key);
+          if (ex) ex.bilWaktu += part.len;
+          else grouped.set(key, { rawTeacherCode: tCode, subjectCode: part.code, subjectName: part.name, bilWaktu: part.len });
+        });
         return;
       }
 
-      if (sCode !== 'PN' && s.slotId !== 'MEMBACA' && s.slotId !== 'TASMIK') {
+      if ((s.slotId === 'TASMIK' || sCode === 'TASMIK') && !cell.teacherCode?.trim()) {
+        return;
+      }
+
+      if (sCode !== 'PN' && s.slotId !== 'TASMIK') {
         hasAnyScheduledRegular = true;
       }
 
       const tCode = sCode === 'PN' ? '' : (cell.teacherCode || '').trim();
-      const len = cell.periodLength ?? (s.slotId === 'MEMBACA' ? 0.5 : 1);
+      const len = cell.periodLength ?? 1;
       const key = `${sCode}__${tCode}`;
-      const resolvedSubjName =
-        s.slotId === 'MEMBACA' && cell.subjectName && cell.subjectName.trim()
-          ? cell.subjectName.trim().toUpperCase()
-          : getSubjectFullName(sCode, cell.subjectName);
+      const resolvedSubjName = getSubjectFullName(sCode, cell.subjectName);
 
       const existing = grouped.get(key);
       if (existing) {
@@ -908,6 +879,7 @@ export function buildClassLampiranAAnalysis(
       if (pCount <= 0) return;
 
       if (code === 'PAI' && pmPeriods > 0) return; // Combined with PM/PAI
+      if (code === 'MEMBACA' || code === 'KEROHANIAN' || code.startsWith('PKAR')) return;
       if (code === 'TASMIK' && !r.teachers?.[grade]?.trim()) return;
 
       if (code === 'PM' && paiPeriods > 0) {
@@ -927,17 +899,30 @@ export function buildClassLampiranAAnalysis(
       const t1 = r.teachers?.[grade]?.trim() || '';
       const t2 = r.secondaryTeachers?.[grade]?.trim() || '';
       const combined = code === 'AM' && t2 ? `${t1}/${t2}` : t1;
-      const normalizedCode = code.startsWith('PKAR') ? 'PKAR' : code;
 
-      const key = `${normalizedCode}__${combined}`;
+      // For Tahun 1 Klinik row, split into 0.5 Klinik + 0.5 PKAR
+      if (grade === 1 && code.startsWith('KLI')) {
+        [
+          { sub: code, name: getSubjectFullName(code, r.subjectName), len: 0.5 },
+          { sub: 'PKAR', name: getSubjectFullName('PKAR'), len: 0.5 },
+        ].forEach((part) => {
+          const key = `${part.sub}__${combined}`;
+          const existing = grouped.get(key);
+          if (existing) existing.bilWaktu += part.len;
+          else grouped.set(key, { rawTeacherCode: combined, subjectCode: part.sub, subjectName: part.name, bilWaktu: part.len });
+        });
+        return;
+      }
+
+      const key = `${code}__${combined}`;
       const existing = grouped.get(key);
       if (existing) {
         existing.bilWaktu += pCount;
       } else {
         grouped.set(key, {
-          rawTeacherCode: normalizedCode === 'PN' ? '' : combined,
-          subjectCode: normalizedCode,
-          subjectName: getSubjectFullName(normalizedCode, r.subjectName),
+          rawTeacherCode: code === 'PN' ? '' : combined,
+          subjectCode: code,
+          subjectName: getSubjectFullName(code, r.subjectName),
           bilWaktu: pCount,
         });
       }

@@ -257,23 +257,15 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
                 }
 
                 return (
-                  <th key={col.slotId} className="py-1 px-0.5 align-middle">
-                    {col.t1ShiftedTime ? (
-                      <div className="leading-tight space-y-0.5">
-                        <div className="font-black text-[9px] text-black">{col.headerLabel}</div>
-                        <div className="font-black text-[8px]" style={{ color: '#CC00CC' }}>
-                          {col.displayTime}
-                        </div>
-                        <div className="font-black text-[7.5px]" style={{ color: '#0F766E' }}>
-                          {col.t1ShiftedTime}
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="leading-tight space-y-0.5 text-black">
-                        <div className="font-black text-[9px]">{col.headerLabel}</div>
-                        <div className="font-bold text-[8px]">{col.displayTime}</div>
-                      </div>
-                    )}
+                  <th
+                    key={col.slotId}
+                    className="py-1 px-0.5 align-middle"
+                    style={col.isMorningFixed ? { backgroundColor: '#E0E7FF' } : undefined}
+                  >
+                    <div className="leading-tight space-y-0.5 text-black">
+                      <div className="font-black text-[9px]">{col.headerLabel}</div>
+                      <div className="font-bold text-[8px]">{col.displayTime}</div>
+                    </div>
                   </th>
                 );
               })}
@@ -323,7 +315,31 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
                     );
                   }
 
-                  // Year 1 PKAR (Col 5) -> Soft Green (#DCFCE7)
+                  // 07:00 - 07:15 Program Membaca / Kelas Kerohanian (0 period load)
+                  if (entry.isMorningDuty) {
+                    return (
+                      <td
+                        key={col.slotId}
+                        className="p-0.5 align-middle"
+                        style={{ backgroundColor: '#CCFBF1' }}
+                      >
+                        <div className="font-black text-[10px] text-black leading-tight">
+                          {entry.subjectCode}
+                        </div>
+                        <div className="font-bold text-[8.5px] text-black leading-tight mt-0.5">
+                          {entry.gradeLabel || `T.${entry.grade}`}
+                        </div>
+                        <div
+                          className="font-bold text-[7.5px] leading-tight mt-0.5"
+                          style={{ color: '#0F766E' }}
+                        >
+                          0 waktu (Pagi)
+                        </div>
+                      </td>
+                    );
+                  }
+
+                  // Year 1 W5 Klinik (15m) + PKAR (15m) -> Soft Green (#DCFCE7)
                   if (entry.isPKAR) {
                     return (
                       <td
@@ -332,69 +348,30 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
                         style={{ backgroundColor: '#DCFCE7' }}
                       >
                         <div className="font-black text-[10px] text-black leading-tight">
-                          PKAR (T.1)
+                          {entry.subjectCode || 'Klinik+PKAR'}
+                        </div>
+                        <div className="font-bold text-[9px] text-black leading-tight mt-0.5">
+                          {entry.gradeLabel || '(T.1)'}
                         </div>
                         <div
-                          className="font-bold text-[8px] leading-tight mt-0.5"
+                          className="font-bold text-[7.5px] leading-tight mt-0.5"
                           style={{ color: '#15803D' }}
                         >
-                          09:30-09:45 (+0.5 Waktu)
+                          09:15-09:45 (0.5w Klinik + 0.5w PKAR)
                         </div>
                       </td>
                     );
                   }
 
-                  // Year 1 Morning (Cols 1..4) -> Soft Amber/Yellow (#FEF9C3)
-                  if (entry.isYear1Morning) {
-                    return (
-                      <td
-                        key={col.slotId}
-                        className="p-0.5 align-middle"
-                        style={{ backgroundColor: '#FEF9C3' }}
-                      >
-                        {entry.hasMembacaT1 && (
-                          <div
-                            className="text-[7px] font-black leading-tight px-0.5 py-0.5 mb-0.5 rounded-xs"
-                            style={{ backgroundColor: '#CCFBF1', color: '#0F766E' }}
-                          >
-                            {entry.membacaLabel || 'MEMBACA T.1 [07:15-07:30]'}
-                          </div>
-                        )}
-                        <div className="font-black text-[10px] text-black leading-tight">
-                          {entry.subjectCode} (T.1)
-                        </div>
-                        <div
-                          className="font-bold text-[8px] leading-tight mt-0.5"
-                          style={{ color: '#B45309' }}
-                        >
-                          {entry.year1ClockBracket}
-                        </div>
-                      </td>
-                    );
-                  }
-
-                  // Regular Tahun 2-6 or Post-Recess Synchronized Lesson -> White background (soft emerald if Pemulihan Khas PBM/PMT)
+                  // Regular Synchronized Lesson -> White background (soft emerald if Pemulihan / Klinik Khas)
                   return (
                     <td
                       key={col.slotId}
                       className="p-0.5 align-middle"
                       style={{
-                        backgroundColor:
-                          entry.hasMembacaT1 && !entry.subjectCode
-                            ? '#CCFBF1'
-                            : entry.isPemulihanSlot
-                            ? '#ECFDF5'
-                            : '#FFFFFF',
+                        backgroundColor: entry.isPemulihanSlot ? '#ECFDF5' : '#FFFFFF',
                       }}
                     >
-                      {entry.hasMembacaT1 && (
-                        <div
-                          className="text-[7px] font-black leading-tight px-0.5 py-0.5 mb-0.5 rounded-xs"
-                          style={{ backgroundColor: '#CCFBF1', color: '#0F766E' }}
-                        >
-                          {entry.membacaLabel || 'MEMBACA T.1 [07:15-07:30]'}
-                        </div>
-                      )}
                       {entry.subjectCode && (
                         <>
                           <div className="font-black text-[11px] text-black leading-tight">
@@ -408,7 +385,7 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
                               className="text-[7px] font-black leading-tight uppercase mt-0.5"
                               style={{ color: '#047857' }}
                             >
-                              Pemulihan
+                              Klinik / Pemulihan
                             </div>
                           )}
                         </>
@@ -763,7 +740,7 @@ export const TeacherTimetableView: React.FC<TeacherTimetableViewProps> = ({
             <span className="text-xs text-slate-400">
               {lockedTeacherCode
                 ? 'Jadual Persendirian Saya (Akses Peribadi RBAC)'
-                : 'JG1 – JG50 Jadual Waktu Peribadi Guru (Dwi-Waktu Tahun 1)'}
+                : 'JG1 – JG50 Jadual Waktu Peribadi Guru (Jadual Seragam T1–T6)'}
             </span>
           </div>
           <h2 className="text-xl sm:text-2xl font-black text-white mt-1">

@@ -18,6 +18,7 @@ import {
   isKP2027Year1Active,
   parseTeacherCodes,
   resolveCellPemulihanTeacher,
+  resolvePemulihanTagFromSubject,
 } from './lampiranData';
 
 const DOUBLE_BORDER: Partial<ExcelJS.Border> = { style: 'double', color: { argb: 'FF000000' } };
@@ -129,67 +130,56 @@ export function buildJadualIndukSheet(
     kemaskiniDate = formatKemaskiniDate(),
   } = params;
 
-  const t1MorningCodes = Array.from(
-    new Set(
-      DAYS_OF_WEEK.map((d) => schedule[1]?.[d]?.['MEMBACA']?.subjectCode?.trim().toUpperCase()).filter(
-        Boolean
-      )
-    )
-  );
-  const masterMembacaHeader =
-    t1MorningCodes.length === 1 ? `${t1MorningCodes[0]} (T1)` : 'PROG. PAGI (T1)';
-
-  const isT1Shifted = isKP2027Year1Active(academicYear);
   const guruPemulihanCode = getDesignatedPemulihanTeacherCode(teacherMapping.list);
 
   const masterHeaders = [
     'KELAS',
     'GURU KELAS',
-    masterMembacaHeader,
+    'PAGI (07:00)',
     'W1',
     'W2',
     'W3',
     'W4',
     'W5',
-    'PKAR (T1)',
     'REHAT',
-    'W6 / W5',
-    'W7 / W6',
-    'W8 / W7',
-    'W9 / W8',
-    'W10 / W9',
-    'W11 / W10',
+    'W6',
+    'W7',
+    'W8',
+    'W9',
+    'W10',
+    'W11',
     'TASMIK',
   ];
   const totalCols = masterHeaders.length;
 
   const formatMasterExcelHeader = (h: string, day: DayOfWeek) => {
-    if (h === masterMembacaHeader) return `${masterMembacaHeader}\n07:15 - 07:30`;
-    if (h === 'W1') return isT1Shifted ? 'W1\n07:15 - 07:45\n(T1: 07:30 - 08:00)' : 'W1\n07:15 - 07:45';
-    if (h === 'W2') return isT1Shifted ? 'W2\n07:45 - 08:15\n(T1: 08:00 - 08:30)' : 'W2\n07:45 - 08:15';
-    if (h === 'W3') return isT1Shifted ? 'W3\n08:15 - 08:45\n(T1: 08:30 - 09:00)' : 'W3\n08:15 - 08:45';
-    if (h === 'W4') return isT1Shifted ? 'W4\n08:45 - 09:15\n(T1: 09:00 - 09:30)' : 'W4\n08:45 - 09:15';
-    if (h === 'W5') return 'W5\n09:15 - 09:45';
-    if (h === 'PKAR (T1)') return 'PKAR\n(T1: PKAR 09:30 - 09:45)';
-    if (h === 'REHAT') return 'REHAT\n09:45 - 10:15';
-    if (h === 'W6 / W5') return isT1Shifted ? 'W6 (T1:W5)\n10:15 - 10:45' : 'W6\n10:15 - 10:45';
-    if (h === 'W7 / W6') return isT1Shifted ? 'W7 (T1:W6)\n10:45 - 11:15' : 'W7\n10:45 - 11:15';
-    if (h === 'W8 / W7') return isT1Shifted ? 'W8 (T1:W7)\n11:15 - 11:45' : 'W8\n11:15 - 11:45';
-    if (h === 'W9 / W8') {
-      const top = isT1Shifted ? 'W9 (T1:W8)' : 'W9';
-      return day === 'JUMAAT' ? `${top}\n11:45 - 12:15\n(T4-6 TASMIK)` : `${top}\n11:45 - 12:15`;
+    if (h === 'PAGI (07:00)') {
+      return day === 'JUMAAT' ? 'KEROHANIAN\n07:00 - 07:15' : 'MEMBACA\n07:00 - 07:15';
     }
-    if (h === 'W10 / W9') return isT1Shifted ? 'W10 (T1:W9)\n12:15 - 12:45' : 'W10\n12:15 - 12:45';
-    if (h === 'W11 / W10') {
-      const top = isT1Shifted ? 'W11 (T1:W10)' : 'W11';
-      return day === 'RABU' || day === 'KHAMIS' ? `${top}\n12:45 - 13:15\n(TASMIK)` : `${top}\n12:45 - 13:15`;
+    if (h === 'W1') return 'W1\n07:15 - 07:45';
+    if (h === 'W2') return 'W2\n07:45 - 08:15';
+    if (h === 'W3') return 'W3\n08:15 - 08:45';
+    if (h === 'W4') return 'W4\n08:45 - 09:15';
+    if (h === 'W5') return 'W5\n09:15 - 09:45\n(T1: Klinik+PKAR)';
+    if (h === 'REHAT') return 'REHAT\n09:45 - 10:15';
+    if (h === 'W6') return 'W6\n10:15 - 10:45';
+    if (h === 'W7') return 'W7\n10:45 - 11:15';
+    if (h === 'W8') {
+      return day === 'JUMAAT' ? 'W8\n11:15 - 11:45\n(T1-3 TASMIK)' : 'W8\n11:15 - 11:45';
+    }
+    if (h === 'W9') {
+      return day === 'JUMAAT' ? 'W9\n11:45 - 12:15\n(T4-6 TASMIK)' : 'W9\n11:45 - 12:15';
+    }
+    if (h === 'W10') return 'W10\n12:15 - 12:45';
+    if (h === 'W11') {
+      return day === 'RABU' || day === 'KHAMIS' ? 'W11\n12:45 - 13:15\n(TASMIK)' : 'W11\n12:45 - 13:15';
     }
     if (h === 'TASMIK') return 'TASMIK\n13:15 - 13:45';
     return h;
   };
 
   ws.columns = masterHeaders.map((_, idx) => ({
-    width: idx === 0 ? 12 : idx === 1 ? 22 : idx === 9 ? 9 : 14.5,
+    width: idx === 0 ? 12 : idx === 1 ? 22 : idx === 8 ? 9 : 14.5,
   }));
 
   // Header
@@ -214,29 +204,25 @@ export function buildJadualIndukSheet(
   let rowCursor = 5;
 
   const resolveMasterSlotId = (g: number, colHeader: string, day: DayOfWeek): string | null => {
-    if (colHeader === masterMembacaHeader) return g === 1 ? 'MEMBACA' : null;
-    if (colHeader === 'PKAR (T1)') return g === 1 ? 'PKAR' : null;
+    if (colHeader === 'PAGI (07:00)') return 'MEMBACA';
     if (colHeader === 'REHAT') return 'REHAT';
-    if (colHeader === 'W1' || colHeader === 'W2' || colHeader === 'W3' || colHeader === 'W4') return colHeader;
-    if (colHeader === 'W5') return g === 1 ? null : 'W5';
-    if (colHeader === 'W6 / W5') return g === 1 ? 'W5' : 'W6';
-    if (colHeader === 'W7 / W6') return g === 1 ? 'W6' : 'W7';
-    if (colHeader === 'W8 / W7') {
-      if (day === 'JUMAAT' && (g === 2 || g === 3)) return 'TASMIK';
-      return g === 1 ? 'W7' : 'W8';
+    if (['W1', 'W2', 'W3', 'W4', 'W5', 'W6', 'W7'].includes(colHeader)) return colHeader;
+    if (colHeader === 'W8') {
+      if (day === 'JUMAAT' && g <= 3) return 'TASMIK';
+      return 'W8';
     }
-    if (colHeader === 'W9 / W8') {
-      if (day === 'JUMAAT') return g === 1 || g >= 4 ? 'TASMIK' : null;
-      return g === 1 ? 'W8' : 'W9';
+    if (colHeader === 'W9') {
+      if (day === 'JUMAAT') return g >= 4 ? 'TASMIK' : null;
+      return 'W9';
     }
-    if (colHeader === 'W10 / W9') {
+    if (colHeader === 'W10') {
       if (day === 'JUMAAT') return null;
-      return g === 1 ? 'W9' : 'W10';
+      return 'W10';
     }
-    if (colHeader === 'W11 / W10') {
+    if (colHeader === 'W11') {
       if (day === 'JUMAAT') return null;
       if (day === 'RABU' || day === 'KHAMIS') return 'TASMIK';
-      return g === 1 ? 'W10' : 'W11';
+      return 'W11';
     }
     if (colHeader === 'TASMIK') {
       return day === 'ISNIN' || day === 'SELASA' ? 'TASMIK' : null;
@@ -249,10 +235,10 @@ export function buildJadualIndukSheet(
     const dayBanner = ws.getCell(rowCursor, 1);
     dayBanner.value =
       day === 'RABU' || day === 'KHAMIS'
-        ? `HARI : ${day}  (W11 / W10: 12:45–13:15 DIKHASKAN UNTUK TASMIK)`
+        ? `HARI : ${day}  (07:00-07:15 MEMBACA | W11: 12:45–13:15 TASMIK)`
         : day === 'JUMAAT'
-        ? `HARI : ${day}  (W9 / W8: 11:45–12:15 TAHUN 4–6 DIKHASKAN UNTUK TASMIK)`
-        : `HARI : ${day}`;
+        ? `HARI : ${day}  (07:00-07:15 KEROHANIAN | W8 T1–3 & W9 T4–6: TASMIK)`
+        : `HARI : ${day}  (07:00-07:15 MEMBACA | W1–W11 HINGGA 13:15)`;
     dayBanner.font = { bold: true, size: 11, color: { argb: 'FF800020' } };
     dayBanner.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFF99' } };
     dayBanner.alignment = { horizontal: 'left', vertical: 'middle' };
@@ -270,9 +256,11 @@ export function buildJadualIndukSheet(
           argb:
             h === 'REHAT'
               ? 'FFB8CCE4'
-              : ((day === 'RABU' || day === 'KHAMIS') && h === 'W11 / W10') ||
-                (day === 'JUMAAT' && h === 'W9 / W8') ||
-                h === 'PKAR (T1)'
+              : h === 'PAGI (07:00)'
+              ? 'FFE0E7FF'
+              : ((day === 'RABU' || day === 'KHAMIS') && h === 'W11') ||
+                (day === 'JUMAAT' && (h === 'W8' || h === 'W9')) ||
+                ((day === 'ISNIN' || day === 'SELASA') && h === 'TASMIK')
               ? 'FFBBF7D0'
               : 'FFCCFFCC',
         },
@@ -321,16 +309,16 @@ export function buildJadualIndukSheet(
             : resolveTeacherDisplay(entry.teacherCode, displayMode, teacherMapping.list);
         const pemCode = entry.isPemulihan ? resolveCellPemulihanTeacher(entry, guruPemulihanCode) : '';
         const pemTag = entry.isPemulihan
-          ? `\n${entry.subjectCode.toUpperCase() === 'MT' ? 'PMT' : 'PBM'}${
+          ? `\n${resolvePemulihanTagFromSubject(entry.subjectCode, entry.pemulihanSubjectCode).code}${
               pemCode ? ` (${resolveTeacherDisplay(pemCode, displayMode, teacherMapping.list)})` : ''
             }`
           : '';
         cell.value = (tLabel ? `${entry.subjectCode}\n${tLabel}` : entry.subjectCode) + pemTag;
         cell.font = { bold: true, size: 8.5 };
-        if (grade === 1 && ['W1', 'W2', 'W3', 'W4'].includes(slotId || '')) {
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF9C3' } };
-        } else if (slotId === 'PKAR') {
+        if (grade === 1 && slotId === 'W5') {
           cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
+        } else if (slotId === 'MEMBACA') {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEEF2FF' } };
         } else if (entry.isPemulihan) {
           cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFECFDF5' } };
         }
@@ -375,15 +363,16 @@ export function buildLampiranBTeacherSheet(
 
   const guruPemulihanCode = getDesignatedPemulihanTeacherCode(teacherMapping.list);
   const bundle = buildTeacherOptionAMatrix(schedule, teacher.code, academicYear, guruPemulihanCode);
-  const totalCols = 13; // Day col + 12 Option A columns
+  const totalCols = 14; // Day col + 13 Option A columns (MEMBACA + W1..W5 + REHAT + W6..W11)
 
   ws.columns = [
     { width: 13 }, // Hari
-    { width: 15.5 }, // W1
-    { width: 15.5 }, // W2
-    { width: 15.5 }, // W3
-    { width: 15.5 }, // W4
-    { width: 15.5 }, // W5 / PKAR
+    { width: 14 }, // PAGI 07:00-07:15
+    { width: 14.5 }, // W1
+    { width: 14.5 }, // W2
+    { width: 14.5 }, // W3
+    { width: 14.5 }, // W4
+    { width: 16 }, // W5 (T1: Klinik+PKAR)
     { width: 6.5 }, // REHAT
     { width: 13 }, // W6
     { width: 13 }, // W7
@@ -448,24 +437,10 @@ export function buildLampiranBTeacherSheet(
       cell.value = `REHAT\n${col.displayTime}`;
       cell.font = { bold: true, size: 8.5, color: { argb: 'FF000000' } };
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFB8CCE4' } };
-    } else if (col.t1ShiftedTime) {
-      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFCCFFCC' } };
-      cell.value = {
-        richText: [
-          {
-            text: `${col.headerLabel}\n`,
-            font: { bold: true, size: 9, color: { argb: 'FF000000' } },
-          },
-          {
-            text: `${col.displayTime}\n`,
-            font: { bold: true, size: 8.5, color: { argb: 'FFCC00CC' } },
-          },
-          {
-            text: col.t1ShiftedTime,
-            font: { bold: true, size: 7.5, color: { argb: 'FF0F766E' } },
-          },
-        ],
-      };
+    } else if (col.isMorningFixed) {
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE0E7FF' } };
+      cell.value = `${col.headerLabel}\n${col.displayTime}`;
+      cell.font = { bold: true, size: 8.5, color: { argb: 'FF1E1B4B' } };
     } else {
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFCCFFCC' } };
       cell.value = `${col.headerLabel}\n${col.displayTime}`;
@@ -515,82 +490,56 @@ export function buildLampiranBTeacherSheet(
         return;
       }
 
-      // 1. Year 1 PKAR (Col 5): soft green #DCFCE7 + PKAR (T.1) + 09:30-09:45 (+0.5 Waktu)
+      // 1. Morning Duty 07:00-07:15 (MEMBACA / KEROHANIAN, 0 waktu)
+      if (entry.isMorningDuty) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFCCFBF1' } };
+        cell.value = {
+          richText: [
+            {
+              text: `${entry.subjectCode}\n`,
+              font: { bold: true, size: 9, color: { argb: 'FF0F766E' } },
+            },
+            {
+              text: `${entry.gradeLabel || `T.${entry.grade}`}\n`,
+              font: { bold: true, size: 9, color: { argb: 'FF000000' } },
+            },
+            {
+              text: '0 waktu (Pagi)',
+              font: { bold: true, size: 7.5, color: { argb: 'FF0F766E' } },
+            },
+          ],
+        };
+        return;
+      }
+
+      // 2. Year 1 W5 (Klinik 15m + PKAR 15m): soft green #DCFCE7
       if (entry.isPKAR) {
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
         cell.value = {
           richText: [
             {
-              text: 'PKAR (T.1)\n',
-              font: { bold: true, size: 10, color: { argb: 'FF000000' } },
+              text: `${entry.subjectCode || 'Klinik+PKAR'} ${entry.gradeLabel || '(T.1)'}\n`,
+              font: { bold: true, size: 9.5, color: { argb: 'FF000000' } },
             },
             {
-              text: '09:30-09:45 (+0.5 Waktu)',
-              font: { bold: true, size: 8, color: { argb: 'FF15803D' } },
+              text: '09:15-09:45 (0.5w Klinik + 0.5w PKAR)',
+              font: { bold: true, size: 7.5, color: { argb: 'FF15803D' } },
             },
           ],
         };
         return;
       }
 
-      // 2. Year 1 Morning (Cols 1..4): soft amber #FEF9C3 + <SUBJECT> (T.1) + [HH:MM-HH:MM]
-      const badgeLine = entry.membacaLabel || 'MEMBACA T.1 [07:15-07:30]';
-      if (entry.isYear1Morning) {
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF9C3' } };
-        const runs: ExcelJS.RichText[] = [];
-        if (entry.hasMembacaT1) {
-          runs.push({
-            text: `${badgeLine}\n`,
-            font: { bold: true, size: 7, color: { argb: 'FF0F766E' } },
-          });
-        }
-        runs.push({
-          text: `${entry.subjectCode} (T.1)\n`,
-          font: { bold: true, size: 10, color: { argb: 'FF000000' } },
-        });
-        runs.push({
-          text: entry.year1ClockBracket || `[${entry.time}]`,
-          font: { bold: true, size: 8, color: { argb: 'FFB45309' } },
-        });
-        cell.value = { richText: runs };
-        return;
-      }
-
-      // 3. Regular Tahun 2-6 or synchronized post-recess lesson (White background, or soft emerald #ECFDF5 for PBM/PMT Pemulihan)
+      // 3. Regular lesson (White background, or soft emerald #ECFDF5 for Klinik / Pemulihan)
       cell.fill = {
         type: 'pattern',
         pattern: 'solid',
         fgColor: { argb: entry.isPemulihanSlot ? 'FFECFDF5' : 'FFFFFFFF' },
       };
-      if (entry.hasMembacaT1 && entry.subjectCode) {
-        cell.value = {
-          richText: [
-            {
-              text: `${badgeLine}\n`,
-              font: { bold: true, size: 7, color: { argb: 'FF0F766E' } },
-            },
-            {
-              text: `${entry.subjectCode}\n${entry.gradeLabel || `T.${entry.grade}`}`,
-              font: { bold: true, size: 10, color: { argb: 'FF000000' } },
-            },
-          ],
-        };
-      } else if (entry.hasMembacaT1) {
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFCCFBF1' } };
-        cell.value = {
-          richText: [
-            {
-              text: badgeLine.replace(' [', '\n['),
-              font: { bold: true, size: 8, color: { argb: 'FF0F766E' } },
-            },
-          ],
-        };
-      } else {
-        cell.value = `${entry.subjectCode}\n${entry.gradeLabel || `T.${entry.grade}`}${
-          entry.isPemulihanSlot ? '\nPEMULIHAN' : ''
-        }`;
-        cell.font = { bold: true, size: 9.5, color: { argb: 'FF000000' } };
-      }
+      cell.value = `${entry.subjectCode}\n${entry.gradeLabel || `T.${entry.grade}`}${
+        entry.isPemulihanSlot ? '\nKLINIK / PEMULIHAN' : ''
+      }`;
+      cell.font = { bold: true, size: 9.5, color: { argb: 'FF000000' } };
     });
   });
 
@@ -671,10 +620,10 @@ export function buildLampiranBTeacherSheet(
 
   // Signatures on right side next to analysis
   const sigRow = analysisHeaderRow + 1;
-  ws.mergeCells(sigRow, 10, sigRow, 13);
+  ws.mergeCells(sigRow, 10, sigRow, totalCols);
   ws.getCell(sigRow, 10).value = `Tandatangan Guru: ${teacher.name}`;
   ws.getCell(sigRow, 10).font = { size: 9, bold: true };
-  ws.mergeCells(sigRow + 2, 10, sigRow + 2, 13);
+  ws.mergeCells(sigRow + 2, 10, sigRow + 2, totalCols);
   ws.getCell(sigRow + 2, 10).value = 'Disahkan oleh: Guru Besar / PK Pentadbiran';
   ws.getCell(sigRow + 2, 10).font = { size: 9, bold: true };
 
@@ -752,7 +701,7 @@ export function buildLampiranAClassSheet(
   ws.getCell(3, midCol + 1).border = { bottom: { style: 'dotted', color: { argb: 'FF000000' } } };
 
   ws.mergeCells(4, 1, 4, midCol);
-  ws.getCell(4, 1).value = `KURIKULUM : ${isT1Shifted ? 'KP2027 (Tahun 1)' : 'KSSR SEMAKAN'}`;
+  ws.getCell(4, 1).value = `KURIKULUM : ${isT1Shifted ? 'KP2027 (Tahun 1 · 44 Teras + 5 Klinik/PKAR)' : 'KSSR SEMAKAN'}`;
   ws.getCell(4, 1).font = { size: 10, bold: true };
   ws.getCell(4, 1).border = { bottom: { style: 'dotted', color: { argb: 'FF000000' } } };
 
@@ -778,20 +727,24 @@ export function buildLampiranAClassSheet(
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFB8CCE4' } };
     } else {
       let headerLabel = s.label;
-      if (s.slotId === 'MEMBACA' && grade === 1) {
+      if (s.slotId === 'MEMBACA') {
         const codes = Array.from(
           new Set(
-            DAYS_OF_WEEK.map((d) => schedule[1]?.[d]?.['MEMBACA']?.subjectCode?.trim().toUpperCase()).filter(
+            DAYS_OF_WEEK.map((d) => schedule[grade]?.[d]?.['MEMBACA']?.subjectCode?.trim().toUpperCase()).filter(
               (c): c is string => Boolean(c)
             )
           )
         );
         if (codes.length === 1) headerLabel = codes[0];
-        else if (codes.length > 1) headerLabel = 'PROG. PAGI';
+        else headerLabel = 'MEMBACA / KEROHANIAN';
       }
       cell.value = `${headerLabel}\n${s.startTime}-${s.endTime}`;
       cell.font = { bold: true, size: 9, color: { argb: 'FF000000' } };
-      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFCCFFCC' } };
+      cell.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: s.slotId === 'MEMBACA' ? 'FFE0E7FF' : 'FFCCFFCC' },
+      };
     }
   });
 
@@ -848,17 +801,17 @@ export function buildLampiranAClassSheet(
           : resolveTeacherDisplay(entry.teacherCode, displayMode, teacherMapping.list);
       const pemCode = entry.isPemulihan ? resolveCellPemulihanTeacher(entry, guruPemulihanCode) : '';
       const pemTag = entry.isPemulihan
-        ? `\n${entry.subjectCode.toUpperCase() === 'MT' ? 'PMT' : 'PBM'}${
+        ? `\n${resolvePemulihanTagFromSubject(entry.subjectCode, entry.pemulihanSubjectCode).code}${
             pemCode ? ` (${resolveTeacherDisplay(pemCode, displayMode, teacherMapping.list)})` : ''
           }`
         : '';
       cell.value = (tDisplay ? `${entry.subjectCode}\n${tDisplay}` : entry.subjectCode) + pemTag;
       cell.font = { bold: true, size: 9.5, color: { argb: 'FF000000' } };
 
-      if (matchedSlot.slotId === 'PKAR') {
+      if (grade === 1 && matchedSlot.slotId === 'W5') {
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
-      } else if (isT1Shifted && ['W1', 'W2', 'W3', 'W4'].includes(matchedSlot.slotId)) {
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF9C3' } };
+      } else if (matchedSlot.slotId === 'MEMBACA') {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEEF2FF' } };
       } else if (entry.isPemulihan) {
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFECFDF5' } };
       } else if (matchedSlot.slotId === 'TASMIK' && entry.teacherCode?.trim()) {

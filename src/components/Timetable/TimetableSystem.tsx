@@ -343,9 +343,33 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
                     });
                   });
 
-                  autoPairPKARInGrid(repairedGrid);
+                  autoPairPKARInGrid(repairedGrid, selectedYear, resolvedMatrix);
                   loadedGrid = repairedGrid;
+                } else {
+                  autoPairPKARInGrid(loadedGrid, selectedYear, resolvedMatrix);
                 }
+
+                // Ensure 07:00-07:15 Program Membaca (Mon-Thu) & Kelas Kerohanian (Fri) exist across T1-T6 with 0 period count
+                [1, 2, 3, 4, 5, 6].forEach((grade) => {
+                  if (!loadedGrid[grade]) loadedGrid[grade] = {} as any;
+                  DAYS_OF_WEEK.forEach((day) => {
+                    if (!loadedGrid[grade][day]) loadedGrid[grade][day] = {};
+                    const existingMemb = loadedGrid[grade][day]['MEMBACA'];
+                    if (!existingMemb) {
+                      loadedGrid[grade][day]['MEMBACA'] = {
+                        subjectId: 'membaca',
+                        subjectCode: day === 'JUMAAT' ? 'KEROHANIAN' : 'MEMBACA',
+                        subjectName: day === 'JUMAAT' ? 'Kelas Kerohanian' : 'Program Membaca',
+                        teacherCode: '',
+                        teacherName: 'Klik untuk pilih guru',
+                        periodLength: 0,
+                        isManualSlot: true,
+                      };
+                    } else if ((existingMemb.periodLength ?? 0) !== 0) {
+                      existingMemb.periodLength = 0;
+                    }
+                  });
+                });
 
                 hydrateSchedulePemulihanLinks(loadedGrid, loadedPemCode);
                 let detectedClashes = detectScheduleClashes(loadedGrid, selectedYear, loadedPemCode);
@@ -628,19 +652,26 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
       let grid = generated.grid;
       const unplaced = generated.unplaced;
 
-      // Preserve user-customized Tahun 1 07:15-07:30 morning program (e.g., renamed to Program Agama / 1-3 teachers)
-      DAYS_OF_WEEK.forEach((day) => {
-        const prevMemb = schedule[1]?.[day]?.['MEMBACA'];
-        if (
-          prevMemb &&
-          (prevMemb.teacherCode?.trim() ||
-            prevMemb.subjectCode !== 'MEMBACA' ||
-            (prevMemb.subjectName && prevMemb.subjectName !== 'Program Membaca'))
-        ) {
-          if (!grid[1]) grid[1] = {} as any;
-          if (!grid[1][day]) grid[1][day] = {};
-          grid[1][day]['MEMBACA'] = JSON.parse(JSON.stringify(prevMemb));
-        }
+      // Preserve user-customized 07:00-07:15 Program Membaca / Kelas Kerohanian across all grades T1-T6
+      [1, 2, 3, 4, 5, 6].forEach((grade) => {
+        DAYS_OF_WEEK.forEach((day) => {
+          const prevMemb = schedule[grade]?.[day]?.['MEMBACA'];
+          if (
+            prevMemb &&
+            (prevMemb.teacherCode?.trim() ||
+              (prevMemb.subjectCode !== 'MEMBACA' && prevMemb.subjectCode !== 'KEROHANIAN') ||
+              (prevMemb.subjectName &&
+                prevMemb.subjectName !== 'Program Membaca' &&
+                prevMemb.subjectName !== 'Kelas Kerohanian'))
+          ) {
+            if (!grid[grade]) grid[grade] = {} as any;
+            if (!grid[grade][day]) grid[grade][day] = {};
+            grid[grade][day]['MEMBACA'] = {
+              ...JSON.parse(JSON.stringify(prevMemb)),
+              periodLength: 0,
+            };
+          }
+        });
       });
 
       // Preserve manually placed TASMIK cells (including custom slots if dragged to another slot/day)

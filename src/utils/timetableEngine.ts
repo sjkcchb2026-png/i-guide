@@ -118,38 +118,36 @@ export function isPKARSubject(code?: string, name?: string): boolean {
 // 1A. 每日正课节数配置与特色项目配置 (KP2027 & KSSR)
 // --------------------------------------------------------------------------
 // 1. 根据星期与年级 (level: 1~6) 动态返回正课节数与放学后 Tasmik 专属格位置
-export function getDayPeriodConfig(day: string, classLevel: number = 2, academicYear: string = '2027') {
-  const isKP2027Year1 = !academicYear || parseInt(academicYear, 10) >= 2027;
-  const isT1 = classLevel === 1 && isKP2027Year1;
+export function getDayPeriodConfig(day: string, classLevel: number = 2, _academicYear: string = '2027') {
   const isUpperPrimary = classLevel >= 4; // 四年级至六年级 (Tahun 4 - 6)
 
   switch (day.toUpperCase()) {
     case 'ISNIN':
     case 'SELASA':
       return {
-        teachingPeriods: isT1 ? 10 : 11,
-        preRecessPeriod: isT1 ? 4 : 5,
-        tasmikManualPeriod: isT1 ? 11 : 12,
+        teachingPeriods: 11,
+        preRecessPeriod: 5,
+        tasmikManualPeriod: 12,
       };
     case 'RABU':
     case 'KHAMIS':
       return {
-        teachingPeriods: isT1 ? 9 : 10,
-        preRecessPeriod: isT1 ? 4 : 5,
-        tasmikManualPeriod: isT1 ? 10 : 11,
+        teachingPeriods: 10,
+        preRecessPeriod: 5,
+        tasmikManualPeriod: 11,
       };
     case 'JUMAAT':
       return {
-        // 星期五：一年级 7 节课，二至三年级 7 节课，四至六年级 8 节课
+        // 星期五：一至三年级 7 节课，四至六年级 8 节课
         teachingPeriods: isUpperPrimary ? 8 : 7,
-        preRecessPeriod: isT1 ? 4 : 5,
-        tasmikManualPeriod: isT1 ? 8 : (isUpperPrimary ? 9 : 8),
+        preRecessPeriod: 5,
+        tasmikManualPeriod: isUpperPrimary ? 9 : 8,
       };
     default:
       return {
-        teachingPeriods: isT1 ? 9 : 10,
-        preRecessPeriod: isT1 ? 4 : 5,
-        tasmikManualPeriod: isT1 ? 10 : 11,
+        teachingPeriods: 10,
+        preRecessPeriod: 5,
+        tasmikManualPeriod: 11,
       };
   }
 }
@@ -164,17 +162,22 @@ export function getDayScheduleBounds(day: string, classLevel: number, academicYe
   };
 }
 
-// 自动排课队列彻底过滤掉 TASMIK 与 Program Membaca（留作纯手动编排）
+// 自动排课队列彻底过滤掉 TASMIK、Program Membaca/Kerohanian 与 Klinik/PKAR
 export function filterAutoSchedulableAssignments(assignments: any[]) {
   return assignments.filter((asg) => {
     const code = String(asg.canonicalSubjectCode || asg.subjectCode || '').toUpperCase();
-    // TASMIK、MEMBACA、以及自动跟随下课前老师的 PKAR 均不进入常规抢格队列
-    return code !== 'TASMIK' && code !== 'MEMBACA' && !code.startsWith('PKAR');
+    return (
+      code !== 'TASMIK' &&
+      code !== 'MEMBACA' &&
+      code !== 'KEROHANIAN' &&
+      !code.startsWith('PKAR') &&
+      !code.startsWith('KLI')
+    );
   });
 }
 
 const MAJOR_LANGUAGES = new Set(['BC', 'BM', 'BI']);
-const EXCLUDED_DAILY_SUBJECT_CODES = new Set(['PN', 'MEMBACA', 'PKAR', 'TASMIK', 'TAS']);
+const EXCLUDED_DAILY_SUBJECT_CODES = new Set(['PN', 'MEMBACA', 'KEROHANIAN', 'PKAR', 'TASMIK', 'TAS']);
 
 // 1. 按低年级 (Tahap 1: 最多4科) 与高年级 (Tahap 2: 最多6科) 返回每日科目数上限
 export function getMaxSubjectsPerDay(classLevel: number): number {
@@ -345,11 +348,11 @@ export function hasThreeConsecutiveSameSubject(
  */
 export function doesPositionGroupCrossRecess(
   positions: number[],
-  classLevel: number,
+  _classLevel: number,
   preRecessSlotCountOverride?: number
 ): boolean {
   if (!positions || positions.length <= 1) return false;
-  const preRecessCount = preRecessSlotCountOverride ?? (classLevel === 1 ? 4 : 5);
+  const preRecessCount = preRecessSlotCountOverride ?? 5;
   let hasPre = false;
   let hasPost = false;
   for (const pos of positions) {
@@ -361,7 +364,7 @@ export function doesPositionGroupCrossRecess(
 
 /**
  * 硬性限制：教师在同半天（Rehat 09:45–10:15 之前或之后）连续授课节数绝对上限为 4 节（严禁达到 >= 5 节）。
- * 自动排除 PN / TASMIK / MEMBACA / PKAR，仅统计正规连续教学时间片 (gap <= 15 分钟视为连续)。
+ * 自动排除 PN / TASMIK / MEMBACA / KEROHANIAN / PKAR，仅统计正规连续教学时间片 (gap <= 15 分钟视为连续)。
  */
 export function getMaxConsecutiveTeachingStreakInHalfDay(
   intervals: Array<{ startMinutes: number; endMinutes: number; subjectCode?: string }>
@@ -369,7 +372,14 @@ export function getMaxConsecutiveTeachingStreakInHalfDay(
   const teaching = intervals
     .filter((i) => {
       const sc = (i.subjectCode || '').trim().toUpperCase();
-      return sc !== 'PN' && sc !== 'TASMIK' && sc !== 'TAS' && sc !== 'MEMBACA' && !sc.startsWith('PKAR');
+      return (
+        sc !== 'PN' &&
+        sc !== 'TASMIK' &&
+        sc !== 'TAS' &&
+        sc !== 'MEMBACA' &&
+        sc !== 'KEROHANIAN' &&
+        !sc.startsWith('PKAR')
+      );
     })
     .sort((a, b) => a.startMinutes - b.startMinutes);
 
@@ -408,7 +418,14 @@ export function wouldTeacherExceedFourConsecutivePeriods(
   candidateSubjectCode: string
 ): boolean {
   const sc = (candidateSubjectCode || '').trim().toUpperCase();
-  if (sc === 'PN' || sc === 'TASMIK' || sc === 'TAS' || sc === 'MEMBACA' || sc.startsWith('PKAR')) {
+  if (
+    sc === 'PN' ||
+    sc === 'TASMIK' ||
+    sc === 'TAS' ||
+    sc === 'MEMBACA' ||
+    sc === 'KEROHANIAN' ||
+    sc.startsWith('PKAR')
+  ) {
     return false;
   }
   const combined = [
@@ -802,25 +819,31 @@ export function resolveClassLevel(cls: { level?: number; className?: string; cla
   return match ? parseInt(match[1], 10) : 1;
 }
 
-// 3. 一年级 07:15 - 07:30 Program Membaca 固定留空（供后续手动点击指派老师）
+// 3. 全校一至六年级 07:00 - 07:15 Program Membaca (周一至四) / Kelas Kerohanian (周五) 固定时段（0 节工作量）
 export function seedYear1ProgramMembaca(classes: any[], days: string[], lessons: any[]) {
-  const year1Classes = classes.filter((c) => resolveClassLevel(c) === 1);
-  year1Classes.forEach((cls) => {
+  classes.forEach((cls) => {
     days.forEach((day) => {
-      // 避免重复生成
-      if (lessons.some((l) => l.day === day && l.classId === cls.classId && (l.periodNumber === 0 || l.subjectCode === 'MEMBACA'))) {
+      if (
+        lessons.some(
+          (l) =>
+            l.day === day &&
+            l.classId === cls.classId &&
+            (l.periodNumber === 0 || l.subjectCode === 'MEMBACA' || l.subjectCode === 'KEROHANIAN')
+        )
+      ) {
         return;
       }
+      const isFri = String(day).toUpperCase() === 'JUMAAT';
       lessons.push({
         id: `membaca_${cls.classId}_${day}`,
         day,
-        periodNumber: 0, // 07:15 - 07:30 晨读独立格
-        timeSlotLabel: '07:15 - 07:30',
+        periodNumber: 0,
+        timeSlotLabel: '07:00 - 07:15',
         classId: cls.classId,
         className: cls.className,
-        subjectCode: 'MEMBACA',
-        subjectName: 'Program Membaca',
-        teacherId: '', // 默认放空，由管理员手动点击指派
+        subjectCode: isFri ? 'KEROHANIAN' : 'MEMBACA',
+        subjectName: isFri ? 'Kelas Kerohanian' : 'Program Membaca',
+        teacherId: '',
         teacherName: 'Klik untuk pilih guru',
         isManualSlot: true,
         countsAsClassPeriod: false,
@@ -877,71 +900,14 @@ export function seedManualTasmikSlots(classes: any[], days: string[], lessons: a
   });
 }
 
-// 5. 自动将每日 PKAR (0.5 节) 绑定给“下课前那一节”的进班老师，并自动计入 +0.5 节工作量
+// 5. 统一作息方案中，一年级 W5 (09:15 - 09:45) 已锁定为 Klinik (15m) + PKAR (15m) 双拼格，不再在 P4 后生成 4.5 节 PKAR
 export function autoPairPKARWithPreRecessTeacher(
   lessons: any[],
-  days: string[],
-  incTeacherWorkload: (teacherId: string, day: string, delta: number) => void,
-  academicYear: string = '2027'
+  _days: string[],
+  _incTeacherWorkload: (teacherId: string, day: string, delta: number) => void,
+  _academicYear: string = '2027'
 ) {
-  // 先清除旧的自动 PKAR 记录，确保拖拽调课后也能实时重新绑定
-  const filteredLessons = lessons.filter((l) => !l.isAutoPKAR);
-  const isKP2027Year1 = !academicYear || parseInt(academicYear, 10) >= 2027;
-  if (!isKP2027Year1) {
-    return filteredLessons;
-  }
-
-  days.forEach((day) => {
-    const { preRecessPeriod } = getDayPeriodConfig(day, 1, academicYear);
-
-    // 找出所有一年级班级在当天下课前那一节的正课 (PKAR 只有一年级。二到六年级没有。)
-    // 一年级下课前最后一节正课是第 4 节 (09:00 - 09:30)，紧接 09:30 - 09:45 PKAR，09:45 下课
-    const isYear1Lesson = (l: any) =>
-      l.classLevel === 1 ||
-      (typeof l.className === 'string' && (l.className.includes('1') || l.className.toUpperCase().includes('TAHUN 1'))) ||
-      (typeof l.classId === 'string' && l.classId.includes('1'));
-
-    const preRecessLessons = filteredLessons.filter(
-      (l) =>
-        l.day === day &&
-        isYear1Lesson(l) &&
-        l.periodNumber === preRecessPeriod &&
-        !l.isPemulihan &&
-        l.countsAsClassPeriod
-    );
-
-    // 每个一年级班级仅绑定一次第 4 节教师
-    const pairedClasses = new Set<string>();
-    preRecessLessons.forEach((preLesson) => {
-        if (pairedClasses.has(preLesson.classId)) return;
-        if (!preLesson.teacherId || preLesson.teacherId.startsWith('ALL_TEACHERS')) return;
-
-        pairedClasses.add(preLesson.classId);
-
-        // 自动为该班生成绑定下课前老师的 PKAR (0.5 节)
-        filteredLessons.push({
-          id: `pkar_${preLesson.classId}_${day}`,
-          day,
-          periodNumber: 4.5, // 09:30 - 09:45 (下课前 15 分钟)
-          classId: preLesson.classId,
-          className: preLesson.className,
-          subjectCode: 'PKAR',
-          subjectName: 'Program Pembentukan Karakter (15 Min)',
-          teacherId: preLesson.teacherId,
-          teacherName: preLesson.teacherName,
-          isAutoPKAR: true,
-          linkedPreRecessLessonId: preLesson.id,
-          fractionalPeriod: 0.5,
-          countsAsClassPeriod: true,
-          countsAsTeacherPeriod: true, // 自动计入该老师 +0.5 节工作量
-        });
-
-        // 累加该老师当天的排课节数 (+0.5)
-        incTeacherWorkload(preLesson.teacherId, day, 0.5);
-      });
-  });
-
-  return filteredLessons;
+  return lessons.filter((l) => !(l.isAutoPKAR && l.periodNumber === 4.5));
 }
 
 // --------------------------------------------------------------------------

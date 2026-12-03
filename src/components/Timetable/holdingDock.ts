@@ -84,7 +84,23 @@ export function computeUnscheduledLessons(
   const pmRow = matrixData.find((r) => (r.subjectCode || '').toUpperCase() === 'PM');
   const paiRow = matrixData.find((r) => (r.subjectCode || '').toUpperCase() === 'PAI');
   const amRow = matrixData.find((r) => (r.subjectCode || '').toUpperCase() === 'AM');
-  const handledCodes = new Set(['PN', 'PM', 'PAI', 'AM', 'TASMIK', 'TAS', 'MEMBACA']);
+  const handledCodes = new Set([
+    'PN',
+    'PM',
+    'PAI',
+    'AM',
+    'TASMIK',
+    'TAS',
+    'MEMBACA',
+    'KEROHANIAN',
+    'KLIBM',
+    'KLIBI',
+    'KLIMT',
+    'KLISN',
+    'KLIBC',
+    'KLINIK',
+    'PKAR',
+  ]);
 
   for (let grade = 1; grade <= 6; grade++) {
     const expectedList: ExpectedSubjectSpec[] = [];
@@ -140,7 +156,7 @@ export function computeUnscheduledLessons(
     // 3. All remaining regular subjects
     for (const row of matrixData) {
       const code = (row.subjectCode || '').toUpperCase().trim();
-      if (!code || handledCodes.has(code) || code.startsWith('PKAR')) continue;
+      if (!code || handledCodes.has(code) || code.startsWith('PKAR') || code.startsWith('KLI')) continue;
       const count = Number(row.periods?.[grade] || 0);
       if (count <= 0) continue;
 
@@ -162,13 +178,27 @@ export function computeUnscheduledLessons(
     for (const day of DAYS_OF_WEEK) {
       const slots = getGradeDaySlots(grade, day, academicYear);
       for (const s of slots) {
-        if (s.isRecess || s.slotId === 'PKAR' || s.slotId === 'MEMBACA' || s.slotId === 'TASMIK') {
+        if (
+          s.isRecess ||
+          s.slotId === 'PKAR' ||
+          s.slotId === 'MEMBACA' ||
+          s.slotId === 'TASMIK' ||
+          (grade === 1 && s.slotId === 'W5')
+        ) {
           continue;
         }
         const cell = schedule[grade]?.[day]?.[s.slotId];
         if (!cell || !cell.subjectCode) continue;
         const code = cell.subjectCode.toUpperCase().trim();
-        if (!code || code === 'PN' || code === 'MEMBACA' || code === 'TASMIK' || code.startsWith('PKAR')) {
+        if (
+          !code ||
+          code === 'PN' ||
+          code === 'MEMBACA' ||
+          code === 'KEROHANIAN' ||
+          code === 'TASMIK' ||
+          code.startsWith('PKAR') ||
+          code.startsWith('KLI')
+        ) {
           continue;
         }
         scheduledCounts.set(code, (scheduledCounts.get(code) || 0) + 1);
@@ -285,7 +315,7 @@ export function evaluateSlotDropRadar(
 ): SlotRadarStatus {
   if (
     targetSlotId === 'REHAT' ||
-    targetSlotId === 'PKAR' ||
+    (targetGrade === 1 && targetSlotId === 'W5') ||
     (targetDay === 'SELASA' && targetSlotId === 'W1')
   ) {
     return {
@@ -293,7 +323,7 @@ export function evaluateSlotDropRadar(
       locked: true,
       hasTeacherClash: false,
       workloadExceeded: false,
-      reason: 'Slot dikunci (REHAT / PN / PKAR)',
+      reason: 'Slot dikunci (REHAT / PN / T1 Klinik+PKAR)',
     };
   }
 
@@ -321,27 +351,18 @@ export function evaluateSlotDropRadar(
     };
   }
 
-  if (targetSlotId === 'MEMBACA' && targetGrade !== 1) {
-    return {
-      valid: false,
-      locked: true,
-      hasTeacherClash: false,
-      workloadExceeded: false,
-      reason: 'Program Pagi (07:15–07:30) hanya untuk Tahun 1',
-    };
-  }
-
   if (
     targetSlotId === 'MEMBACA' &&
     candidate.fromSlot?.slotId !== 'MEMBACA' &&
-    candidate.subjectCode.toUpperCase() !== 'MEMBACA'
+    candidate.subjectCode.toUpperCase() !== 'MEMBACA' &&
+    candidate.subjectCode.toUpperCase() !== 'KEROHANIAN'
   ) {
     return {
       valid: false,
       locked: true,
       hasTeacherClash: false,
       workloadExceeded: false,
-      reason: 'Slot 07:15–07:30 khusus untuk Program Pagi (Membaca / Agama)',
+      reason: 'Slot 07:00–07:15 khusus untuk Program Membaca / Kelas Kerohanian',
     };
   }
 
@@ -426,7 +447,7 @@ export function evaluateSlotDropRadar(
           teacherCode: candidate.teacherCode,
           secondaryTeacherCode: candidate.secondaryTeacherCode,
           isCoTeaching: candidate.isCoTeaching,
-          periodLength: targetSlotId === 'MEMBACA' ? 0.5 : 1,
+          periodLength: targetSlotId === 'MEMBACA' ? 0 : 1,
         };
     simGrid[candidate.fromSlot.grade][candidate.fromSlot.day][candidate.fromSlot.slotId] =
       existingTargetCell;
@@ -438,7 +459,7 @@ export function evaluateSlotDropRadar(
       teacherCode: candidate.teacherCode,
       secondaryTeacherCode: candidate.secondaryTeacherCode,
       isCoTeaching: candidate.isCoTeaching,
-      periodLength: targetSlotId === 'MEMBACA' ? 0.5 : 1,
+      periodLength: targetSlotId === 'MEMBACA' ? 0 : 1,
       isManualSlot:
         targetSlotId === 'TASMIK' ||
         targetSlotId === 'MEMBACA' ||

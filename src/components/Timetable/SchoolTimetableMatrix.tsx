@@ -245,46 +245,6 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
         secondaryTeachers: emptyTeachers(),
       },
       {
-        id: 'pkar_1',
-        category: 'KP2027_ONLY',
-        subjectName: 'PROGRAM PEMBENTUKAN KARAKTER (ISNIN)',
-        subjectCode: 'PKAR_1',
-        periods: { 1: kp(1) ? 0.5 : 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 },
-        teachers: emptyTeachers(),
-      },
-      {
-        id: 'pkar_2',
-        category: 'KP2027_ONLY',
-        subjectName: 'PROGRAM PEMBENTUKAN KARAKTER (SELASA)',
-        subjectCode: 'PKAR_2',
-        periods: { 1: kp(1) ? 0.5 : 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 },
-        teachers: emptyTeachers(),
-      },
-      {
-        id: 'pkar_3',
-        category: 'KP2027_ONLY',
-        subjectName: 'PROGRAM PEMBENTUKAN KARAKTER (RABU)',
-        subjectCode: 'PKAR_3',
-        periods: { 1: kp(1) ? 0.5 : 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 },
-        teachers: emptyTeachers(),
-      },
-      {
-        id: 'pkar_4',
-        category: 'KP2027_ONLY',
-        subjectName: 'PROGRAM PEMBENTUKAN KARAKTER (KHAMIS)',
-        subjectCode: 'PKAR_4',
-        periods: { 1: kp(1) ? 0.5 : 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 },
-        teachers: emptyTeachers(),
-      },
-      {
-        id: 'pkar_5',
-        category: 'KP2027_ONLY',
-        subjectName: 'PROGRAM PEMBENTUKAN KARAKTER (JUMAAT)',
-        subjectCode: 'PKAR_5',
-        periods: { 1: kp(1) ? 0.5 : 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 },
-        teachers: emptyTeachers(),
-      },
-      {
         id: 'esd',
         category: 'KP2027_ONLY',
         subjectName: 'EKSPLORASI SENI DAN DUNIA (TAHAP II)',
@@ -416,52 +376,42 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
       },
       {
         id: 'klibm',
-        category: 'KSSR_LEGACY',
-        subjectName: 'KLINIK BM',
+        category: 'COMMON',
+        subjectName: 'KLINIK BM (T.1: W5 + PKAR)',
         subjectCode: 'KLIBM',
-        periods: {
-          1: kp(1) ? 0 : 1,
-          2: kp(2) ? 0 : 1,
-          3: 0, 4: 0, 5: 0, 6: 0,
-        },
+        periods: { 1: 1, 2: 0.5, 3: 0.5, 4: 0, 5: 0, 6: 0 },
         teachers: emptyTeachers(),
       },
       {
         id: 'klibi',
-        category: 'KSSR_LEGACY',
-        subjectName: 'KLINIK BI',
+        category: 'COMMON',
+        subjectName: 'KLINIK BI (T.1: W5 + PKAR)',
         subjectCode: 'KLIBI',
-        periods: {
-          1: kp(1) ? 0 : 1,
-          2: kp(2) ? 0 : 1,
-          3: kp(3) ? 0 : 1,
-          4: 0, 5: 0, 6: 0,
-        },
-        teachers: emptyTeachers(),
-      },
-      {
-        id: 'klibc',
-        category: 'KSSR_LEGACY',
-        subjectName: 'KLINIK BC',
-        subjectCode: 'KLIBC',
-        periods: {
-          1: kp(1) ? 0 : 1,
-          2: kp(2) ? 0 : 1,
-          3: kp(3) ? 0 : 1,
-          4: 0, 5: 0, 6: 0,
-        },
+        periods: { 1: 1, 2: 0.5, 3: 0.5, 4: 0, 5: 0, 6: 0 },
         teachers: emptyTeachers(),
       },
       {
         id: 'klimt',
-        category: 'KSSR_LEGACY',
-        subjectName: 'KLINIK MT',
+        category: 'COMMON',
+        subjectName: 'KLINIK MT (T.1: W5 + PKAR)',
         subjectCode: 'KLIMT',
-        periods: {
-          1: 0, 2: 0,
-          3: kp(3) ? 0 : 1,
-          4: 0, 5: 0, 6: 0,
-        },
+        periods: { 1: 1, 2: 0.5, 3: 0.5, 4: 0, 5: 0, 6: 0 },
+        teachers: emptyTeachers(),
+      },
+      {
+        id: 'klisn',
+        category: 'COMMON',
+        subjectName: 'KLINIK SN (T.1: W5 + PKAR)',
+        subjectCode: 'KLISN',
+        periods: { 1: 1, 2: 0.5, 3: 0.5, 4: 0, 5: 0, 6: 0 },
+        teachers: emptyTeachers(),
+      },
+      {
+        id: 'klibc',
+        category: 'COMMON',
+        subjectName: 'KLINIK BC (T.1: W5 + PKAR)',
+        subjectCode: 'KLIBC',
+        periods: { 1: 1, 2: 0.5, 3: 0.5, 4: 0, 5: 0, 6: 0 },
         teachers: emptyTeachers(),
       },
     ];
@@ -514,24 +464,36 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
           const data = matrixDocSnap.data();
           if (data.matrixData && Array.isArray(data.matrixData) && isMounted) {
             let rows: SubjectAllocationRow[] = data.matrixData;
-            const hasLegacyPkar = rows.some((r) => r.subjectCode.toUpperCase() === 'PKAR');
-            const hasSplitPkar = rows.some((r) => r.subjectCode.toUpperCase().startsWith('PKAR_'));
-            if (hasLegacyPkar && !hasSplitPkar) {
-              const legacyRow = rows.find((r) => r.subjectCode.toUpperCase() === 'PKAR');
-              const preset = buildPresetRows(selectedYear);
-              const pkarPresetRows = preset.filter((r) => r.subjectCode.toUpperCase().startsWith('PKAR_'));
-              if (legacyRow?.teachers) {
-                pkarPresetRows.forEach((pr) => {
-                  pr.teachers = { ...legacyRow.teachers };
-                });
+            const preset = buildPresetRows(selectedYear);
+            const legacyPkarTeachers = rows
+              .filter((r) => r.subjectCode.toUpperCase().startsWith('PKAR'))
+              .map((r) => r.teachers?.[1]?.trim())
+              .filter(Boolean);
+            // Strip legacy PKAR* rows (now auto-linked from Tahun 1 Klinik W5 09:15–09:45)
+            rows = rows.filter((r) => !r.subjectCode.toUpperCase().startsWith('PKAR'));
+            // Ensure all 5 Klinik subjects exist for T1-T3
+            const klinikCodes = ['KLIBM', 'KLIBI', 'KLIMT', 'KLISN', 'KLIBC'];
+            klinikCodes.forEach((kCode, kIdx) => {
+              const existingIdx = rows.findIndex((r) => r.subjectCode.toUpperCase() === kCode);
+              if (existingIdx < 0) {
+                const presetK = preset.find((r) => r.subjectCode.toUpperCase() === kCode);
+                if (presetK) {
+                  const seeded = { ...presetK, periods: { ...presetK.periods }, teachers: { ...presetK.teachers } };
+                  if (!seeded.teachers[1] && legacyPkarTeachers[kIdx]) {
+                    seeded.teachers[1] = legacyPkarTeachers[kIdx]!;
+                  }
+                  rows.push(seeded);
+                }
+              } else {
+                const existing = rows[existingIdx];
+                if (!existing.periods?.[1] || existing.periods[1] <= 0) {
+                  rows[existingIdx] = {
+                    ...existing,
+                    periods: { ...existing.periods, 1: 1, 2: existing.periods?.[2] ?? 0.5, 3: existing.periods?.[3] ?? 0.5 },
+                  };
+                }
               }
-              const idx = rows.findIndex((r) => r.subjectCode.toUpperCase() === 'PKAR');
-              rows = [
-                ...rows.slice(0, idx),
-                ...pkarPresetRows,
-                ...rows.slice(idx + 1),
-              ];
-            }
+            });
             if (!hasAnyTeacherAssigned(rows) && isLegacySchool) {
               rows = hydrateMatrixTeachers(rows, selectedYear, true);
             }
@@ -701,42 +663,51 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
     setMatrixData(buildPresetRows(selectedYear));
   };
 
-  // 计算每个年级（T1 - T6）的每周总节数（如 2027年 T1 = 46.5 节，T2-T6 = 50 节）
-  // PAI 与 PM 为同节绑定（Waktu Serentak），不重复累加班级正课节数；TASMIK 为放学后时段
+  // 计算每个年级（T1 - T6）的每周总节数
+  // PAI 与 PM 为同节绑定（Waktu Serentak），TASMIK 为放学后时段，T2–T3 Klinik 附着于正课，Tahun 1 Klinik (W5) 计 1 格 (0.5 Klinik + 0.5 PKAR)
   const gradeTotalPeriods = useMemo(() => {
     const totals: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 };
     matrixData.forEach((row) => {
       const code = (row.subjectCode || '').toUpperCase();
-      if (code === 'PAI' || code === 'TASMIK') return;
+      if (code === 'PAI' || code === 'TASMIK' || code === 'MEMBACA' || code.startsWith('PKAR')) return;
 
+      const isKlinik = code.startsWith('KLI');
       [1, 2, 3, 4, 5, 6].forEach((g) => {
-        totals[g] += Number(row.periods[g] || 0);
+        const p = Number(row.periods[g] || 0);
+        if (isKlinik) {
+          if (g === 1 && p > 0) {
+            // Tahun 1 W5 (09:15–09:45) = 1 slot (0.5 Klinik + 0.5 PKAR)
+            totals[1] += 1;
+          }
+          return;
+        }
+        totals[g] += p;
       });
     });
     return totals;
   }, [matrixData]);
 
-  // 实时累加每位真实教师的总节数（包含 PN 周会全员在职教师 +1 节，AM 协同教学双师，以及所有执教科目）
+  // 实时累加每位真实教师的总节数（包含 PN 周会全员 +1 节，Tahun 1 W5 Klinik+PKAR 自动绑定 +1.0 节，AM 双师，T2-T3 Klinik 辅助）
   const teacherWorkloads = useMemo(() => {
     const loads: Record<string, number> = {};
-    // 规则 1: 全员教师参与周二周会 (PN Period 1)，所有在职教师自动 +1 节工作量
     dynamicTeacherMapping.list.forEach((t) => {
-      loads[t.code] = 1;
+      loads[t.code] = 1; // PN 周会全员 +1 节
     });
 
     matrixData.forEach((row) => {
       const code = (row.subjectCode || '').toUpperCase();
-      // PN 周会已通过上述统一计入全员教师，避免重复累加
-      if (code === 'PN') return;
+      if (code === 'PN' || code === 'MEMBACA' || code.startsWith('PKAR')) return;
 
+      const isKlinik = code.startsWith('KLI');
       [1, 2, 3, 4, 5, 6].forEach((grade) => {
         const tCode = row.teachers[grade];
         const pCount = Number(row.periods[grade] || 0);
         if (tCode && pCount > 0) {
-          loads[tCode] = (loads[tCode] || 0) + pCount;
+          // Tahun 1 W5: Klinik (0.5) + auto-linked PKAR (0.5) = 1.0 waktu
+          const effectiveLoad = isKlinik && grade === 1 ? 1 : pCount;
+          loads[tCode] = (loads[tCode] || 0) + effectiveLoad;
         }
 
-        // 协同教学 Co-Teacher (Guru 2 / Bersama) 同样计入全额执教节数 (+3 节)
         const secCode = row.secondaryTeachers?.[grade];
         if (secCode && pCount > 0) {
           loads[secCode] = (loads[secCode] || 0) + pCount;
@@ -803,8 +774,11 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
             Matriks Agihan Mengajar (Sesi {selectedYear})
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Jadual Waktu Akademik Penuh (Isnin–Selasa 11 waktu, Rabu–Khamis 10 waktu, Jumaat 7 waktu [T1–T3] / 8 waktu [T4–T6]):{' '}
-            <strong className="text-emerald-400">T1: 49 waktu (+2.5 PKAR) | T2–T3: 49 waktu | T4–T6: 50 waktu</strong>. Slot Tasmik adalah pascawaktu sekolah (100% manual).
+            Jadual Seragam T.1–T.6 (07:00–07:15 Membaca/Kerohanian · W1–W5 07:15–09:45 · Rehat 09:45–10:15 · W6–W11 10:15–13:15):{' '}
+            <strong className="text-emerald-400">
+              T1: 44 Teras + 5 W5 (Klinik+PKAR) = 49 | T2–T3: 49 waktu | T4–T6: 50 waktu
+            </strong>
+            . Pilih 5 guru Klinik T.1 (KLIBM, KLIBI, KLIMT, KLISN, KLIBC) — PKAR W5 dipasangkan automatik!
           </p>
         </div>
 
@@ -923,6 +897,8 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
               <tbody className="divide-y divide-slate-800 font-mono">
                 {matrixData
                   .filter((row) => {
+                    const code = (row.subjectCode || '').toUpperCase();
+                    if (code.startsWith('PKAR') || code === 'MEMBACA' || code === 'KEROHANIAN') return false;
                     // 隐藏全校 1-6 年级节数都为 0 的未启用过渡科目（保持表格清爽）
                     const hasAnyActivePeriod = [1, 2, 3, 4, 5, 6].some((g) => (row.periods[g] || 0) > 0);
                     return hasAnyActivePeriod || row.category !== 'KP2027_ONLY';
@@ -1166,13 +1142,15 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
                       }`}
                     >
                       <div className="font-mono text-sm">
-                        {gradeTotalPeriods[g]} Waktu {g === 1 ? ' (+2.5 PKAR)' : ''}
+                        {gradeTotalPeriods[g]} Waktu {g === 1 ? '(44+5 W5 Klinik/PKAR)' : ''}
                       </div>
                       <div className="text-[10px] font-sans text-slate-300 font-bold mt-0.5">
-                        Sasaran: {g === 1 ? '45 (+2.5 PKAR)' : g <= 3 ? '49' : '50'} Waktu
+                        Sasaran: {g <= 3 ? '49' : '50'} Waktu
                       </div>
                       <div className="text-[9px] font-sans text-slate-500 font-normal">
-                        (Tasmik: Slot Khas Pascawaktu)
+                        {g === 1
+                          ? 'W5 = 2.5 Klinik + 2.5 PKAR (Auto)'
+                          : '(Tasmik: Pascawaktu · 07:00 Membaca)'}
                       </div>
                     </td>
                   ))}

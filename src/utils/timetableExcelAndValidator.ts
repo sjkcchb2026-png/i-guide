@@ -14,11 +14,11 @@ import {
 } from './lampiranData';
 
 /**
- * Standard School Bell Timings (SKAS 3.1.3.1):
- * Waktu 1–5: 07:10 – 09:40 (30m each: 07:10-07:40, 07:40-08:10, 08:10-08:40, 08:40-09:10, 09:10-09:40)
- * Rehat: 09:40 – 10:10
- * Waktu 6–10: 10:10 – 12:40 (30m each: 10:10-10:40, 10:40-11:10, 11:10-11:40, 11:40-12:10, 12:10-12:40)
- * Waktu 11 (Klinik): 12:40 – 13:10
+ * Standard School Bell Timings (SKAS 3.1.3.1 Unified T.1–T.6):
+ * Pagi (07:00 – 07:15): Program Membaca (Isnin–Khamis) / Kelas Kerohanian (Jumaat)
+ * Waktu 1–5 (07:15 – 09:45): 30m each (W1 07:15-07:45 .. W5 09:15-09:45; T.1 W5 = Klinik 15m + PKAR 15m)
+ * Rehat: 09:45 – 10:15
+ * Waktu 6–11: 10:15 – 13:15 (Isnin/Selasa hingga W11 13:15; Rabu/Khamis hingga W10 12:45 + TASMIK; Jumaat T1–3 hingga W7 11:15 / T4–6 hingga W8 11:45)
  */
 export const STANDARD_BELL_TIMINGS: Array<{
   slotId: string;
@@ -27,19 +27,21 @@ export const STANDARD_BELL_TIMINGS: Array<{
   timeRange: string;
   isRecess?: boolean;
   isKlinik?: boolean;
+  isMorningFixed?: boolean;
 }> = [
-  { slotId: 'W1', periodNum: 1, label: 'Waktu 1', timeRange: '07:10 - 07:40' },
-  { slotId: 'W2', periodNum: 2, label: 'Waktu 2', timeRange: '07:40 - 08:10' },
-  { slotId: 'W3', periodNum: 3, label: 'Waktu 3', timeRange: '08:10 - 08:40' },
-  { slotId: 'W4', periodNum: 4, label: 'Waktu 4', timeRange: '08:40 - 09:10' },
-  { slotId: 'W5', periodNum: 5, label: 'Waktu 5', timeRange: '09:10 - 09:40' },
-  { slotId: 'REHAT', label: 'REHAT', timeRange: '09:40 - 10:10', isRecess: true },
-  { slotId: 'W6', periodNum: 6, label: 'Waktu 6', timeRange: '10:10 - 10:40' },
-  { slotId: 'W7', periodNum: 7, label: 'Waktu 7', timeRange: '10:40 - 11:10' },
-  { slotId: 'W8', periodNum: 8, label: 'Waktu 8', timeRange: '11:10 - 11:40' },
-  { slotId: 'W9', periodNum: 9, label: 'Waktu 9', timeRange: '11:40 - 12:10' },
-  { slotId: 'W10', periodNum: 10, label: 'Waktu 10', timeRange: '12:10 - 12:40' },
-  { slotId: 'W11', periodNum: 11, label: 'Waktu 11 (Klinik)', timeRange: '12:40 - 13:10', isKlinik: true },
+  { slotId: 'MEMBACA', label: 'Membaca / Kerohanian', timeRange: '07:00 - 07:15', isMorningFixed: true },
+  { slotId: 'W1', periodNum: 1, label: 'Waktu 1', timeRange: '07:15 - 07:45' },
+  { slotId: 'W2', periodNum: 2, label: 'Waktu 2', timeRange: '07:45 - 08:15' },
+  { slotId: 'W3', periodNum: 3, label: 'Waktu 3', timeRange: '08:15 - 08:45' },
+  { slotId: 'W4', periodNum: 4, label: 'Waktu 4', timeRange: '08:45 - 09:15' },
+  { slotId: 'W5', periodNum: 5, label: 'Waktu 5', timeRange: '09:15 - 09:45' },
+  { slotId: 'REHAT', label: 'REHAT', timeRange: '09:45 - 10:15', isRecess: true },
+  { slotId: 'W6', periodNum: 6, label: 'Waktu 6', timeRange: '10:15 - 10:45' },
+  { slotId: 'W7', periodNum: 7, label: 'Waktu 7', timeRange: '10:45 - 11:15' },
+  { slotId: 'W8', periodNum: 8, label: 'Waktu 8', timeRange: '11:15 - 11:45' },
+  { slotId: 'W9', periodNum: 9, label: 'Waktu 9', timeRange: '11:45 - 12:15' },
+  { slotId: 'W10', periodNum: 10, label: 'Waktu 10', timeRange: '12:15 - 12:45' },
+  { slotId: 'W11', periodNum: 11, label: 'Waktu 11', timeRange: '12:45 - 13:15' },
 ];
 
 export interface ConsecutiveValidationIssue {
@@ -75,7 +77,7 @@ export interface ConsecutiveFatigueAuditResult {
     Array<{
       teacherCode: string;
       teacherName: string;
-      session: 'Waktu 1–5 (07:10–09:40)' | 'Waktu 6–10 (10:10–12:40)';
+      session: 'Waktu 1–5 (07:15–09:45)' | 'Waktu 6–11 (10:15–13:15)';
       slots: Array<{ slotId: string; grade: number; subjectCode: string }>;
     }>
   >;
@@ -86,16 +88,16 @@ export interface ConsecutiveFatigueAuditResult {
 }
 
 const PRE_REHAT_SLOTS = ['W1', 'W2', 'W3', 'W4', 'W5'];
-const POST_REHAT_SLOTS = ['W6', 'W7', 'W8', 'W9', 'W10'];
+const POST_REHAT_SLOTS = ['W6', 'W7', 'W8', 'W9', 'W10', 'W11'];
 
 /**
  * Runs the SKAS 3.1.3.1 Consecutive & Anti-Fatigue Validator on the Master Timetable:
  * 1) Science (SN / AM): When a class has 5 weekly periods of SN or AM, checks if it is distributed
  *    as 2 periods + 3 periods, and verifies that any 3-period block is strictly contiguous within
- *    the same half-day (never split across Rehat 09:40-10:10).
+ *    the same half-day (never split across Rehat 09:45-10:15).
  * 2) Bahasa Cina (BC): Verifies that all 3-period BC combinations are contiguous and not split across Rehat.
  * 3) Consecutive 5 Periods Warning: Highlights any teacher who teaches 5 consecutive periods in
- *    Waktu 1–5 (07:10–09:40) or Waktu 6–10 (10:10–12:40) in the official timetable (Note: temporary relief does not trigger this block).
+ *    Waktu 1–5 (07:15–09:45) or Waktu 6–11 (10:15–13:15) in the official timetable (Note: temporary relief does not trigger this block).
  */
 export function validateScheduleConsecutiveAndFatigue(
   schedule: ScheduleGrid,
@@ -134,7 +136,7 @@ export function validateScheduleConsecutiveAndFatigue(
         const cell = schedule[grade]?.[day]?.[gs.slotId];
         if (!cell || !cell.subjectCode) return;
         const sCode = cell.subjectCode.trim().toUpperCase();
-        if (sCode === 'PN' || sCode === 'TASMIK' || sCode === 'TAS' || sCode === 'MEMBACA') return;
+        if (sCode === 'PN' || sCode === 'TASMIK' || sCode === 'TAS' || sCode === 'MEMBACA' || sCode === 'KEROHANIAN') return;
         const arr = subSlotsMap.get(sCode) || [];
         arr.push({ slotId: gs.slotId, isPre: gs.endMinutes <= 585, regIdx });
         subSlotsMap.set(sCode, arr);
@@ -380,7 +382,14 @@ export function validateScheduleConsecutiveAndFatigue(
         const cell = schedule[grade]?.[day]?.[gs.slotId];
         if (!cell || !cell.subjectCode) return;
         const upperSubj = cell.subjectCode.trim().toUpperCase();
-        if (upperSubj === 'PN' || upperSubj === 'TASMIK' || upperSubj === 'TAS' || upperSubj === 'MEMBACA' || upperSubj.startsWith('PKAR')) {
+        if (
+          upperSubj === 'PN' ||
+          upperSubj === 'TASMIK' ||
+          upperSubj === 'TAS' ||
+          upperSubj === 'MEMBACA' ||
+          upperSubj === 'KEROHANIAN' ||
+          upperSubj.startsWith('PKAR')
+        ) {
           return;
         }
         const codes = [
@@ -414,7 +423,7 @@ export function validateScheduleConsecutiveAndFatigue(
         consecutiveFiveTeachersByDay[day].push({
           teacherCode,
           teacherName: tName,
-          session: 'Waktu 1–5 (07:10–09:40)',
+          session: 'Waktu 1–5 (07:15–09:45)',
           slots: preChain.map((s) => ({ slotId: s.slotId, grade: s.grade, subjectCode: s.subjectCode })),
         });
         consecutiveFiveWarnings.push({
@@ -441,7 +450,7 @@ export function validateScheduleConsecutiveAndFatigue(
         consecutiveFiveTeachersByDay[day].push({
           teacherCode,
           teacherName: tName,
-          session: 'Waktu 6–10 (10:10–12:40)',
+          session: 'Waktu 6–11 (10:15–13:15)',
           slots: postChain.map((s) => ({ slotId: s.slotId, grade: s.grade, subjectCode: s.subjectCode })),
         });
         consecutiveFiveWarnings.push({
@@ -550,16 +559,23 @@ function classifyHeaderSlotColumn(rawHeader: string): string | null {
   const upper = rawHeader.replace(/\s+/g, ' ').trim().toUpperCase();
   if (!upper) return null;
 
-  if (upper.includes('REHAT') || upper.includes('休息') || upper.includes('09:40 - 10:10') || upper.includes('09:40-10:10') || upper.includes('09:45 - 10:15')) {
+  if (upper.includes('REHAT') || upper.includes('休息') || upper.includes('09:40 - 10:10') || upper.includes('09:40-10:10') || upper.includes('09:45 - 10:15') || upper.includes('09:45-10:15')) {
     return 'REHAT';
   }
-  if (upper.includes('MEMBACA') || upper.includes('PROG. PAGI') || upper.includes('PROGRAM PAGI')) {
+  if (
+    upper.includes('MEMBACA') ||
+    upper.includes('KEROHANIAN') ||
+    upper.includes('PROG. PAGI') ||
+    upper.includes('PROGRAM PAGI') ||
+    upper.includes('PAGI (07:00)') ||
+    upper.includes('07:00')
+  ) {
     return 'MEMBACA';
   }
   if (upper.includes('PKAR') && !upper.includes('W5')) {
     return 'PKAR';
   }
-  if (upper.includes('KLINIK') || /\bW(?:AKTU)?\s*11\b/.test(upper) || upper.includes('12:40') || upper.includes('12.40')) {
+  if (/\bW(?:AKTU)?\s*11\b/.test(upper) || upper.includes('12:40') || upper.includes('12.40') || upper.includes('12:45')) {
     return 'W11';
   }
   if (upper.includes('TASMIK') && !/\bW(?:AKTU)?\s*\d+\b/.test(upper)) {
@@ -572,7 +588,7 @@ function classifyHeaderSlotColumn(rawHeader: string): string | null {
     return `W${wMatch[1]}`;
   }
 
-  // Clock time matching fallback for school Excel sheets using 07:10-09:40 / 10:10-12:40 / 12:40-13:10
+  // Clock time matching fallback (unified 07:15-09:45 / 10:15-13:15 + legacy 07:10)
   if (upper.includes('07:10') || upper.includes('7:10') || upper.includes('07.10') || upper.includes('07:15')) return 'W1';
   if (upper.includes('07:40') || upper.includes('7:40') || upper.includes('07.40') || upper.includes('07:45')) return 'W2';
   if (upper.includes('08:10') || upper.includes('8:10') || upper.includes('08.10') || upper.includes('08:15')) return 'W3';
@@ -611,12 +627,14 @@ const KNOWN_SUBJECT_CODES = new Set([
   'PM/PAI',
   'PKAR',
   'MEMBACA',
+  'KEROHANIAN',
   'TASMIK',
   'KLINIK',
   'KLIBM',
   'KLIBI',
   'KLIBC',
   'KLIMT',
+  'KLISN',
   'PBM',
   'PMT',
 ]);
@@ -728,7 +746,7 @@ function parseTimetableCellContent(
     subjectCode: subjectToken,
     subjectName,
     teacherCode: subjectToken === 'PN' ? '' : resolvedTeacherCode,
-    periodLength: colSlotKey === 'PKAR' || colSlotKey === 'MEMBACA' ? 0.5 : 1,
+    periodLength: colSlotKey === 'MEMBACA' ? 0 : 1,
     ...(hasPemulihan ? { isPemulihan: true } : {}),
     ...(pemulihanTeacherCode ? { pemulihanTeacherCode } : {}),
   };
@@ -738,7 +756,7 @@ function parseTimetableCellContent(
  * Imports a school timetable Excel file (.xlsx) into ScheduleGrid.
  * Supports:
  * - Standard iSEPADU Master Timetable ("Jadual Induk")
- * - School Excel Timetables with Waktu 1–5 (07:10–09:40), Rehat (09:40–10:10), Waktu 6–10 (10:10–12:40), Waktu 11 Klinik (12:40–13:10)
+ * - School Excel Timetables with 07:00–07:15 Pagi, Waktu 1–5 (07:15–09:45), Rehat (09:45–10:15), Waktu 6–11 (10:15–13:15)
  * - Individual Class Timetable sheets ("Lampiran A - Tahun 1..6" or "Tahun 1..6")
  */
 export async function importTimetableFromExcelFile(params: {
@@ -776,26 +794,31 @@ export async function importTimetableFromExcelFile(params: {
   const detectedDaysSet = new Set<DayOfWeek>();
   const warnings: string[] = [];
 
-  const isKP2027T1 = !academicYear || parseInt(academicYear, 10) >= 2027;
-
   const mapColumnSlotToGradeSlotId = (
     grade: number,
     colSlot: string,
     day: DayOfWeek
   ): string | null => {
     if (colSlot === 'REHAT') return null;
-    if (colSlot === 'MEMBACA') return grade === 1 && isKP2027T1 ? 'MEMBACA' : null;
-    if (colSlot === 'PKAR') return grade === 1 && isKP2027T1 ? 'PKAR' : null;
-    if (colSlot === 'W1' || colSlot === 'W2' || colSlot === 'W3' || colSlot === 'W4') return colSlot;
-    if (colSlot === 'W5') return grade === 1 && isKP2027T1 ? 'PKAR' : 'W5';
-    if (colSlot === 'W6') return grade === 1 && isKP2027T1 ? 'W5' : 'W6';
-    if (colSlot === 'W7') return grade === 1 && isKP2027T1 ? 'W6' : 'W7';
-    if (colSlot === 'W8') return grade === 1 && isKP2027T1 ? 'W7' : 'W8';
-    if (colSlot === 'W9') return grade === 1 && isKP2027T1 ? 'W8' : 'W9';
-    if (colSlot === 'W10') return grade === 1 && isKP2027T1 ? 'W9' : 'W10';
+    if (colSlot === 'MEMBACA') return 'MEMBACA';
+    if (colSlot === 'PKAR') return grade === 1 ? 'W5' : null;
+    if (['W1', 'W2', 'W3', 'W4', 'W5', 'W6', 'W7'].includes(colSlot)) return colSlot;
+    if (colSlot === 'W8') {
+      if (day === 'JUMAAT' && grade <= 3) return 'TASMIK';
+      return 'W8';
+    }
+    if (colSlot === 'W9') {
+      if (day === 'JUMAAT') return grade >= 4 ? 'TASMIK' : null;
+      return 'W9';
+    }
+    if (colSlot === 'W10') {
+      if (day === 'JUMAAT') return null;
+      return 'W10';
+    }
     if (colSlot === 'W11') {
+      if (day === 'JUMAAT') return null;
       if (day === 'RABU' || day === 'KHAMIS') return 'TASMIK';
-      return grade === 1 && isKP2027T1 ? 'W10' : 'W11';
+      return 'W11';
     }
     if (colSlot === 'TASMIK') return 'TASMIK';
     return colSlot;
@@ -920,7 +943,7 @@ export async function importTimetableFromExcelFile(params: {
 
   if (importedCellsCount === 0) {
     warnings.push(
-      'Tiada petak subjek dikesan. Pastikan fail Excel mempunyai lajur Waktu 1–11 (07:10–13:10) dan baris Tahun 1–6 atau Hari Isnin–Jumaat.'
+      'Tiada petak subjek dikesan. Pastikan fail Excel mempunyai lajur Waktu 1–11 (07:15–13:15) dan baris Tahun 1–6 atau Hari Isnin–Jumaat.'
     );
   }
 
@@ -935,7 +958,7 @@ export async function importTimetableFromExcelFile(params: {
 
 /**
  * Generates and downloads a ready-to-fill School Excel Timetable Template (.xlsx)
- * structured with Waktu 1–5 (07:10–09:40), Rehat (09:40–10:10), Waktu 6–10 (10:10–12:40), and Waktu 11 Klinik (12:40–13:10).
+ * structured with 07:00–07:15 Pagi (Membaca/Kerohanian), Waktu 1–5 (07:15–09:45), Rehat (09:45–10:15), and Waktu 6–11 (10:15–13:15).
  */
 export async function downloadStandardBellExcelTemplate(params: {
   schedule: ScheduleGrid;
@@ -953,22 +976,23 @@ export async function downloadStandardBellExcelTemplate(params: {
   const headers = [
     'KELAS',
     'GURU KELAS',
-    'W1\n07:10 - 07:40',
-    'W2\n07:40 - 08:10',
-    'W3\n08:10 - 08:40',
-    'W4\n08:40 - 09:10',
-    'W5\n09:10 - 09:40',
-    'REHAT\n09:40 - 10:10',
-    'W6\n10:10 - 10:40',
-    'W7\n10:40 - 11:10',
-    'W8\n11:10 - 11:40',
-    'W9\n11:40 - 12:10',
-    'W10\n12:10 - 12:40',
-    'W11 (Klinik)\n12:40 - 13:10',
+    'PAGI\n07:00 - 07:15',
+    'W1\n07:15 - 07:45',
+    'W2\n07:45 - 08:15',
+    'W3\n08:15 - 08:45',
+    'W4\n08:45 - 09:15',
+    'W5\n09:15 - 09:45',
+    'REHAT\n09:45 - 10:15',
+    'W6\n10:15 - 10:45',
+    'W7\n10:45 - 11:15',
+    'W8\n11:15 - 11:45',
+    'W9\n11:45 - 12:15',
+    'W10\n12:15 - 12:45',
+    'W11\n12:45 - 13:15',
   ];
 
   ws.columns = headers.map((_, idx) => ({
-    width: idx === 0 ? 13 : idx === 1 ? 22 : idx === 7 ? 12 : 15,
+    width: idx === 0 ? 13 : idx === 1 ? 22 : idx === 8 ? 12 : 14.5,
   }));
 
   ws.mergeCells(1, 1, 1, headers.length);
@@ -980,14 +1004,13 @@ export async function downloadStandardBellExcelTemplate(params: {
   ws.mergeCells(2, 1, 2, headers.length);
   const sub = ws.getCell(2, 1);
   sub.value =
-    'Waktu 1–5 (07:10–09:40) | Rehat (09:40–10:10) | Waktu 6–10 (10:10–12:40) | Waktu 11 Klinik (12:40–13:10)';
+    'Pagi (07:00–07:15) | Waktu 1–5 (07:15–09:45, T1 W5: Klinik+PKAR) | Rehat (09:45–10:15) | Waktu 6–11 (10:15–13:15)';
   sub.font = { bold: true, size: 10, color: { argb: 'FF1E3A8A' } };
   sub.alignment = { horizontal: 'center', vertical: 'middle' };
 
   let rowCursor = 4;
-  const isKP2027T1 = !academicYear || parseInt(academicYear, 10) >= 2027;
 
-  const slotCols = ['W1', 'W2', 'W3', 'W4', 'W5', 'REHAT', 'W6', 'W7', 'W8', 'W9', 'W10', 'W11'];
+  const slotCols = ['MEMBACA', 'W1', 'W2', 'W3', 'W4', 'W5', 'REHAT', 'W6', 'W7', 'W8', 'W9', 'W10', 'W11'];
 
   DAYS_OF_WEEK.forEach((day) => {
     ws.mergeCells(rowCursor, 1, rowCursor, headers.length);
@@ -1007,7 +1030,7 @@ export async function downloadStandardBellExcelTemplate(params: {
       c.fill = {
         type: 'pattern',
         pattern: 'solid',
-        fgColor: { argb: i === 7 ? 'FFB8CCE4' : i === 13 ? 'FFFEF08A' : 'FFCCFFCC' },
+        fgColor: { argb: i === 2 ? 'FFE0E7FF' : i === 8 ? 'FFB8CCE4' : 'FFCCFFCC' },
       };
     });
     rowCursor++;
@@ -1030,22 +1053,12 @@ export async function downloadStandardBellExcelTemplate(params: {
           return;
         }
         const mappedSlotId =
-          grade === 1 && isKP2027T1
-            ? sc === 'W5'
-              ? 'PKAR'
-              : sc === 'W6'
-              ? 'W5'
-              : sc === 'W7'
-              ? 'W6'
-              : sc === 'W8'
-              ? 'W7'
-              : sc === 'W9'
-              ? 'W8'
-              : sc === 'W10'
-              ? 'W9'
-              : sc === 'W11'
-              ? 'W10'
-              : sc
+          sc === 'W11' && (day === 'RABU' || day === 'KHAMIS')
+            ? 'TASMIK'
+            : sc === 'W8' && day === 'JUMAAT' && grade <= 3
+            ? 'TASMIK'
+            : sc === 'W9' && day === 'JUMAAT' && grade >= 4
+            ? 'TASMIK'
             : sc;
         const item = schedule[grade]?.[day]?.[mappedSlotId];
         if (item && item.subjectCode) {

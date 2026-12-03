@@ -31,11 +31,13 @@ export interface TimetableCell {
   isLocked?: boolean;   // Monday W1 PN or daily 09:30 PKAR
   hasClash?: boolean;   // flagged if teacher double-booked across grades
   clashDetails?: string;
-  isPemulihan?: boolean; // Flagged if Pemulihan (PBM / PMT) attaches to mainstream BM/MT
+  isPemulihan?: boolean; // Flagged if Pemulihan / Klinik (PBM / PBI / PMT / PSN / PBC) attaches to mainstream subject
+  pemulihanSubjectCode?: string; // e.g., KLIBM, KLIBI, KLIMT, KLISN, KLIBC
   pemulihanTeacherCode?: string;
   pemulihanManualOverride?: boolean;
   isManualSlot?: boolean;
   isAutoPKAR?: boolean;
+  klinikSubjectCode?: string; // Tahun 1 W5 Klinik code (KLIBM..KLIBC) paired with PKAR
 }
 
 // Full timetable store: [grade: 1-6][day: DayOfWeek][slotId: string] => TimetableCell
@@ -53,103 +55,67 @@ export interface TimetableClash {
   message: string;
 }
 
+export function isKP2027Year1Active(academicYear?: string): boolean {
+  if (!academicYear) return true;
+  const yr = parseInt(academicYear, 10);
+  return isNaN(yr) || yr >= 2027;
+}
+
 /**
- * Returns slot timing list for a given grade on a specific day
- * Mon/Tue: 11 teaching periods (W1-W5, REHAT, W6-W11) + 1 Tasmik manual slot
- * Wed/Thu: 10 teaching periods (W1-W5, REHAT, W6-W10) + 1 Tasmik manual slot
- * Friday: 7 teaching periods (W1-W4, REHAT, W5-W7) + 1 Tasmik manual slot
- * Year 1 (Tahun 1): Includes dedicated 07:15 - 07:30 Program Membaca morning slot
- * PKAR: 15-minute slot immediately before Recess (auto-paired to pre-recess teacher)
+ * Returns unified clock slot timing list for all grades (1-6) on any day:
+ * - 07:00 - 07:15: Program Membaca (Isnin-Khamis) / Kelas Kerohanian (Jumaat), semua tahun, 0 waktu PdP
+ * - 07:15 - 09:45 (W1-W5): Seragam Tahun 1-6 (Tahun 1 W5 dikunci sebagai Klinik 15m + PKAR 15m)
+ * - 09:45 - 10:15: REHAT seragam Tahun 1-6
+ * - 10:15 - 13:15 (W6-W11): Seragam Tahun 1-6
+ *   * Isnin & Selasa: W6-W11 (tamat 13:15) + TASMIK 13:15-13:45
+ *   * Rabu & Khamis: W6-W10 (tamat 12:45) + TASMIK 12:45-13:15
+ *   * Jumaat: T1-T3 W6-W7 (tamat 11:15) + TASMIK 11:15-11:45 | T4-T6 W6-W8 (tamat 11:45) + TASMIK 11:45-12:15
  */
-export function getGradeDaySlots(grade: number, day: DayOfWeek, academicYear?: string): SlotTimeInfo[] {
-  const isKP2027Year1 = !academicYear || parseInt(academicYear, 10) >= 2027;
-  const isT1 = grade === 1 && isKP2027Year1;
+export function getGradeDaySlots(grade: number, day: DayOfWeek, _academicYear?: string): SlotTimeInfo[] {
+  const isT1 = grade === 1;
+  const isT1To3 = grade >= 1 && grade <= 3;
   const isFriday = day === 'JUMAAT';
   const isMonTue = day === 'ISNIN' || day === 'SELASA';
 
-  const slots: SlotTimeInfo[] = [];
-
-  // ==========================================
-  // TAHUN 1 (KP2027)
-  // 07:15 - 07:30 Program Membaca
-  // 07:30 上课: W1 to W4 (07:30 - 09:30)
-  // 09:30 - 09:45 PKAR (15m / 0.5 waktu)
-  // 09:45 - 10:15 REHAT (下课)
-  // 10:15 onwards: W5 to W11
-  // ==========================================
-  if (isT1) {
-    slots.push(
-      { slotId: 'MEMBACA', label: 'Membaca', startTime: '07:15', endTime: '07:30', startMinutes: 435, endMinutes: 450, isSpecialLocked: true },
-      { slotId: 'W1', label: 'W1', startTime: '07:30', endTime: '08:00', startMinutes: 450, endMinutes: 480 },
-      { slotId: 'W2', label: 'W2', startTime: '08:00', endTime: '08:30', startMinutes: 480, endMinutes: 510 },
-      { slotId: 'W3', label: 'W3', startTime: '08:30', endTime: '09:00', startMinutes: 510, endMinutes: 540 },
-      { slotId: 'W4', label: 'W4', startTime: '09:00', endTime: '09:30', startMinutes: 540, endMinutes: 570 },
-      { slotId: 'PKAR', label: 'PKAR', startTime: '09:30', endTime: '09:45', startMinutes: 570, endMinutes: 585, isSpecialLocked: true },
-      { slotId: 'REHAT', label: 'REHAT', startTime: '09:45', endTime: '10:15', startMinutes: 585, endMinutes: 615, isRecess: true },
-      { slotId: 'W5', label: 'W5', startTime: '10:15', endTime: '10:45', startMinutes: 615, endMinutes: 645 },
-      { slotId: 'W6', label: 'W6', startTime: '10:45', endTime: '11:15', startMinutes: 645, endMinutes: 675 },
-      { slotId: 'W7', label: 'W7', startTime: '11:15', endTime: '11:45', startMinutes: 675, endMinutes: 705 }
-    );
-
-    if (isFriday) {
-      // Jumaat Year 1: 7 regular periods (W1-W7) + Tasmik
-      slots.push({
-        slotId: 'TASMIK',
-        label: 'TASMIK',
-        startTime: '11:45',
-        endTime: '12:15',
-        startMinutes: 705,
-        endMinutes: 735,
-        isSpecialLocked: true,
-      });
-    } else if (isMonTue) {
-      // Isnin & Selasa Year 1: 10 regular periods (W1-W4, W5-W10) + Tasmik (13:15-13:45)
-      slots.push(
-        { slotId: 'W8', label: 'W8', startTime: '11:45', endTime: '12:15', startMinutes: 705, endMinutes: 735 },
-        { slotId: 'W9', label: 'W9', startTime: '12:15', endTime: '12:45', startMinutes: 735, endMinutes: 765 },
-        { slotId: 'W10', label: 'W10', startTime: '12:45', endTime: '13:15', startMinutes: 765, endMinutes: 795 },
-        { slotId: 'TASMIK', label: 'TASMIK', startTime: '13:15', endTime: '13:45', startMinutes: 795, endMinutes: 825, isSpecialLocked: true }
-      );
-    } else {
-      // Rabu & Khamis Year 1: 9 regular periods (W1-W4, W5-W9) + Tasmik (12:45-13:15)
-      slots.push(
-        { slotId: 'W8', label: 'W8', startTime: '11:45', endTime: '12:15', startMinutes: 705, endMinutes: 735 },
-        { slotId: 'W9', label: 'W9', startTime: '12:15', endTime: '12:45', startMinutes: 735, endMinutes: 765 },
-        { slotId: 'TASMIK', label: 'TASMIK', startTime: '12:45', endTime: '13:15', startMinutes: 765, endMinutes: 795, isSpecialLocked: true }
-      );
-    }
-
-    return slots;
-  }
-
-  // ==========================================
-  // TAHUN 2 HINGGA TAHUN 6 (KSSR SEMAKAN)
-  // NO PKAR! (二到六年级没有 PKAR)
-  // NO Program Membaca!
-  // 07:15 上课: W1 to W5 (07:15 - 09:45, 5 × 30m = 150m)
-  // 09:45 - 10:15 REHAT (下课)
-  // 10:15 onwards: W6 to W11
-  // ==========================================
-  slots.push(
+  const slots: SlotTimeInfo[] = [
+    {
+      slotId: 'MEMBACA',
+      label: isFriday ? 'Kerohanian' : 'Membaca',
+      startTime: '07:00',
+      endTime: '07:15',
+      startMinutes: 420,
+      endMinutes: 435,
+      isSpecialLocked: false,
+    },
     { slotId: 'W1', label: 'W1', startTime: '07:15', endTime: '07:45', startMinutes: 435, endMinutes: 465 },
     { slotId: 'W2', label: 'W2', startTime: '07:45', endTime: '08:15', startMinutes: 465, endMinutes: 495 },
     { slotId: 'W3', label: 'W3', startTime: '08:15', endTime: '08:45', startMinutes: 495, endMinutes: 525 },
     { slotId: 'W4', label: 'W4', startTime: '08:45', endTime: '09:15', startMinutes: 525, endMinutes: 555 },
-    { slotId: 'W5', label: 'W5', startTime: '09:15', endTime: '09:45', startMinutes: 555, endMinutes: 585 },
-    { slotId: 'REHAT', label: 'REHAT', startTime: '09:45', endTime: '10:15', startMinutes: 585, endMinutes: 615, isRecess: true },
+    {
+      slotId: 'W5',
+      label: isT1 ? 'Klinik+PKAR' : 'W5',
+      startTime: '09:15',
+      endTime: '09:45',
+      startMinutes: 555,
+      endMinutes: 585,
+      isSpecialLocked: isT1,
+    },
+    {
+      slotId: 'REHAT',
+      label: 'REHAT',
+      startTime: '09:45',
+      endTime: '10:15',
+      startMinutes: 585,
+      endMinutes: 615,
+      isRecess: true,
+      isSpecialLocked: true,
+    },
     { slotId: 'W6', label: 'W6', startTime: '10:15', endTime: '10:45', startMinutes: 615, endMinutes: 645 },
-    { slotId: 'W7', label: 'W7', startTime: '10:45', endTime: '11:15', startMinutes: 645, endMinutes: 675 }
-  );
+    { slotId: 'W7', label: 'W7', startTime: '10:45', endTime: '11:15', startMinutes: 645, endMinutes: 675 },
+  ];
 
   if (isFriday) {
-    if (grade >= 4) {
-      // Tahun 4-6 Jumaat: 8 regular periods (W1-W8) + Tasmik
-      slots.push(
-        { slotId: 'W8', label: 'W8', startTime: '11:15', endTime: '11:45', startMinutes: 675, endMinutes: 705 },
-        { slotId: 'TASMIK', label: 'TASMIK', startTime: '11:45', endTime: '12:15', startMinutes: 705, endMinutes: 735, isSpecialLocked: true }
-      );
-    } else {
-      // Tahun 2-3 Jumaat: 7 regular periods (W1-W7) + Tasmik
+    if (isT1To3) {
       slots.push({
         slotId: 'TASMIK',
         label: 'TASMIK',
@@ -157,35 +123,54 @@ export function getGradeDaySlots(grade: number, day: DayOfWeek, academicYear?: s
         endTime: '11:45',
         startMinutes: 675,
         endMinutes: 705,
-        isSpecialLocked: true,
+        isSpecialLocked: false,
       });
+    } else {
+      slots.push(
+        { slotId: 'W8', label: 'W8', startTime: '11:15', endTime: '11:45', startMinutes: 675, endMinutes: 705 },
+        {
+          slotId: 'TASMIK',
+          label: 'TASMIK',
+          startTime: '11:45',
+          endTime: '12:15',
+          startMinutes: 705,
+          endMinutes: 735,
+          isSpecialLocked: false,
+        }
+      );
     }
-  } else {
-    // Isnin - Khamis: W8, W9, W10
+  } else if (isMonTue) {
     slots.push(
       { slotId: 'W8', label: 'W8', startTime: '11:15', endTime: '11:45', startMinutes: 675, endMinutes: 705 },
       { slotId: 'W9', label: 'W9', startTime: '11:45', endTime: '12:15', startMinutes: 705, endMinutes: 735 },
-      { slotId: 'W10', label: 'W10', startTime: '12:15', endTime: '12:45', startMinutes: 735, endMinutes: 765 }
+      { slotId: 'W10', label: 'W10', startTime: '12:15', endTime: '12:45', startMinutes: 735, endMinutes: 765 },
+      { slotId: 'W11', label: 'W11', startTime: '12:45', endTime: '13:15', startMinutes: 765, endMinutes: 795 },
+      {
+        slotId: 'TASMIK',
+        label: 'TASMIK',
+        startTime: '13:15',
+        endTime: '13:45',
+        startMinutes: 795,
+        endMinutes: 825,
+        isSpecialLocked: false,
+      }
     );
-
-    if (isMonTue) {
-      // Mon/Tue: 11 regular periods (W1-W11) + Tasmik
-      slots.push(
-        { slotId: 'W11', label: 'W11', startTime: '12:45', endTime: '13:15', startMinutes: 765, endMinutes: 795 },
-        { slotId: 'TASMIK', label: 'TASMIK', startTime: '13:15', endTime: '13:45', startMinutes: 795, endMinutes: 825, isSpecialLocked: true }
-      );
-    } else {
-      // Wed/Thu: 10 regular periods (W1-W10) + Tasmik
-      slots.push({
+  } else {
+    // RABU & KHAMIS
+    slots.push(
+      { slotId: 'W8', label: 'W8', startTime: '11:15', endTime: '11:45', startMinutes: 675, endMinutes: 705 },
+      { slotId: 'W9', label: 'W9', startTime: '11:45', endTime: '12:15', startMinutes: 705, endMinutes: 735 },
+      { slotId: 'W10', label: 'W10', startTime: '12:15', endTime: '12:45', startMinutes: 735, endMinutes: 765 },
+      {
         slotId: 'TASMIK',
         label: 'TASMIK',
         startTime: '12:45',
         endTime: '13:15',
         startMinutes: 765,
         endMinutes: 795,
-        isSpecialLocked: true,
-      });
-    }
+        isSpecialLocked: false,
+      }
+    );
   }
 
   return slots;

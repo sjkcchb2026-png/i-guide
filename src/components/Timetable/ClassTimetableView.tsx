@@ -15,6 +15,7 @@ import {
   isKP2027Year1Active,
   parseTeacherCodes,
   resolveCellPemulihanTeacher,
+  resolvePemulihanTagFromSubject,
   resolveTeacherFullDisplay,
   resolveTeacherNameOnly,
 } from '../../utils/lampiranData';
@@ -49,7 +50,7 @@ export const LampiranAPrintableSheet: React.FC<LampiranAPrintableSheetProps> = (
   kemaskiniDate = formatKemaskiniDate(),
   pageBreakClass = '',
 }) => {
-  const isT1Shifted = grade === 1 && isKP2027Year1Active(academicYear);
+  const isKP = grade === 1 && isKP2027Year1Active(academicYear);
   const currentClassTeacher = classTeachers[grade]
     ? resolveTeacherFullDisplay(classTeachers[grade], teacherMapping.list)
     : 'Belum Ditetapkan';
@@ -124,7 +125,7 @@ export const LampiranAPrintableSheet: React.FC<LampiranAPrintableSheetProps> = (
         <div className="border-b border-dotted border-black pb-0.5 flex items-baseline gap-1.5">
           <span className="uppercase shrink-0">KURIKULUM :</span>
           <span className="font-black">
-            {isT1Shifted ? 'KP2027 (Tahun 1 · 46.5 Waktu)' : 'KSSR Semakan'}
+            {isKP ? 'KP2027 (Tahun 1 · 44 Waktu Teras + 5 Klinik/PKAR)' : 'KSSR Semakan'}
           </span>
         </div>
         <div className="border-b border-dotted border-black pb-0.5 flex items-baseline gap-1.5">
@@ -143,16 +144,16 @@ export const LampiranAPrintableSheet: React.FC<LampiranAPrintableSheetProps> = (
               </th>
               {headerSlots.map((s) => {
                 let headerLabel = s.label;
-                if (s.slotId === 'MEMBACA' && grade === 1) {
+                if (s.slotId === 'MEMBACA') {
                   const codes = Array.from(
                     new Set(
-                      DAYS_OF_WEEK.map((d) => schedule[1]?.[d]?.['MEMBACA']?.subjectCode?.trim().toUpperCase()).filter(
+                      DAYS_OF_WEEK.map((d) => schedule[grade]?.[d]?.['MEMBACA']?.subjectCode?.trim().toUpperCase()).filter(
                         (c): c is string => Boolean(c)
                       )
                     )
                   );
                   if (codes.length === 1) headerLabel = codes[0];
-                  else if (codes.length > 1) headerLabel = 'Prog. Pagi';
+                  else headerLabel = 'Membaca / Kerohanian';
                 }
                 return (
                   <th
@@ -218,21 +219,28 @@ export const LampiranAPrintableSheet: React.FC<LampiranAPrintableSheetProps> = (
                     }
 
                     const cell = schedule[grade]?.[day]?.[slot.slotId];
-                    const isBmOrMt =
+                    const isPemulihanEligible = Boolean(
                       cell &&
-                      (cell.subjectCode.toUpperCase() === 'BM' ||
-                        cell.subjectCode.toUpperCase() === 'MT');
+                        ['BM', 'BI', 'MT', 'SN', 'AM', 'EST', 'BC'].includes(
+                          cell.subjectCode.toUpperCase()
+                        )
+                    );
 
                     const handleCellClick = () => {
-                      if (isBmOrMt && onUpdateSchedule) {
+                      if (isPemulihanEligible && onUpdateSchedule) {
                         const newSchedule = JSON.parse(JSON.stringify(schedule)) as ScheduleGrid;
                         const target = newSchedule[grade]?.[day]?.[slot.slotId];
                         if (target) {
                           target.isPemulihan = !target.isPemulihan;
-                          if (target.isPemulihan && guruPemulihanCode && !target.pemulihanManualOverride) {
-                            target.pemulihanTeacherCode = guruPemulihanCode;
-                          } else if (!target.isPemulihan) {
+                          if (target.isPemulihan) {
+                            const pemTag = resolvePemulihanTagFromSubject(target.subjectCode);
+                            target.pemulihanSubjectCode = pemTag.code;
+                            if (guruPemulihanCode && !target.pemulihanManualOverride) {
+                              target.pemulihanTeacherCode = guruPemulihanCode;
+                            }
+                          } else {
                             target.pemulihanTeacherCode = '';
+                            target.pemulihanSubjectCode = undefined;
                             target.pemulihanManualOverride = false;
                           }
                           onUpdateSchedule(newSchedule);
@@ -243,12 +251,15 @@ export const LampiranAPrintableSheet: React.FC<LampiranAPrintableSheetProps> = (
                     const pemulihanTeacher = cell?.isPemulihan
                       ? resolveCellPemulihanTeacher(cell, guruPemulihanCode)
                       : '';
+                    const pemTag = cell?.isPemulihan
+                      ? resolvePemulihanTagFromSubject(cell.subjectCode, cell.pemulihanSubjectCode)
+                      : null;
 
                     let cellBg = '#FFFFFF';
-                    if (slot.slotId === 'PKAR') {
+                    if (grade === 1 && slot.slotId === 'W5') {
                       cellBg = '#DCFCE7';
-                    } else if (isT1Shifted && ['W1', 'W2', 'W3', 'W4'].includes(slot.slotId)) {
-                      cellBg = '#FEF9C3';
+                    } else if (slot.slotId === 'MEMBACA') {
+                      cellBg = '#EEF2FF';
                     } else if (cell?.isPemulihan) {
                       cellBg = '#ECFDF5';
                     } else if (slot.slotId === 'TASMIK' && cell?.teacherCode?.trim()) {
@@ -260,13 +271,13 @@ export const LampiranAPrintableSheet: React.FC<LampiranAPrintableSheetProps> = (
                         key={headerSlot.slotId}
                         onClick={handleCellClick}
                         title={
-                          isBmOrMt && onUpdateSchedule
-                            ? 'Klik untuk aktifkan / nyahaktifkan lampiran Pemulihan Khas (PBM / PMT)'
+                          isPemulihanEligible && onUpdateSchedule
+                            ? 'Klik untuk aktifkan / nyahaktifkan lampiran Klinik / Pemulihan (KLIBM / KLIBI / KLIMT / KLISN / KLIBC)'
                             : undefined
                         }
                         style={{ backgroundColor: cellBg }}
                         className={`p-1 align-middle transition ${
-                          isBmOrMt && onUpdateSchedule ? 'cursor-pointer hover:opacity-85' : ''
+                          isPemulihanEligible && onUpdateSchedule ? 'cursor-pointer hover:opacity-85' : ''
                         }`}
                       >
                         {cell ? (
@@ -279,26 +290,32 @@ export const LampiranAPrintableSheet: React.FC<LampiranAPrintableSheetProps> = (
                             </div>
                             {cell.subjectCode !== 'PN' && (
                               <div className="leading-tight">
-                                <div className="text-[9px] font-bold text-blue-800 leading-tight">
-                                  {getTeacherDisplay(cell.teacherCode)}
-                                </div>
-                                <div className="text-[8px] font-semibold text-black leading-tight break-words">
-                                  {resolveTeacherNameOnly(cell.teacherCode, teacherMapping.list)}
-                                </div>
+                                {cell.teacherCode?.trim() ? (
+                                  <>
+                                    <div className="text-[9px] font-bold text-blue-800 leading-tight">
+                                      {getTeacherDisplay(cell.teacherCode)}
+                                    </div>
+                                    <div className="text-[8px] font-semibold text-black leading-tight break-words">
+                                      {resolveTeacherNameOnly(cell.teacherCode, teacherMapping.list)}
+                                    </div>
+                                  </>
+                                ) : slot.slotId === 'MEMBACA' ? (
+                                  <div className="text-[8px] text-slate-400 font-semibold">-</div>
+                                ) : null}
                               </div>
                             )}
-                            {slot.slotId === 'PKAR' && (
+                            {grade === 1 && slot.slotId === 'W5' && (
                               <div
                                 className="text-[7px] font-black leading-tight"
                                 style={{ color: '#15803D' }}
                               >
-                                +0.5w
+                                0.5w Klinik + 0.5w PKAR
                               </div>
                             )}
-                            {cell.isPemulihan && (
+                            {cell.isPemulihan && pemTag && (
                               <div className="pt-0.5">
                                 <span className="inline-block px-1 py-0.2 rounded text-[7px] font-black uppercase bg-emerald-700 text-white">
-                                  {cell.subjectCode.toUpperCase() === 'BM' ? 'PBM' : 'PMT'}
+                                  {pemTag.code}
                                   {pemulihanTeacher ? ` (${getTeacherDisplay(pemulihanTeacher)})` : ''}
                                 </span>
                               </div>
@@ -497,7 +514,7 @@ export const ClassTimetableView: React.FC<ClassTimetableViewProps> = ({
           <p className="text-xs text-slate-400 mt-0.5">
             Guru Kelas: <strong className="text-white">{currentClassTeacher}</strong> · Format:{' '}
             <strong className={isKP ? 'text-emerald-400' : 'text-amber-300'}>
-              {isKP ? 'KP2027 (46.5 Waktu)' : 'KSSR Semakan'}
+              {isKP ? 'KP2027 (Tahun 1 · 44 Teras + 5 Klinik/PKAR)' : 'KSSR Semakan'}
             </strong>
           </p>
         </div>

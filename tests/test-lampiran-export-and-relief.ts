@@ -129,8 +129,8 @@ async function runTests() {
   // ============================================================================
   // TEST 1: Option A Teacher Matrix (Lampiran B)
   // ============================================================================
-  assert.equal(OPTION_A_COLUMNS.length, 12, 'Option A must have exact 12 columns');
-  assert.equal(OPTION_A_COLUMNS[4].t1ShiftedTime, '(T1: PKAR 15m)', 'Col 5 must carry T1 PKAR header');
+  assert.equal(OPTION_A_COLUMNS.length, 13, 'Option A must have exact 13 columns');
+  assert.equal(OPTION_A_COLUMNS[5].isPKARColumn, true, 'W5 column must carry T1 Klinik+PKAR flag');
 
   const lrrBundle = buildTeacherOptionAMatrix(grid, 'LRR', academicYear);
   const isninW1 = lrrBundle.grid.ISNIN.W1;

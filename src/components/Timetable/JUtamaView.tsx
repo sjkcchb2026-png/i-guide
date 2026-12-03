@@ -9,9 +9,9 @@ import {
   formatKemaskiniDate,
   formatPenggalSesi,
   getDesignatedPemulihanTeacherCode,
-  isKP2027Year1Active,
   parseTeacherCodes,
   resolveCellPemulihanTeacher,
+  resolvePemulihanTagFromSubject,
   resolveTeacherFullDisplay,
   resolveTeacherNameOnly,
 } from '../../utils/lampiranData';
@@ -42,7 +42,6 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
   kemaskiniDate = formatKemaskiniDate(),
   pageBreakClass = '',
 }) => {
-  const isT1Shifted = isKP2027Year1Active(academicYear);
   const guruPemulihanCode = getDesignatedPemulihanTeacherCode(teacherMapping.list);
 
   const getTeacherLabel = (code: string) => {
@@ -59,41 +58,41 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
 
   const getMasterHeaderClock = (slot: string, isFri: boolean, isWedThu: boolean) => {
     switch (slot) {
+      case 'MEMBACA':
+        return {
+          title: isFri ? 'Kerohanian' : 'Membaca',
+          time: '07:00 - 07:15',
+          t1Time: '',
+        };
       case 'W1':
         return {
           title: 'W1',
           time: '07:15 - 07:45',
-          t1Time: isT1Shifted ? '(T1: 07:30 - 08:00)' : '',
+          t1Time: '',
         };
       case 'W2':
         return {
           title: 'W2',
           time: '07:45 - 08:15',
-          t1Time: isT1Shifted ? '(T1: 08:00 - 08:30)' : '',
+          t1Time: '',
         };
       case 'W3':
         return {
           title: 'W3',
           time: '08:15 - 08:45',
-          t1Time: isT1Shifted ? '(T1: 08:30 - 09:00)' : '',
+          t1Time: '',
         };
       case 'W4':
         return {
           title: 'W4',
           time: '08:45 - 09:15',
-          t1Time: isT1Shifted ? '(T1: 09:00 - 09:30)' : '',
+          t1Time: '',
         };
       case 'W5':
         return {
           title: 'W5',
           time: '09:15 - 09:45',
-          t1Time: '',
-        };
-      case 'PKAR':
-        return {
-          title: 'PKAR',
-          time: '09:30 - 09:45',
-          t1Time: '(T1: PKAR)',
+          t1Time: 'T1: Klinik+PKAR',
         };
       case 'REHAT':
         return {
@@ -103,49 +102,37 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
         };
       case 'W6':
         return {
-          title: isT1Shifted ? 'W6 (T1:W5)' : 'W6',
+          title: 'W6',
           time: '10:15 - 10:45',
           t1Time: '',
         };
       case 'W7':
         return {
-          title: isT1Shifted ? 'W7 (T1:W6)' : 'W7',
+          title: 'W7',
           time: '10:45 - 11:15',
           t1Time: '',
         };
       case 'W8':
         return {
-          title: isT1Shifted ? 'W8 (T1:W7)' : 'W8',
+          title: isFri ? 'W8 (T1–3 TASMIK)' : 'W8',
           time: '11:15 - 11:45',
           t1Time: '',
         };
       case 'W9':
         return {
-          title: isFri
-            ? isT1Shifted
-              ? 'W9 (T1:W8) (T4–6 TASMIK)'
-              : 'W9 (T4–6 TASMIK)'
-            : isT1Shifted
-            ? 'W9 (T1:W8)'
-            : 'W9',
+          title: isFri ? 'W9 (T4–6 TASMIK)' : 'W9',
           time: '11:45 - 12:15',
           t1Time: '',
         };
       case 'W10':
         return {
-          title: isT1Shifted ? 'W10 (T1:W9)' : 'W10',
+          title: 'W10',
           time: '12:15 - 12:45',
           t1Time: '',
         };
       case 'W11':
         return {
-          title: isWedThu
-            ? isT1Shifted
-              ? 'W11 (T1:W10) (TASMIK)'
-              : 'W11 (TASMIK)'
-            : isT1Shifted
-            ? 'W11 (T1:W10)'
-            : 'W11',
+          title: isWedThu ? 'W11 (TASMIK)' : 'W11',
           time: '12:45 - 13:15',
           t1Time: '',
         };
@@ -187,7 +174,7 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
           JADUAL WAKTU INDUK PERSEKOLAHAN — {formatPenggalSesi(academicYear)}
         </h2>
         <p className="text-[10px] text-slate-700 font-semibold">
-          Isnin & Selasa (T1: 10w / T2-T6: 11w), Rabu & Khamis (T1: 9w / T2-T6: 10w), Jumaat (T1-T3: 7w / T4-T6: 8w) · Rehat: 09:45-10:15
+          Program Pagi: 07:00-07:15 · Isnin &amp; Selasa (T1-T6: 11w), Rabu &amp; Khamis (T1-T6: 10w), Jumaat (T1-T3: 7w / T4-T6: 8w) · Rehat: 09:45-10:15
         </p>
       </div>
 
@@ -198,10 +185,10 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
           const isMonTue = day === 'ISNIN' || day === 'SELASA';
           const isWedThu = day === 'RABU' || day === 'KHAMIS';
           const dayHeaders = isFri
-            ? ['W1', 'W2', 'W3', 'W4', 'W5', 'PKAR', 'REHAT', 'W6', 'W7', 'W8', 'W9']
+            ? ['MEMBACA', 'W1', 'W2', 'W3', 'W4', 'W5', 'REHAT', 'W6', 'W7', 'W8', 'W9']
             : isMonTue
-            ? ['W1', 'W2', 'W3', 'W4', 'W5', 'PKAR', 'REHAT', 'W6', 'W7', 'W8', 'W9', 'W10', 'W11', 'TASMIK']
-            : ['W1', 'W2', 'W3', 'W4', 'W5', 'PKAR', 'REHAT', 'W6', 'W7', 'W8', 'W9', 'W10', 'W11'];
+            ? ['MEMBACA', 'W1', 'W2', 'W3', 'W4', 'W5', 'REHAT', 'W6', 'W7', 'W8', 'W9', 'W10', 'W11', 'TASMIK']
+            : ['MEMBACA', 'W1', 'W2', 'W3', 'W4', 'W5', 'REHAT', 'W6', 'W7', 'W8', 'W9', 'W10', 'W11'];
 
           return (
             <div key={day} className="space-y-1 break-inside-avoid">
@@ -214,7 +201,7 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
                 </span>
                 <span className="text-[10px] text-black font-bold font-mono">
                   {isFri
-                    ? 'Tamat: 11:45 (T1–T3) / 12:15 (W9 T4–T6 Dikhaskan TASMIK 11:45–12:15)'
+                    ? 'Tamat: 11:15 (T1–T3) / 11:45 (T4–T6) · TASMIK selepas tamat'
                     : isMonTue
                     ? 'Tamat: 13:15 (Tasmik 13:15–13:45)'
                     : 'Tamat: 12:45 (W11 Dikhaskan TASMIK 12:45–13:15)'}
@@ -233,12 +220,14 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
                           <th
                             key={slot}
                             className={`p-1 font-black text-black align-middle ${
-                              slot === 'REHAT' ? 'w-11' : slot === 'PKAR' ? 'w-16' : ''
+                              slot === 'REHAT' ? 'w-11' : slot === 'MEMBACA' ? 'w-16' : ''
                             }`}
                             style={
                               slot === 'REHAT'
                                 ? { backgroundColor: '#B8CCE4' }
-                                : slot === 'PKAR' || (isWedThu && slot === 'W11') || (isFri && slot === 'W9')
+                                : slot === 'MEMBACA'
+                                ? { backgroundColor: '#E0E7FF' }
+                                : (isWedThu && slot === 'W11') || (isFri && slot === 'W9')
                                 ? { backgroundColor: '#DCFCE7' }
                                 : undefined
                             }
@@ -296,22 +285,14 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
                             }
 
                             const resolveSlotId = (g: number, sk: string): string | null => {
-                              if (sk === 'PKAR') return g === 1 && isT1Shifted ? 'PKAR' : null;
-                              if (sk === 'W1' || sk === 'W2' || sk === 'W3' || sk === 'W4') return sk;
-                              if (sk === 'W5') return g === 1 && isT1Shifted ? null : 'W5';
-                              if (isWedThu && sk === 'W11') return 'TASMIK';
-                              if (g === 1 && isT1Shifted) {
-                                if (sk === 'W6') return 'W5';
-                                if (sk === 'W7') return 'W6';
-                                if (sk === 'W8') return 'W7';
-                                if (sk === 'W9') return isFri ? 'TASMIK' : 'W8';
-                                if (sk === 'W10') return 'W9';
-                                if (sk === 'W11') return 'W10';
-                                if (sk === 'TASMIK') return isFri ? null : 'TASMIK';
-                                return null;
+                              if (sk === 'MEMBACA') return 'MEMBACA';
+                              if (sk === 'W1' || sk === 'W2' || sk === 'W3' || sk === 'W4' || sk === 'W5' || sk === 'W6' || sk === 'W7') {
+                                return sk;
                               }
-                              if (isFri && sk === 'W8' && g < 4) return 'TASMIK';
+                              if (isWedThu && sk === 'W11') return 'TASMIK';
+                              if (isFri && sk === 'W8') return g < 4 ? 'TASMIK' : 'W8';
                               if (isFri && sk === 'W9') return g >= 4 ? 'TASMIK' : null;
+                              if (sk === 'TASMIK') return isFri ? null : 'TASMIK';
                               return sk;
                             };
 
@@ -319,14 +300,10 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
                             const cell = targetSlotId ? schedule[grade]?.[day]?.[targetSlotId] : null;
 
                             let cellBg = '#FFFFFF';
-                            if (slotKey === 'PKAR' && grade === 1 && isT1Shifted) {
+                            if (slotKey === 'W5' && grade === 1) {
                               cellBg = '#DCFCE7';
-                            } else if (
-                              grade === 1 &&
-                              isT1Shifted &&
-                              ['W1', 'W2', 'W3', 'W4'].includes(targetSlotId || '')
-                            ) {
-                              cellBg = '#FEF9C3';
+                            } else if (slotKey === 'MEMBACA') {
+                              cellBg = '#EEF2FF';
                             } else if (cell?.isPemulihan) {
                               cellBg = '#ECFDF5';
                             }
@@ -334,6 +311,9 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
                             const pemulihanTeacher = cell?.isPemulihan
                               ? resolveCellPemulihanTeacher(cell, guruPemulihanCode)
                               : '';
+                            const pemTag = cell?.isPemulihan
+                              ? resolvePemulihanTagFromSubject(cell.subjectCode, cell.pemulihanSubjectCode)
+                              : null;
 
                             return (
                               <td
@@ -348,20 +328,26 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
                                     </div>
                                     {cell.subjectCode !== 'PN' && (
                                       <div className="leading-tight">
-                                        <div className="text-[9px] text-blue-800 font-bold leading-tight">
-                                          {getTeacherLabel(cell.teacherCode)}
-                                        </div>
-                                        <div className="text-[7.5px] text-slate-800 font-semibold leading-tight break-words">
-                                          {resolveTeacherNameOnly(cell.teacherCode, teacherMapping.list)}
-                                        </div>
+                                        {cell.teacherCode?.trim() ? (
+                                          <>
+                                            <div className="text-[9px] text-blue-800 font-bold leading-tight">
+                                              {getTeacherLabel(cell.teacherCode)}
+                                            </div>
+                                            <div className="text-[7.5px] text-slate-800 font-semibold leading-tight break-words">
+                                              {resolveTeacherNameOnly(cell.teacherCode, teacherMapping.list)}
+                                            </div>
+                                          </>
+                                        ) : targetSlotId === 'MEMBACA' ? (
+                                          <div className="text-[7.5px] text-slate-400 font-semibold">-</div>
+                                        ) : null}
                                       </div>
                                     )}
-                                    {cell.isPemulihan && (
+                                    {cell.isPemulihan && pemTag && (
                                       <div
                                         className="text-[7.5px] font-black leading-tight"
                                         style={{ color: '#047857' }}
                                       >
-                                        {cell.subjectCode.toUpperCase() === 'MT' ? 'PMT' : 'PBM'}
+                                        {pemTag.code}
                                         {pemulihanTeacher ? ` (${getTeacherLabel(pemulihanTeacher)})` : ''}
                                       </div>
                                     )}

@@ -8,9 +8,9 @@ import {
 import {
   TeacherDirectoryEntry,
   getDesignatedPemulihanTeacherCode,
-  isKP2027Year1Active,
   parseTeacherCodes,
   resolveCellPemulihanTeacher,
+  resolvePemulihanTagFromSubject,
 } from './lampiranData';
 import { generateTeacherShortCode } from '../constants/officialRoster';
 import { PrasekolahTimetableDoc } from './prasekolahTimetable';
@@ -378,28 +378,29 @@ export const NO_RELIEF_AUTO_SUBJECTS = new Set([
   'KLIBI',
   'KLIBC',
   'KLIMT',
+  'KLISN',
   'TASMIK',
   'MEMBACA',
+  'KEROHANIAN',
   'PKAR',
 ]);
 
 export function classifySubjectReliefPolicy(
   subjectCode: string,
-  slotId?: string
+  _slotId?: string
 ): 'CORE_RELIEF' | 'PJ_MERGE' | 'TIADA_GANTI' {
   const upperSubj = (subjectCode || '').trim().toUpperCase();
-  const upperSlot = (slotId || '').trim().toUpperCase();
 
   // PJ -> Gabung Kelas (合班上课，免派代)
   if (upperSubj === 'PJ') {
     return 'PJ_MERGE';
   }
 
-  // Waktu 11 Klinik (12:40-13:10) or any KLINIK subject -> Tiada Ganti
+  // Any KLINIK / PKAR / morning duty / non-core subject -> Tiada Ganti
   if (
-    upperSlot === 'W11' ||
     upperSubj === 'KLINIK' ||
     upperSubj.startsWith('KLI') ||
+    upperSubj.includes('PKAR') ||
     NO_RELIEF_AUTO_SUBJECTS.has(upperSubj)
   ) {
     return 'TIADA_GANTI';
@@ -881,45 +882,13 @@ export function computeTeacherDaySchedulesAndLoads(
     });
   }
 
-  const isT1Shifted = isKP2027Year1Active(academicYear);
   const guruPemulihanCode = getDesignatedPemulihanTeacherCode(teacherMapping.list);
   const seenTasmikLoadKeys = new Set<string>();
 
   [1, 2, 3, 4, 5, 6].forEach((grade) => {
     const gradeSlots = getGradeDaySlots(grade, day, academicYear);
-    let recordedPkarToday = false;
-
     gradeSlots.forEach((gs) => {
       if (gs.isRecess) return;
-
-      // Tahun 1 PKAR (09:30-09:45): resolve from PKAR cell or auto-pair from W4
-      if (gs.slotId === 'PKAR') {
-        if (!isT1Shifted || recordedPkarToday) return;
-        const pkarCell = schedule[1]?.[day]?.['PKAR'];
-        const w4Cell = schedule[1]?.[day]?.['W4'];
-        const pkarTeachers =
-          pkarCell && (pkarCell.teacherCode?.trim() || (pkarCell as any).teacherId || pkarCell.teacherName)
-            ? extractCellCanonicalTeacherCodes(pkarCell, identifierIndex, teacherMapping.list)
-            : w4Cell && w4Cell.subjectCode?.toUpperCase() !== 'PN'
-            ? extractCellCanonicalTeacherCodes(w4Cell, identifierIndex, teacherMapping.list)
-            : [];
-        if (pkarTeachers.length > 0) {
-          recordedPkarToday = true;
-          const pkarLen = pkarCell?.periodLength ?? 0.5;
-          pkarTeachers.forEach((tc) => {
-            ensureTeacher(tc);
-            busyIntervalsByTeacher[tc].push({
-              startMinutes: gs.startMinutes,
-              endMinutes: gs.endMinutes,
-              grade: 1,
-              slotId: 'PKAR',
-              subjectCode: 'PKAR',
-            });
-            baseLoadsByTeacher[tc] += pkarLen;
-          });
-        }
-        return;
-      }
 
       const cell = schedule[grade]?.[day]?.[gs.slotId];
       if (!cell || !cell.subjectCode) return;
@@ -931,7 +900,7 @@ export function computeTeacherDaySchedulesAndLoads(
       if (tCodes.length === 0 && !pemTeacher) return;
 
       const isTasmikCell = gs.slotId === 'TASMIK' || upperSubj === 'TASMIK';
-      const len = cell.periodLength ?? (gs.slotId === 'MEMBACA' ? 0.5 : 1);
+      const len = gs.slotId === 'MEMBACA' ? 0 : (cell.periodLength ?? 1);
       tCodes.forEach((tc) => {
         ensureTeacher(tc);
         busyIntervalsByTeacher[tc].push({
@@ -956,7 +925,7 @@ export function computeTeacherDaySchedulesAndLoads(
           endMinutes: gs.endMinutes,
           grade,
           slotId: gs.slotId,
-          subjectCode: upperSubj === 'MT' ? 'PMT' : 'PBM',
+          subjectCode: resolvePemulihanTagFromSubject(upperSubj, cell.pemulihanSubjectCode).code,
         });
         baseLoadsByTeacher[pemTeacher] += len;
       }
@@ -1151,7 +1120,6 @@ export function generateAutoReliefPlan(params: {
     }
   });
   const holidaySet = new Set(holidayDates.map((d) => d.trim()).filter(Boolean));
-  const isT1Shifted = isKP2027Year1Active(academicYear);
 
   // Pre-compute schedules & loads for all 5 days of the week so D_return lookup is instantaneous
   const dayScheduleCache: Record<
@@ -1268,48 +1236,9 @@ export function generateAutoReliefPlan(params: {
     // 1. Mainstream Classes (Tahun 1 - Tahun 6)
     [1, 2, 3, 4, 5, 6].forEach((grade) => {
       const gradeSlots = getGradeDaySlots(grade, day, academicYear);
-      let checkedPkar = false;
 
       gradeSlots.forEach((gs) => {
         if (gs.isRecess) return;
-
-        // Special handling for Tahun 1 PKAR (09:30-09:45, +0.5 waktu)
-        if (gs.slotId === 'PKAR') {
-          if (!isT1Shifted || checkedPkar) return;
-          checkedPkar = true;
-          const pkarCell = schedule[1]?.[day]?.['PKAR'];
-          const w4Cell = schedule[1]?.[day]?.['W4'];
-          const teachers =
-            pkarCell && (pkarCell.teacherCode?.trim() || (pkarCell as any).teacherId || pkarCell.teacherName)
-              ? extractCellCanonicalTeachers(pkarCell)
-              : w4Cell && w4Cell.subjectCode?.toUpperCase() !== 'PN'
-              ? extractCellCanonicalTeachers(w4Cell)
-              : [];
-          const absentHere = teachers.filter((tc) => absentSet.has(tc.toUpperCase()));
-          if (absentHere.length > 0) {
-            flaggedLessons.push({
-              slotKey: `T1_${day}_PKAR`,
-              grade: 1,
-              classLabel: 'Tahun 1',
-              day,
-              slotId: 'PKAR',
-              slotLabel: 'PKAR (T.1)',
-              timeLabel: `${gs.startTime}-${gs.endTime}`,
-              startMinutes: gs.startMinutes,
-              endMinutes: gs.endMinutes,
-              periodLength: pkarCell?.periodLength ?? 0.5,
-              isYear1ShiftedMorning: false,
-              isPKAR: true,
-              isMembaca: false,
-              isPrasekolah: false,
-              subjectCode: 'PKAR',
-              subjectName: 'PROGRAM PEMBENTUKAN KARAKTER (15m)',
-              absentCodes: absentHere,
-              presentCodes: teachers.filter((tc) => !absentSet.has(tc.toUpperCase())),
-            });
-          }
-          return;
-        }
 
         const cell = schedule[grade]?.[day]?.[gs.slotId];
         if (!cell || !cell.subjectCode) return;
@@ -1320,9 +1249,7 @@ export function generateAutoReliefPlan(params: {
         const absentHere = teachers.filter((tc) => absentSet.has(tc.toUpperCase()));
         if (absentHere.length === 0) return;
 
-        const isT1Morning =
-          grade === 1 && isT1Shifted && ['W1', 'W2', 'W3', 'W4'].includes(gs.slotId);
-        const len = cell.periodLength ?? (gs.slotId === 'MEMBACA' ? 0.5 : 1);
+        const len = gs.slotId === 'MEMBACA' ? 0 : (cell.periodLength ?? 1);
 
         flaggedLessons.push({
           slotKey: `T${grade}_${day}_${gs.slotId}`,
@@ -1330,13 +1257,13 @@ export function generateAutoReliefPlan(params: {
           classLabel: `Tahun ${grade}`,
           day,
           slotId: gs.slotId,
-          slotLabel: isT1Morning ? `${gs.label} (T.1)` : gs.label,
+          slotLabel: gs.label,
           timeLabel: `${gs.startTime}-${gs.endTime}`,
           startMinutes: gs.startMinutes,
           endMinutes: gs.endMinutes,
           periodLength: len,
-          isYear1ShiftedMorning: isT1Morning,
-          isPKAR: false,
+          isYear1ShiftedMorning: false,
+          isPKAR: grade === 1 && gs.slotId === 'W5',
           isMembaca: gs.slotId === 'MEMBACA',
           isPrasekolah: false,
           subjectCode: upperSubj,
