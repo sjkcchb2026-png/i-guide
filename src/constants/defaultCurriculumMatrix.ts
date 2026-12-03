@@ -232,11 +232,12 @@ export function buildDefaultCurriculumMatrix(
       teachers: t({ 1: '', 2: '', 3: '', 4: 'VY', 5: 'VY', 6: 'VY' }),
     },
     // 16. Klinik Bahasa & Sains (Tahun 1 – Tahun 3: KLIBM, KLIBI, KLIMT, KLISN, KLIBC)
-    // Tahun 1: Auto-link W5 (09:15–09:45) sebagai Klinik (15m) + PKAR (15m) dengan guru yang sama
+    // Tahun 1: Setiap Klinik (KLIBM, KLIBI, KLIMT, KLIBC / KLISN) digabung dengan PKAR sebagai 1 waktu berterusan (guru yang sama, tidak dipecahkan)
+    // Tahun 2 & 3: 100% waktu Klinik yang ditetapkan (periods[2], periods[3]) dikira ke dalam jumlah waktu kelas & beban guru
     {
       id: 'klibm',
       category: 'COMMON',
-      subjectName: 'KLINIK BAHASA MELAYU (T.1: W5 + PKAR)',
+      subjectName: 'KLINIK BAHASA MELAYU (T.1: W5 Klinik+PKAR)',
       subjectCode: 'KLIBM',
       periods: { 1: 1, 2: 0.5, 3: 0.5, 4: 0, 5: 0, 6: 0 },
       teachers: t({ 1: 'JW', 2: 'LMI', 3: 'LMI', 4: '', 5: '', 6: '' }),
@@ -244,7 +245,7 @@ export function buildDefaultCurriculumMatrix(
     {
       id: 'klibi',
       category: 'COMMON',
-      subjectName: 'KLINIK BAHASA INGGERIS (T.1: W5 + PKAR)',
+      subjectName: 'KLINIK BAHASA INGGERIS (T.1: W5 Klinik+PKAR)',
       subjectCode: 'KLIBI',
       periods: { 1: 1, 2: 0.5, 3: 0.5, 4: 0, 5: 0, 6: 0 },
       teachers: t({ 1: 'DT', 2: 'DT', 3: 'DT', 4: '', 5: '', 6: '' }),
@@ -252,7 +253,7 @@ export function buildDefaultCurriculumMatrix(
     {
       id: 'klimt',
       category: 'COMMON',
-      subjectName: 'KLINIK MATEMATIK (T.1: W5 + PKAR)',
+      subjectName: 'KLINIK MATEMATIK (T.1: W5 Klinik+PKAR)',
       subjectCode: 'KLIMT',
       periods: { 1: 1, 2: 0.5, 3: 0.5, 4: 0, 5: 0, 6: 0 },
       teachers: t({ 1: 'VY', 2: 'VY', 3: 'VY', 4: '', 5: '', 6: '' }),
@@ -260,7 +261,7 @@ export function buildDefaultCurriculumMatrix(
     {
       id: 'klisn',
       category: 'COMMON',
-      subjectName: 'KLINIK SAINS (T.1: W5 + PKAR)',
+      subjectName: 'KLINIK SAINS (T.1: W5 Klinik+PKAR)',
       subjectCode: 'KLISN',
       periods: { 1: 1, 2: 0.5, 3: 0.5, 4: 0, 5: 0, 6: 0 },
       teachers: t({ 1: 'NCY', 2: 'NCY', 3: 'NCY', 4: '', 5: '', 6: '' }),
@@ -268,12 +269,49 @@ export function buildDefaultCurriculumMatrix(
     {
       id: 'klibc',
       category: 'COMMON',
-      subjectName: 'KLINIK BAHASA CINA (T.1: W5 + PKAR)',
+      subjectName: 'KLINIK BAHASA CINA (T.1: W5 Klinik+PKAR)',
       subjectCode: 'KLIBC',
       periods: { 1: 1, 2: 0.5, 3: 0.5, 4: 0, 5: 0, 6: 0 },
       teachers: t({ 1: 'SW', 2: 'LSC', 3: 'LSC', 4: '', 5: '', 6: '' }),
     },
   ];
+}
+
+export function isKlinikSubjectCode(subjectCode?: string): boolean {
+  const code = (subjectCode || '').trim().toUpperCase();
+  return code === 'KLINIK' || code.startsWith('KLI');
+}
+
+/**
+ * Canonical period count for a curriculum matrix row in a specific grade:
+ * - Tahun 1 (grade === 1) Klinik: each Klinik + PKAR unit counts strictly as 1 period (never split into extra PKAR periods).
+ * - Tahun 2 & 3 (grade === 2 || grade === 3) Klinik: 100% of configured periods[2] / periods[3] are counted with zero deduction.
+ */
+export function getEffectiveMatrixRowPeriods(
+  subjectCode: string | undefined,
+  grade: number,
+  configuredPeriods: number
+): number {
+  const p = Number(configuredPeriods || 0);
+  if (p <= 0) return 0;
+  if (isKlinikSubjectCode(subjectCode) && grade === 1) {
+    return p < 1 ? 1 : p;
+  }
+  return p;
+}
+
+export function computeMatrixGradeTotals(matrixData: SubjectAllocationRow[]): Record<number, number> {
+  const totals: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 };
+  matrixData.forEach((row) => {
+    const code = (row.subjectCode || '').trim().toUpperCase();
+    if (!code || code === 'PAI' || code === 'TASMIK' || code === 'MEMBACA' || code === 'KEROHANIAN' || code.startsWith('PKAR')) {
+      return;
+    }
+    [1, 2, 3, 4, 5, 6].forEach((g) => {
+      totals[g] += getEffectiveMatrixRowPeriods(code, g, Number(row.periods?.[g] || 0));
+    });
+  });
+  return totals;
 }
 
 export function hasAnyTeacherAssigned(rows: SubjectAllocationRow[]): boolean {

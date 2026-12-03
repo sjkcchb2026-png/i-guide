@@ -23,8 +23,9 @@ import {
   setPreviousScheduleSignature,
   resetScheduleSignature,
 } from '../../utils/timetableEngine';
-import { getAllCellTeacherCodes } from '../../utils/lampiranData';
+import { getAllCellTeacherCodes, resolveCellPemulihanTeacher, getSubjectFullName } from '../../utils/lampiranData';
 import { OFFICIAL_TEACHERS } from '../../constants/officialRoster';
+import { getEffectiveMatrixRowPeriods } from '../../constants/defaultCurriculumMatrix';
 
 export {
   computeScheduleSignature,
@@ -107,6 +108,14 @@ interface SchedBlock {
   hasPemulihan?: boolean;
   pemulihanSubjectCode?: 'KLIBM' | 'KLIBI' | 'KLIMT' | 'KLISN' | 'KLIBC';
   pemulihanTeacherCode?: string;
+  pemulihanPeriodLength?: number;
+  periodLength?: number;
+  klinikHalfEntries?: Array<{
+    code: string;
+    name?: string;
+    teacherCode: string;
+    len: number;
+  }>;
   length: number;
   adminTier: AdminRoleTier;
   teacherWeeklyLoad: number;
@@ -228,32 +237,71 @@ export function autoPairPKARInGrid(
   );
 
   if (!grid[1]) grid[1] = {} as any;
-  const fallbackKlinikTeachers = (matrixData || [])
+  const activeT1Pool: Array<{ code: 'KLIBM' | 'KLIBI' | 'KLIMT' | 'KLISN' | 'KLIBC'; name: string; teacher: string; rem: number }> = [];
+  (matrixData || [])
     .filter((r) => KLINIK_CODES.has((r.subjectCode || '').toUpperCase()))
-    .map((r) => ({ code: (r.subjectCode || '').toUpperCase(), teacher: (r.teachers?.[1] || '').trim() }))
-    .filter((x) => Boolean(x.teacher));
+    .forEach((r) => {
+      const code = (r.subjectCode || '').toUpperCase() as 'KLIBM' | 'KLIBI' | 'KLIMT' | 'KLISN' | 'KLIBC';
+      const p = Number(r.periods?.[1] || 0);
+      const teacher = (r.teachers?.[1] || '').trim();
+      if (p > 0) {
+        const planMeta = T1_DAILY_KLINIK_PLAN.find((x) => x.code === code);
+        activeT1Pool.push({
+          code,
+          name: planMeta?.name || getSubjectFullName(code, 'PROGRAM KLINIK'),
+          teacher,
+          rem: Math.max(1, Math.round(p)),
+        });
+      }
+    });
+
+  // Pass 1: Match each canonical day if active in matrixData (or no matrixData supplied)
+  const dayAssignments: Record<DayOfWeek, { code: string; name: string; teacher: string } | null> = {
+    ISNIN: null,
+    SELASA: null,
+    RABU: null,
+    KHAMIS: null,
+    JUMAAT: null,
+  };
+
+  T1_DAILY_KLINIK_PLAN.forEach(({ day, code, name }) => {
+    if (!matrixData) {
+      dayAssignments[day] = { code, name, teacher: '' };
+      return;
+    }
+    const poolItem = activeT1Pool.find((x) => x.code === code && x.rem > 0);
+    if (poolItem) {
+      poolItem.rem -= 1;
+      dayAssignments[day] = { code: poolItem.code, name: poolItem.name, teacher: poolItem.teacher };
+    }
+  });
+
+  // Pass 2: Any remaining W5 day (e.g. if KLISN = 0 and KLIBM = 2 or only 4 Klinik rows active) picks from remaining pool
+  T1_DAILY_KLINIK_PLAN.forEach(({ day, code, name }) => {
+    if (dayAssignments[day]) return;
+    const remItem = activeT1Pool.find((x) => x.rem > 0) || activeT1Pool.find((x) => Boolean(x.teacher)) || activeT1Pool[0];
+    if (remItem) {
+      if (remItem.rem > 0) remItem.rem -= 1;
+      dayAssignments[day] = { code: remItem.code, name: remItem.name, teacher: remItem.teacher };
+    } else {
+      dayAssignments[day] = { code, name, teacher: '' };
+    }
+  });
 
   T1_DAILY_KLINIK_PLAN.forEach(({ day, code, name }) => {
     if (!grid[1][day]) grid[1][day] = {};
     const existingW5 = grid[1][day]['W5'];
-    const rowMatch = matrixData?.find((r) => (r.subjectCode || '').toUpperCase() === code);
-    const activePeriod = rowMatch ? Number(rowMatch.periods?.[1] || 0) : 1;
+    const picked = dayAssignments[day] || { code, name, teacher: '' };
 
-    let chosenCode = code;
-    let chosenName = name;
-    let chosenTeacher = rowMatch?.teachers?.[1]?.trim() || '';
-
-    if (matrixData && (!chosenTeacher || activePeriod <= 0) && fallbackKlinikTeachers.length > 0) {
-      const alt = fallbackKlinikTeachers[0];
-      chosenCode = alt.code as any;
-      chosenName = T1_DAILY_KLINIK_PLAN.find((p) => p.code === chosenCode)?.name || name;
-      chosenTeacher = alt.teacher;
-    }
+    let chosenCode = picked.code;
+    let chosenName = picked.name;
+    let chosenTeacher = picked.teacher;
 
     if (!chosenTeacher && existingW5?.isAutoPKAR && existingW5.teacherCode?.trim()) {
       chosenTeacher = existingW5.teacherCode.trim();
       if (existingW5.klinikSubjectCode) {
-        chosenCode = existingW5.klinikSubjectCode as any;
+        chosenCode = existingW5.klinikSubjectCode;
+        chosenName = T1_DAILY_KLINIK_PLAN.find((p) => p.code === chosenCode)?.name || getSubjectFullName(chosenCode, 'PROGRAM KLINIK');
       }
     }
 
@@ -450,23 +498,57 @@ export function auditScheduleWorkload(
           daySubPos.set(sc, arr);
         }
         if (sc === 'PN') return;
-        const len = cell.periodLength ?? 1;
-        getAllCellTeacherCodes(cell, guruPemulihanCode).forEach((t) => {
-          if (!dailyMap[t]) dailyMap[t] = { ISNIN: 0, SELASA: 1, RABU: 0, KHAMIS: 0, JUMAAT: 0 };
-          dailyMap[t][day] += len;
-          if (!EXCLUDED_STREAK_SUBJECTS.has(sc)) {
-            const key = `${t}__${day}`;
-            const list = teacherDayIvs.get(key) || [];
-            list.push({ startMinutes: s.startMinutes, endMinutes: s.endMinutes, subjectCode: sc });
-            teacherDayIvs.set(key, list);
+        const addWorkloadForTeacher = (rawTeacher: string | undefined, weight: number, intervalSc: string) => {
+          if (!rawTeacher || weight <= 0) return;
+          rawTeacher
+            .split(/[\/,&+]/)
+            .map((t) => t.trim().toUpperCase())
+            .filter(Boolean)
+            .forEach((t) => {
+              if (!dailyMap[t]) dailyMap[t] = { ISNIN: 0, SELASA: 1, RABU: 0, KHAMIS: 0, JUMAAT: 0 };
+              dailyMap[t][day] += weight;
+              if (!EXCLUDED_STREAK_SUBJECTS.has(intervalSc)) {
+                const key = `${t}__${day}`;
+                const list = teacherDayIvs.get(key) || [];
+                list.push({ startMinutes: s.startMinutes, endMinutes: s.endMinutes, subjectCode: intervalSc });
+                teacherDayIvs.set(key, list);
+              }
+            });
+        };
+
+        if (Array.isArray(cell.klinikHalfEntries) && cell.klinikHalfEntries.length > 0) {
+          cell.klinikHalfEntries.forEach((entry) => {
+            addWorkloadForTeacher(entry.teacherCode, Number(entry.len || 0.5), entry.code.toUpperCase());
+          });
+        } else {
+          const len = cell.periodLength ?? 1;
+          addWorkloadForTeacher(cell.teacherCode, len, sc);
+          if (cell.secondaryTeacherCode) {
+            const primarySet = new Set(
+              (cell.teacherCode || '')
+                .split(/[\/,&+]/)
+                .map((x) => x.trim().toUpperCase())
+                .filter(Boolean)
+            );
+            cell.secondaryTeacherCode
+              .split(/[\/,&+]/)
+              .map((x) => x.trim().toUpperCase())
+              .filter((x) => Boolean(x) && !primarySet.has(x))
+              .forEach((secT) => addWorkloadForTeacher(secT, len, sc));
           }
-        });
+          if (cell.isPemulihan) {
+            const pemT = resolveCellPemulihanTeacher(cell, guruPemulihanCode);
+            const pemLen = cell.pemulihanPeriodLength ?? cell.periodLength ?? 1;
+            const pemSc = (cell.pemulihanSubjectCode || 'KLINIK').toUpperCase();
+            if (pemT) addWorkloadForTeacher(pemT, pemLen, pemSc);
+          }
+        }
       });
-      // Tahun 1 W5 (09:15–09:45 Klinik 15m + PKAR 15m = 1.0 waktu)
+      // Tahun 1 W5 (09:15–09:45 Klinik + PKAR = 1.0 waktu, guru yang sama)
       if (grade === 1) {
         const t1W5 = grid[1]?.[day]?.['W5'];
         if (t1W5?.teacherCode) {
-          const w5Len = t1W5.periodLength ?? 1;
+          const w5Len = t1W5.periodLength && t1W5.periodLength >= 1 ? t1W5.periodLength : 1;
           getAllCellTeacherCodes(t1W5, guruPemulihanCode).forEach((t) => {
             if (!dailyMap[t]) dailyMap[t] = { ISNIN: 0, SELASA: 1, RABU: 0, KHAMIS: 0, JUMAAT: 0 };
             dailyMap[t][day] += w5Len;
@@ -592,7 +674,9 @@ function buildCellFromBlock(b: SchedBlock): TimetableCell {
     isPemulihan: b.hasPemulihan,
     pemulihanSubjectCode: b.pemulihanSubjectCode,
     pemulihanTeacherCode: b.pemulihanTeacherCode,
-    periodLength: 1,
+    pemulihanPeriodLength: b.pemulihanPeriodLength,
+    klinikHalfEntries: b.klinikHalfEntries,
+    periodLength: b.periodLength ?? 1,
   };
 }
 
@@ -632,12 +716,21 @@ function runSingleScheduleAttempt(
   };
 
   const bookSlots = (grade: number, day: DayOfWeek, slots: SlotTimeInfo[], cell: TimetableCell) => {
-    const teachers = getAllCellTeacherCodes(cell, normalizedPemCode);
     const sc = (cell.subjectCode || '').toUpperCase();
-    for (const s of slots) {
-      grid[grade][day][s.slotId] = { ...cell };
+    slots.forEach((s, idx) => {
+      const slotCell: TimetableCell =
+        cell.isPemulihan && slots.length > 1 && idx > 0 && (cell.pemulihanPeriodLength ?? 1) <= 1
+          ? {
+              ...cell,
+              isPemulihan: undefined,
+              pemulihanSubjectCode: undefined,
+              pemulihanTeacherCode: undefined,
+              pemulihanPeriodLength: undefined,
+            }
+          : { ...cell };
+      grid[grade][day][s.slotId] = slotCell;
       if (sc !== 'PN') {
-        for (const t of teachers) {
+        for (const t of getAllCellTeacherCodes(slotCell, normalizedPemCode)) {
           ensureTeacherDay(t, day).push({
             day,
             startMinutes: s.startMinutes,
@@ -648,7 +741,7 @@ function runSingleScheduleAttempt(
           });
         }
       }
-    }
+    });
   };
 
   const unbookSlots = (grade: number, day: DayOfWeek, slots: SlotTimeInfo[]) => {
@@ -750,12 +843,12 @@ function runSingleScheduleAttempt(
   matrixData.forEach((row) => {
     const sc = (row.subjectCode || '').trim().toUpperCase();
     if (!sc || ['PN', 'MEMBACA', 'KEROHANIAN', 'TASMIK'].includes(sc) || sc.startsWith('PKAR')) return;
-    [1, 2, 3, 4, 5, 6].forEach((g) => {
-      const p = row.periods?.[g] || 0;
+    [1, 2, 3, 4, 5, 6].forEach((grade) => {
+      const p = Number(row.periods?.[grade] || 0);
       if (p <= 0) return;
-      const effectiveP = KLINIK_CODES.has(sc) && g === 1 ? 1 : p;
-      addTeacherLoad(row.teachers?.[g], effectiveP);
-      addTeacherLoad(row.secondaryTeachers?.[g], effectiveP);
+      const effectiveP = getEffectiveMatrixRowPeriods(sc, grade, p);
+      addTeacherLoad(row.teachers?.[grade], effectiveP);
+      addTeacherLoad(row.secondaryTeachers?.[grade], effectiveP);
     });
   });
   const getPrimaryTeacherLoad = (rawCode: string): number => {
@@ -769,18 +862,17 @@ function runSingleScheduleAttempt(
 
   // Build all scheduling blocks
   const allBlocks: SchedBlock[] = [];
-  const klinikRowMap: Record<string, SubjectAllocationRow | undefined> = {
-    BM: matrixData.find((r) => (r.subjectCode || '').toUpperCase() === 'KLIBM'),
-    BI: matrixData.find((r) => (r.subjectCode || '').toUpperCase() === 'KLIBI'),
-    MT: matrixData.find((r) => (r.subjectCode || '').toUpperCase() === 'KLIMT'),
-    SN: matrixData.find((r) => (r.subjectCode || '').toUpperCase() === 'KLISN'),
-    EST: matrixData.find((r) => (r.subjectCode || '').toUpperCase() === 'KLISN'),
-    AM: matrixData.find((r) => (r.subjectCode || '').toUpperCase() === 'KLISN'),
-    BC: matrixData.find((r) => (r.subjectCode || '').toUpperCase() === 'KLIBC'),
-  };
   const pmpaiRows = matrixData.filter((r) => ['PM', 'PAI', 'PM/PAI'].includes((r.subjectCode || '').toUpperCase()));
   const handledRowIds = new Set<string>();
   pmpaiRows.forEach((r) => handledRowIds.add(r.id));
+
+  // Track overflow Klinik (only when Tahun 2/3 regular + Klinik exceeds 49 weekly class slots)
+  interface PendingOverflowKlinik {
+    code: 'KLIBM' | 'KLIBI' | 'KLIMT' | 'KLISN' | 'KLIBC';
+    teacherCode: string;
+    len: number;
+  }
+  const overflowKlinikByGrade: Record<number, PendingOverflowKlinik[]> = { 2: [], 3: [] };
 
   [1, 2, 3, 4, 5, 6].forEach((grade) => {
     const activePmPai = pmpaiRows.filter((r) => (r.periods?.[grade] || 0) > 0);
@@ -818,6 +910,134 @@ function runSingleScheduleAttempt(
     });
   });
 
+  // Tahun 2 & 3 Klinik scheduling:
+  // 100% of configured periods[2] and periods[3] MUST count into class schedule & teacher workload!
+  // Fill free class slots first (pairing 0.5 + 0.5 into 1-slot units or placing 1-period Klinik blocks).
+  // Only if total class periods exceed available weekly slots (> 49) does the excess attach cleanly onto a different teacher's lesson with exact pemulihanPeriodLength.
+  [2, 3].forEach((grade) => {
+    const totalOpenClassSlots = DAYS_OF_WEEK.reduce((acc, d) => acc + getRegSlots(grade, d).length, 0) - 1; // minus SELASA W1 PN
+    let nonKlinikPeriods = 0;
+    const activePmPai = pmpaiRows.filter((r) => (r.periods?.[grade] || 0) > 0);
+    if (activePmPai.length > 0) {
+      nonKlinikPeriods += Math.max(...activePmPai.map((r) => Number(r.periods?.[grade] || 0)));
+    }
+    matrixData.forEach((row) => {
+      if (handledRowIds.has(row.id)) return;
+      const sc = (row.subjectCode || '').trim().toUpperCase();
+      if (!sc || ['PN', 'MEMBACA', 'KEROHANIAN', 'TASMIK'].includes(sc) || KLINIK_CODES.has(sc) || sc.startsWith('PKAR')) return;
+      nonKlinikPeriods += Number(row.periods?.[grade] || 0);
+    });
+
+    let freeSlotsRemaining = Math.max(0, totalOpenClassSlots - nonKlinikPeriods);
+    const fullUnits: Array<{ code: 'KLIBM' | 'KLIBI' | 'KLIMT' | 'KLISN' | 'KLIBC'; name: string; teacherCode: string; rowId: string }> = [];
+    const halfUnits: Array<{ code: 'KLIBM' | 'KLIBI' | 'KLIMT' | 'KLISN' | 'KLIBC'; name: string; teacherCode: string; rowId: string; len: number }> = [];
+
+    matrixData.forEach((row) => {
+      const sc = (row.subjectCode || '').trim().toUpperCase();
+      if (!KLINIK_CODES.has(sc)) return;
+      const p = Number(row.periods?.[grade] || 0);
+      if (p <= 0) return;
+      const kCode = sc as 'KLIBM' | 'KLIBI' | 'KLIMT' | 'KLISN' | 'KLIBC';
+      const tCode = (row.teachers?.[grade] || normalizedPemCode || '').trim().toUpperCase();
+      const kName = getSubjectFullName(kCode, row.subjectName);
+      const wholeCount = Math.floor(p + 1e-6);
+      const frac = Math.round((p - wholeCount) * 10) / 10;
+      for (let i = 0; i < wholeCount; i++) {
+        fullUnits.push({ code: kCode, name: kName, teacherCode: tCode, rowId: row.id });
+      }
+      if (frac >= 0.25) {
+        halfUnits.push({ code: kCode, name: kName, teacherCode: tCode, rowId: row.id, len: frac });
+      }
+    });
+
+    // Pair half-units (0.5 + 0.5) into 1-slot blocks first so class slots stay integer & tidy
+    const pairedBlocks: SchedBlock[] = [];
+    for (let i = 0; i + 1 < halfUnits.length; i += 2) {
+      const a = halfUnits[i];
+      const b = halfUnits[i + 1];
+      const sameTeacher = a.teacherCode && a.teacherCode === b.teacherCode;
+      const combinedTeacher = sameTeacher
+        ? a.teacherCode
+        : [a.teacherCode, b.teacherCode].filter(Boolean).join('/');
+      pairedBlocks.push({
+        id: `klinik_pair_${grade}_${a.code}_${b.code}_${i}`,
+        grade,
+        subjectId: `${a.rowId}_${b.rowId}`,
+        subjectCode: `${a.code}+${b.code}`,
+        subjectName: `${a.name} + ${b.name}`,
+        teacherCode: combinedTeacher,
+        teacherName: combinedTeacher,
+        length: 1,
+        periodLength: Number((a.len + b.len).toFixed(2)),
+        klinikHalfEntries: [
+          { code: a.code, name: a.name, teacherCode: a.teacherCode, len: a.len },
+          { code: b.code, name: b.name, teacherCode: b.teacherCode, len: b.len },
+        ],
+        adminTier: 'REGULAR',
+        teacherWeeklyLoad: Math.max(getPrimaryTeacherLoad(a.teacherCode), getPrimaryTeacherLoad(b.teacherCode)),
+      });
+    }
+    const oddHalf = halfUnits.length % 2 === 1 ? halfUnits[halfUnits.length - 1] : null;
+
+    // Schedule standalone full Klinik units first, then paired 0.5+0.5 blocks, then odd half into free class slots
+    fullUnits.forEach((u, idx) => {
+      if (freeSlotsRemaining >= 1) {
+        freeSlotsRemaining -= 1;
+        allBlocks.push({
+          id: `klinik_${u.code}_${grade}_${idx}`,
+          grade,
+          subjectId: u.rowId,
+          subjectCode: u.code,
+          subjectName: u.name,
+          teacherCode: u.teacherCode,
+          teacherName: u.teacherCode,
+          length: 1,
+          periodLength: 1,
+          adminTier: getTeacherAdminTier(u.teacherCode),
+          teacherWeeklyLoad: getPrimaryTeacherLoad(u.teacherCode),
+        });
+      } else {
+        overflowKlinikByGrade[grade].push({ code: u.code, teacherCode: u.teacherCode, len: 1 });
+      }
+    });
+
+    pairedBlocks.forEach((pb) => {
+      if (freeSlotsRemaining >= 1) {
+        freeSlotsRemaining -= 1;
+        allBlocks.push(pb);
+      } else if (pb.klinikHalfEntries) {
+        pb.klinikHalfEntries.forEach((e) => {
+          overflowKlinikByGrade[grade].push({
+            code: e.code as any,
+            teacherCode: e.teacherCode,
+            len: e.len,
+          });
+        });
+      }
+    });
+
+    if (oddHalf) {
+      if (freeSlotsRemaining >= 1) {
+        freeSlotsRemaining -= 1;
+        allBlocks.push({
+          id: `klinik_half_${oddHalf.code}_${grade}`,
+          grade,
+          subjectId: oddHalf.rowId,
+          subjectCode: oddHalf.code,
+          subjectName: oddHalf.name,
+          teacherCode: oddHalf.teacherCode,
+          teacherName: oddHalf.teacherCode,
+          length: 1,
+          periodLength: oddHalf.len,
+          adminTier: getTeacherAdminTier(oddHalf.teacherCode),
+          teacherWeeklyLoad: getPrimaryTeacherLoad(oddHalf.teacherCode),
+        });
+      } else {
+        overflowKlinikByGrade[grade].push({ code: oddHalf.code, teacherCode: oddHalf.teacherCode, len: oddHalf.len });
+      }
+    }
+  });
+
   matrixData.forEach((row) => {
     if (handledRowIds.has(row.id)) return;
     const sc = (row.subjectCode || '').trim().toUpperCase();
@@ -827,22 +1047,8 @@ function runSingleScheduleAttempt(
       if (totalP <= 0) return;
       const tCode = (row.teachers?.[grade] || '').trim();
       const secCode = (row.secondaryTeachers?.[grade] || '').trim();
-      let remPem = 0,
-        pemSub: 'KLIBM' | 'KLIBI' | 'KLIMT' | 'KLISN' | 'KLIBC' | undefined,
-        pemTeacher: string | undefined;
-
-      // Tahun 2–3 Klinik intervention attaches onto corresponding mainstream subject (BM, BI, MT, SN/EST/AM, BC)
-      const matchedKRow = grade >= 2 && grade <= 3 ? klinikRowMap[sc] : undefined;
-      if (matchedKRow && (matchedKRow.periods?.[grade] || 0) > 0) {
-        const kCode = matchedKRow.subjectCode.toUpperCase() as 'KLIBM' | 'KLIBI' | 'KLIMT' | 'KLISN' | 'KLIBC';
-        remPem = Math.max(1, Math.ceil(matchedKRow.periods[grade]));
-        pemSub = kCode;
-        pemTeacher = (matchedKRow.teachers?.[grade] || normalizedPemCode || '').trim() || undefined;
-      }
 
       decomposeSubjectCompactly(sc, totalP, grade).forEach((len, idx) => {
-        const attachPem = Boolean(pemTeacher && remPem > 0);
-        if (attachPem) remPem -= len;
         allBlocks.push({
           id: `${sc}_${grade}_${idx}`,
           grade,
@@ -852,14 +1058,38 @@ function runSingleScheduleAttempt(
           teacherCode: tCode,
           teacherName: tCode,
           secondaryTeacherCode: secCode || undefined,
-          hasPemulihan: attachPem || undefined,
-          pemulihanSubjectCode: attachPem ? pemSub : undefined,
-          pemulihanTeacherCode: attachPem ? pemTeacher : undefined,
           length: len,
           adminTier: getTeacherAdminTier(tCode),
           teacherWeeklyLoad: Math.max(getPrimaryTeacherLoad(tCode), getPrimaryTeacherLoad(secCode)),
         });
       });
+    });
+  });
+
+  // Attach any overflow Klinik (only when regular + Klinik > 49 slots in T2/T3) onto a different teacher's block so 100% is preserved
+  [2, 3].forEach((grade) => {
+    const queue = overflowKlinikByGrade[grade] || [];
+    queue.forEach((ov) => {
+      if (!ov.teacherCode) return;
+      const candidateBlocks = allBlocks.filter(
+        (b) =>
+          b.grade === grade &&
+          !b.hasPemulihan &&
+          !KLINIK_CODES.has(b.subjectCode) &&
+          !b.subjectCode.includes('+') &&
+          b.subjectCode !== 'PM/PAI' &&
+          b.subjectCode !== 'PJ'
+      );
+      const diffTeacherBlock = candidateBlocks.find(
+        (b) => b.teacherCode.toUpperCase() !== ov.teacherCode && b.secondaryTeacherCode?.toUpperCase() !== ov.teacherCode
+      );
+      const targetBlock = diffTeacherBlock || candidateBlocks[0];
+      if (targetBlock) {
+        targetBlock.hasPemulihan = true;
+        targetBlock.pemulihanSubjectCode = ov.code;
+        targetBlock.pemulihanTeacherCode = ov.teacherCode;
+        targetBlock.pemulihanPeriodLength = ov.len;
+      }
     });
   });
 
@@ -1450,33 +1680,49 @@ function extractMatrixFromScheduleGrid(grid: ScheduleGrid): {
         ) {
           continue;
         }
+        const addRow = (scCode: string, subjName: string, teacherRaw: string, secRaw: string, len: number) => {
+          let row = map.get(scCode);
+          if (!row) {
+            row = {
+              id: cell.subjectId || scCode.toLowerCase(),
+              category: 'COMMON',
+              subjectName: subjName || scCode,
+              subjectCode: scCode,
+              periods: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 },
+              teachers: { 1: '', 2: '', 3: '', 4: '', 5: '', 6: '' },
+              secondaryTeachers: { 1: '', 2: '', 3: '', 4: '', 5: '', 6: '' },
+            };
+            map.set(scCode, row);
+          }
+          row.periods[g] = Math.round(((row.periods[g] || 0) + len) * 10) / 10;
+          const parts = (teacherRaw || '')
+            .split(/[\/,&+]/)
+            .map((t) => t.trim())
+            .filter(Boolean);
+          if (parts[0] && !row.teachers[g]) row.teachers[g] = parts[0];
+          const sec = secRaw?.trim() || parts[1] || '';
+          if (sec && row.secondaryTeachers && !row.secondaryTeachers[g]) {
+            row.secondaryTeachers[g] = sec;
+          }
+        };
+
+        if (Array.isArray(cell.klinikHalfEntries) && cell.klinikHalfEntries.length > 0) {
+          cell.klinikHalfEntries.forEach((entry) => {
+            addRow(entry.code.toUpperCase(), entry.name || entry.code, entry.teacherCode, '', Number(entry.len || 0.5));
+          });
+          continue;
+        }
+
         const sc = (cell.subjectCode || '').trim().toUpperCase();
         if (!sc) continue;
         if (sc === 'PN') {
           if (cell.teacherCode?.trim()) classTeachers[g] = cell.teacherCode.trim();
         }
-        let row = map.get(sc);
-        if (!row) {
-          row = {
-            id: cell.subjectId || sc.toLowerCase(),
-            category: 'COMMON',
-            subjectName: cell.subjectName || sc,
-            subjectCode: sc,
-            periods: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 },
-            teachers: { 1: '', 2: '', 3: '', 4: '', 5: '', 6: '' },
-            secondaryTeachers: { 1: '', 2: '', 3: '', 4: '', 5: '', 6: '' },
-          };
-          map.set(sc, row);
-        }
-        row.periods[g] = (row.periods[g] || 0) + 1;
-        const parts = (cell.teacherCode || '')
-          .split(/[\/,&+]/)
-          .map((t) => t.trim())
-          .filter(Boolean);
-        if (parts[0] && !row.teachers[g]) row.teachers[g] = parts[0];
-        const sec = cell.secondaryTeacherCode?.trim() || parts[1] || '';
-        if (sec && row.secondaryTeachers && !row.secondaryTeachers[g]) {
-          row.secondaryTeachers[g] = sec;
+        addRow(sc, cell.subjectName || sc, cell.teacherCode || '', cell.secondaryTeacherCode || '', cell.periodLength ?? 1);
+        if (cell.isPemulihan && cell.pemulihanSubjectCode) {
+          const pCode = cell.pemulihanSubjectCode.trim().toUpperCase();
+          const pTeacher = resolveCellPemulihanTeacher(cell);
+          addRow(pCode, getSubjectFullName(pCode), pTeacher, '', cell.pemulihanPeriodLength ?? 0.5);
         }
       }
     }

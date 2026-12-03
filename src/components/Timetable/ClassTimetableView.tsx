@@ -282,40 +282,65 @@ export const LampiranAPrintableSheet: React.FC<LampiranAPrintableSheetProps> = (
                       >
                         {cell ? (
                           <div className="space-y-0.5">
-                            <div className="font-black text-[11px] text-black leading-tight flex items-center justify-center gap-0.5">
-                              <span>{cell.subjectCode}</span>
-                              {cell.isCoTeaching && (
-                                <span className="text-[8px] font-bold text-purple-700">(Co)</span>
-                              )}
-                            </div>
-                            {cell.subjectCode !== 'PN' && (
-                              <div className="leading-tight">
-                                {cell.teacherCode?.trim() ? (
-                                  <>
-                                    <div className="text-[9px] font-bold text-blue-800 leading-tight">
-                                      {getTeacherDisplay(cell.teacherCode)}
+                            {Array.isArray(cell.klinikHalfEntries) && cell.klinikHalfEntries.length > 0 ? (
+                              <div className="space-y-0.5">
+                                {cell.klinikHalfEntries.map((entry, eIdx) => (
+                                  <div
+                                    key={`${entry.code}_${eIdx}`}
+                                    className={eIdx > 0 ? 'border-t border-slate-200 pt-0.5' : ''}
+                                  >
+                                    <div className="font-black text-[10px] text-black leading-tight">
+                                      {entry.code} ({entry.len}w)
                                     </div>
-                                    <div className="text-[8px] font-semibold text-black leading-tight break-words">
-                                      {resolveTeacherNameOnly(cell.teacherCode, teacherMapping.list)}
-                                    </div>
-                                  </>
-                                ) : slot.slotId === 'MEMBACA' ? (
-                                  <div className="text-[8px] text-slate-400 font-semibold">-</div>
-                                ) : null}
+                                    {entry.teacherCode?.trim() && (
+                                      <div className="text-[8.5px] font-bold text-blue-800 leading-tight">
+                                        {getTeacherDisplay(entry.teacherCode)}
+                                      </div>
+                                    )}
+                                  </div>
+                                ))}
                               </div>
+                            ) : (
+                              <>
+                                <div className="font-black text-[11px] text-black leading-tight flex items-center justify-center gap-0.5">
+                                  <span>{cell.subjectCode}</span>
+                                  {cell.isCoTeaching && (
+                                    <span className="text-[8px] font-bold text-purple-700">(Co)</span>
+                                  )}
+                                </div>
+                                {cell.subjectCode !== 'PN' && (
+                                  <div className="leading-tight">
+                                    {cell.teacherCode?.trim() ? (
+                                      <>
+                                        <div className="text-[9px] font-bold text-blue-800 leading-tight">
+                                          {getTeacherDisplay(cell.teacherCode)}
+                                        </div>
+                                        <div className="text-[8px] font-semibold text-black leading-tight break-words">
+                                          {resolveTeacherNameOnly(cell.teacherCode, teacherMapping.list)}
+                                        </div>
+                                      </>
+                                    ) : slot.slotId === 'MEMBACA' ? (
+                                      <div className="text-[8px] text-slate-400 font-semibold">-</div>
+                                    ) : null}
+                                  </div>
+                                )}
+                              </>
                             )}
                             {grade === 1 && slot.slotId === 'W5' && (
                               <div
                                 className="text-[7px] font-black leading-tight"
                                 style={{ color: '#15803D' }}
                               >
-                                0.5w Klinik + 0.5w PKAR
+                                Klinik + PKAR (1 Waktu)
                               </div>
                             )}
                             {cell.isPemulihan && pemTag && (
                               <div className="pt-0.5">
                                 <span className="inline-block px-1 py-0.2 rounded text-[7px] font-black uppercase bg-emerald-700 text-white">
                                   {pemTag.code}
+                                  {typeof cell.pemulihanPeriodLength === 'number' && cell.pemulihanPeriodLength < 1
+                                    ? ` ${cell.pemulihanPeriodLength}w`
+                                    : ''}
                                   {pemulihanTeacher ? ` (${getTeacherDisplay(pemulihanTeacher)})` : ''}
                                 </span>
                               </div>

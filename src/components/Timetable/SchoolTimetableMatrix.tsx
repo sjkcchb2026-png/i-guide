@@ -7,6 +7,7 @@ import { isTeacherForTimetable } from '../../utils/checkoutRules';
 import { OFFICIAL_TEACHERS, generateTeacherShortCode } from '../../constants/officialRoster';
 import {
   getDefaultClassTeachers,
+  getEffectiveMatrixRowPeriods,
   hasAnyTeacherAssigned,
   hydrateMatrixTeachers,
 } from '../../constants/defaultCurriculumMatrix';
@@ -664,30 +665,23 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
   };
 
   // 计算每个年级（T1 - T6）的每周总节数
-  // PAI 与 PM 为同节绑定（Waktu Serentak），TASMIK 为放学后时段，T2–T3 Klinik 附着于正课，Tahun 1 Klinik (W5) 计 1 格 (0.5 Klinik + 0.5 PKAR)
+  // PAI 与 PM 为同节绑定（Waktu Serentak），TASMIK 为放学后时段，Tahun 1 Klinik+PKAR 合并计为 1 节，Tahun 2–3 Klinik 100% 计入总节数
   const gradeTotalPeriods = useMemo(() => {
     const totals: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 };
     matrixData.forEach((row) => {
       const code = (row.subjectCode || '').toUpperCase();
       if (code === 'PAI' || code === 'TASMIK' || code === 'MEMBACA' || code.startsWith('PKAR')) return;
 
-      const isKlinik = code.startsWith('KLI');
       [1, 2, 3, 4, 5, 6].forEach((g) => {
         const p = Number(row.periods[g] || 0);
-        if (isKlinik) {
-          if (g === 1 && p > 0) {
-            // Tahun 1 W5 (09:15–09:45) = 1 slot (0.5 Klinik + 0.5 PKAR)
-            totals[1] += 1;
-          }
-          return;
-        }
-        totals[g] += p;
+        if (p <= 0) return;
+        totals[g] += getEffectiveMatrixRowPeriods(code, g, p);
       });
     });
     return totals;
   }, [matrixData]);
 
-  // 实时累加每位真实教师的总节数（包含 PN 周会全员 +1 节，Tahun 1 W5 Klinik+PKAR 自动绑定 +1.0 节，AM 双师，T2-T3 Klinik 辅助）
+  // 实时累加每位真实教师的总节数（包含 PN 周会全员 +1 节，Tahun 1 W5 Klinik+PKAR 合并 +1.0 节，AM 双师，T2-T3 Klinik 100% 计入）
   const teacherWorkloads = useMemo(() => {
     const loads: Record<string, number> = {};
     dynamicTeacherMapping.list.forEach((t) => {
@@ -698,19 +692,17 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
       const code = (row.subjectCode || '').toUpperCase();
       if (code === 'PN' || code === 'MEMBACA' || code.startsWith('PKAR')) return;
 
-      const isKlinik = code.startsWith('KLI');
       [1, 2, 3, 4, 5, 6].forEach((grade) => {
         const tCode = row.teachers[grade];
         const pCount = Number(row.periods[grade] || 0);
-        if (tCode && pCount > 0) {
-          // Tahun 1 W5: Klinik (0.5) + auto-linked PKAR (0.5) = 1.0 waktu
-          const effectiveLoad = isKlinik && grade === 1 ? 1 : pCount;
+        const effectiveLoad = getEffectiveMatrixRowPeriods(code, grade, pCount);
+        if (tCode && effectiveLoad > 0) {
           loads[tCode] = (loads[tCode] || 0) + effectiveLoad;
         }
 
         const secCode = row.secondaryTeachers?.[grade];
-        if (secCode && pCount > 0) {
-          loads[secCode] = (loads[secCode] || 0) + pCount;
+        if (secCode && effectiveLoad > 0) {
+          loads[secCode] = (loads[secCode] || 0) + effectiveLoad;
         }
       });
     });
@@ -1142,14 +1134,19 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
                       }`}
                     >
                       <div className="font-mono text-sm">
-                        {gradeTotalPeriods[g]} Waktu {g === 1 ? '(44+5 W5 Klinik/PKAR)' : ''}
+                        {gradeTotalPeriods[g]} Waktu{' '}
+                        {g === 1
+                          ? '(Termasuk 5 W5 Klinik+PKAR)'
+                          : g === 2 || g === 3
+                          ? '(Termasuk Klinik)'
+                          : ''}
                       </div>
                       <div className="text-[10px] font-sans text-slate-300 font-bold mt-0.5">
                         Sasaran: {g <= 3 ? '49' : '50'} Waktu
                       </div>
                       <div className="text-[9px] font-sans text-slate-500 font-normal">
                         {g === 1
-                          ? 'W5 = 2.5 Klinik + 2.5 PKAR (Auto)'
+                          ? 'W5 = Klinik + PKAR (1 Waktu/Hari, Auto)'
                           : '(Tasmik: Pascawaktu · 07:00 Membaca)'}
                       </div>
                     </td>

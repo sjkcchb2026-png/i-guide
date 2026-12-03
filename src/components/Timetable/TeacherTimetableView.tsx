@@ -357,7 +357,7 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
                           className="font-bold text-[7.5px] leading-tight mt-0.5"
                           style={{ color: '#15803D' }}
                         >
-                          09:15-09:45 (0.5w Klinik + 0.5w PKAR)
+                          09:15-09:45 (Klinik + PKAR · 1 Waktu)
                         </div>
                       </td>
                     );

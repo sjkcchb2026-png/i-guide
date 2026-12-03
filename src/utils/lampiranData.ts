@@ -345,6 +345,11 @@ export function getAllCellTeacherCodes(
   if (!cell) return [];
   const codes = new Set<string>(parseTeacherCodes(cell.teacherCode));
   parseTeacherCodes(cell.secondaryTeacherCode).forEach((c) => codes.add(c));
+  if (Array.isArray(cell.klinikHalfEntries)) {
+    cell.klinikHalfEntries.forEach((entry) => {
+      parseTeacherCodes(entry.teacherCode).forEach((c) => codes.add(c));
+    });
+  }
   const pemCode = resolveCellPemulihanTeacher(cell, designatedPemulihanCode);
   if (pemCode) {
     parseTeacherCodes(pemCode).forEach((c) => codes.add(c));
@@ -462,6 +467,9 @@ export function doesCellMatchTeacherEntry(
   const codeTokens = [
     ...parseTeacherCodes(cell.teacherCode),
     ...parseTeacherCodes(cell.secondaryTeacherCode),
+    ...(Array.isArray(cell.klinikHalfEntries)
+      ? cell.klinikHalfEntries.flatMap((entry) => parseTeacherCodes(entry.teacherCode))
+      : []),
   ];
   if (tCode && codeTokens.includes(tCode)) return true;
   if (tId && codeTokens.includes(tId)) return true;
@@ -618,25 +626,55 @@ export function buildTeacherOptionAMatrix(
 
         const baseUpper = (cell.subjectCode || '').trim().toUpperCase();
 
-        // Tahun 1 W5 (09:15-09:45): Combined Klinik (15m / 0.5w) + PKAR (15m / 0.5w)
+        // Tahun 1 W5 (09:15-09:45): Klinik + PKAR digabung menjadi 1 waktu berterusan (tidak dipecahkan)
         if (grade === 1 && gs.slotId === 'W5' && (cell.isAutoPKAR || baseUpper.includes('PKAR') || baseUpper.startsWith('KLI'))) {
           const klinikCode = (cell.klinikSubjectCode || baseUpper.split('+')[0] || 'KLINIK').trim().toUpperCase();
           const klinikName = getSubjectFullName(klinikCode, 'PROGRAM KLINIK');
-          const totalLen = cell.periodLength ?? 1;
+          const totalLen = cell.periodLength && cell.periodLength >= 1 ? cell.periodLength : 1;
+          const combinedCode = `${klinikCode}+PKAR`;
+          const combinedName = `${klinikName} + PKAR`;
           grid[day]['W5'] = {
             grade: 1,
             gradeLabel: 'T.1',
-            subjectCode: `${klinikCode}+PKAR`,
-            subjectName: `${klinikName} + PKAR`,
+            subjectCode: combinedCode,
+            subjectName: combinedName,
             time: '09:15-09:45',
             periodLength: totalLen,
             isPKAR: true,
           };
           daily[day] += totalLen;
           taughtGrades.add(1);
-          recordAnalysis(klinikCode, klinikName, 1, 'Tahun 1', 0.5);
-          recordAnalysis('PKAR', 'PROGRAM PEMBENTUKAN KARAKTER', 1, 'Tahun 1', 0.5);
+          recordAnalysis(combinedCode, combinedName, 1, 'Tahun 1', totalLen);
           return;
+        }
+
+        // Tahun 2 & 3 paired Klinik (e.g. KLIBM 0.5 + KLIBI 0.5 inside 1 slot)
+        if (Array.isArray(cell.klinikHalfEntries) && cell.klinikHalfEntries.length > 0 && mainstreamMatch) {
+          const matchingEntries = cell.klinikHalfEntries.filter((entry) =>
+            parseTeacherCodes(entry.teacherCode).includes(tCode)
+          );
+          if (matchingEntries.length > 0) {
+            const matchedLen = matchingEntries.reduce((acc, e) => acc + Number(e.len || 0.5), 0);
+            const combinedCode = matchingEntries.map((e) => e.code.toUpperCase()).join('+');
+            const combinedName = matchingEntries
+              .map((e) => e.name || getSubjectFullName(e.code, 'PROGRAM KLINIK'))
+              .join(' + ');
+            grid[day][gs.slotId] = {
+              grade,
+              subjectCode: combinedCode,
+              subjectName: combinedName,
+              time: `${gs.startTime}-${gs.endTime}`,
+              periodLength: matchedLen,
+              isPemulihanSlot: true,
+            };
+            daily[day] += matchedLen;
+            taughtGrades.add(grade);
+            matchingEntries.forEach((e) => {
+              const eCode = e.code.toUpperCase();
+              recordAnalysis(eCode, e.name || getSubjectFullName(eCode, 'PROGRAM KLINIK'), grade, `Tahun ${grade}`, Number(e.len || 0.5));
+            });
+            return;
+          }
         }
 
         const { code: subjCode, name: subjName } = pemulihanMatch
@@ -647,7 +685,9 @@ export function buildTeacherOptionAMatrix(
               cell.subjectName,
               cell.teacherCode
             );
-        const len = cell.periodLength ?? 1;
+        const len = pemulihanMatch
+          ? (cell.pemulihanPeriodLength ?? cell.periodLength ?? 1)
+          : (cell.periodLength ?? 1);
 
         // Handle Tasmik (post-school or Friday slot)
         if (gs.slotId === 'TASMIK' || subjCode === 'TASMIK') {
@@ -821,20 +861,18 @@ export function buildClassLampiranAAnalysis(
       if (!cell || !cell.subjectCode) return;
       const sCode = cell.subjectCode.trim().toUpperCase();
 
-      // Tahun 1 W5 (Klinik + PKAR) -> break into 0.5 Klinik + 0.5 PKAR for Lampiran A analysis
+      // Tahun 1 W5 (Klinik + PKAR) -> 1 unified period (never split into extra PKAR period)
       if (grade === 1 && s.slotId === 'W5' && (cell.isAutoPKAR || sCode.includes('PKAR') || sCode.startsWith('KLI'))) {
         hasAnyScheduledRegular = true;
         const klinikCode = (cell.klinikSubjectCode || sCode.split('+')[0] || 'KLINIK').trim().toUpperCase();
+        const combinedCode = `${klinikCode}+PKAR`;
+        const combinedName = `${getSubjectFullName(klinikCode, 'PROGRAM KLINIK')} + PKAR`;
         const tCode = (cell.teacherCode || '').trim();
-        [
-          { code: klinikCode, name: getSubjectFullName(klinikCode, 'PROGRAM KLINIK'), len: 0.5 },
-          { code: 'PKAR', name: 'PROGRAM PEMBENTUKAN KARAKTER', len: 0.5 },
-        ].forEach((part) => {
-          const key = `${part.code}__${tCode}`;
-          const ex = grouped.get(key);
-          if (ex) ex.bilWaktu += part.len;
-          else grouped.set(key, { rawTeacherCode: tCode, subjectCode: part.code, subjectName: part.name, bilWaktu: part.len });
-        });
+        const w5Len = cell.periodLength && cell.periodLength >= 1 ? cell.periodLength : 1;
+        const key = `${combinedCode}__${tCode}`;
+        const ex = grouped.get(key);
+        if (ex) ex.bilWaktu += w5Len;
+        else grouped.set(key, { rawTeacherCode: tCode, subjectCode: combinedCode, subjectName: combinedName, bilWaktu: w5Len });
         return;
       }
 
@@ -844,6 +882,21 @@ export function buildClassLampiranAAnalysis(
 
       if (sCode !== 'PN' && s.slotId !== 'TASMIK') {
         hasAnyScheduledRegular = true;
+      }
+
+      // Paired Tahun 2-3 Klinik (0.5 + 0.5 inside 1 slot)
+      if (Array.isArray(cell.klinikHalfEntries) && cell.klinikHalfEntries.length > 0) {
+        cell.klinikHalfEntries.forEach((entry) => {
+          const eCode = entry.code.trim().toUpperCase();
+          const eTeacher = (entry.teacherCode || '').trim();
+          const eLen = Number(entry.len || 0.5);
+          const eKey = `${eCode}__${eTeacher}`;
+          const eName = entry.name || getSubjectFullName(eCode, 'PROGRAM KLINIK');
+          const ex = grouped.get(eKey);
+          if (ex) ex.bilWaktu += eLen;
+          else grouped.set(eKey, { rawTeacherCode: eTeacher, subjectCode: eCode, subjectName: eName, bilWaktu: eLen });
+        });
+        return;
       }
 
       const tCode = sCode === 'PN' ? '' : (cell.teacherCode || '').trim();
@@ -861,6 +914,17 @@ export function buildClassLampiranAAnalysis(
           subjectName: resolvedSubjName,
           bilWaktu: len,
         });
+      }
+
+      // Also include attached Tahun 2-3 Klinik / Pemulihan in class analysis so 100% of Klinik periods are accounted for
+      if (cell.isPemulihan && cell.pemulihanSubjectCode) {
+        const pemTag = resolvePemulihanTagFromSubject(sCode, cell.pemulihanSubjectCode);
+        const pemT = resolveCellPemulihanTeacher(cell);
+        const pemLen = cell.pemulihanPeriodLength ?? 0.5;
+        const pKey = `${pemTag.code}__${pemT}`;
+        const pEx = grouped.get(pKey);
+        if (pEx) pEx.bilWaktu += pemLen;
+        else grouped.set(pKey, { rawTeacherCode: pemT, subjectCode: pemTag.code, subjectName: pemTag.name, bilWaktu: pemLen });
       }
     });
   });
@@ -900,17 +964,15 @@ export function buildClassLampiranAAnalysis(
       const t2 = r.secondaryTeachers?.[grade]?.trim() || '';
       const combined = code === 'AM' && t2 ? `${t1}/${t2}` : t1;
 
-      // For Tahun 1 Klinik row, split into 0.5 Klinik + 0.5 PKAR
+      // Tahun 1 Klinik + PKAR counts strictly as 1 unified period per unit (no extra PKAR split)
       if (grade === 1 && code.startsWith('KLI')) {
-        [
-          { sub: code, name: getSubjectFullName(code, r.subjectName), len: 0.5 },
-          { sub: 'PKAR', name: getSubjectFullName('PKAR'), len: 0.5 },
-        ].forEach((part) => {
-          const key = `${part.sub}__${combined}`;
-          const existing = grouped.get(key);
-          if (existing) existing.bilWaktu += part.len;
-          else grouped.set(key, { rawTeacherCode: combined, subjectCode: part.sub, subjectName: part.name, bilWaktu: part.len });
-        });
+        const combinedCode = `${code}+PKAR`;
+        const combinedName = `${getSubjectFullName(code, r.subjectName)} + PKAR`;
+        const unifiedLen = pCount < 1 ? 1 : pCount;
+        const key = `${combinedCode}__${combined}`;
+        const existing = grouped.get(key);
+        if (existing) existing.bilWaktu += unifiedLen;
+        else grouped.set(key, { rawTeacherCode: combined, subjectCode: combinedCode, subjectName: combinedName, bilWaktu: unifiedLen });
         return;
       }
 

@@ -31,13 +31,20 @@ export interface TimetableCell {
   isLocked?: boolean;   // Monday W1 PN or daily 09:30 PKAR
   hasClash?: boolean;   // flagged if teacher double-booked across grades
   clashDetails?: string;
-  isPemulihan?: boolean; // Flagged if Pemulihan / Klinik (PBM / PBI / PMT / PSN / PBC) attaches to mainstream subject
+  isPemulihan?: boolean; // Flagged if Pemulihan / Klinik (KLIBM / KLIBI / KLIMT / KLISN / KLIBC) attaches to mainstream subject
   pemulihanSubjectCode?: string; // e.g., KLIBM, KLIBI, KLIMT, KLISN, KLIBC
   pemulihanTeacherCode?: string;
+  pemulihanPeriodLength?: number; // Exact period weight (e.g. 0.5 or 1) for attached Klinik
   pemulihanManualOverride?: boolean;
   isManualSlot?: boolean;
   isAutoPKAR?: boolean;
   klinikSubjectCode?: string; // Tahun 1 W5 Klinik code (KLIBM..KLIBC) paired with PKAR
+  klinikHalfEntries?: Array<{
+    code: string;
+    name?: string;
+    teacherCode: string;
+    len: number;
+  }>; // Tahun 2-3 paired 0.5+0.5 Klinik entries inside a 1-period slot
 }
 
 // Full timetable store: [grade: 1-6][day: DayOfWeek][slotId: string] => TimetableCell

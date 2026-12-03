@@ -114,6 +114,12 @@ export function isPKARSubject(code?: string, name?: string): boolean {
   return c.startsWith('PKAR') || n.includes('PEMBENTUKAN KARAKTER');
 }
 
+export function isKlinikSubject(code?: string, name?: string): boolean {
+  const c = (code || '').trim().toUpperCase();
+  const n = (name || '').trim().toUpperCase();
+  return c === 'KLINIK' || c.startsWith('KLI') || n.startsWith('KLINIK ');
+}
+
 // --------------------------------------------------------------------------
 // 1A. 每日正课节数配置与特色项目配置 (KP2027 & KSSR)
 // --------------------------------------------------------------------------
@@ -162,17 +168,24 @@ export function getDayScheduleBounds(day: string, classLevel: number, academicYe
   };
 }
 
-// 自动排课队列彻底过滤掉 TASMIK、Program Membaca/Kerohanian 与 Klinik/PKAR
+// 自动排课队列过滤掉 TASMIK、Program Membaca/Kerohanian、PKAR 与一年级 W5 Klinik+PKAR；
+// 二年级与三年级 (Tahun 2 & 3) Klinik 100% 保留并计入排课与教师节数！
 export function filterAutoSchedulableAssignments(assignments: any[]) {
   return assignments.filter((asg) => {
     const code = String(asg.canonicalSubjectCode || asg.subjectCode || '').toUpperCase();
-    return (
-      code !== 'TASMIK' &&
-      code !== 'MEMBACA' &&
-      code !== 'KEROHANIAN' &&
-      !code.startsWith('PKAR') &&
-      !code.startsWith('KLI')
-    );
+    if (
+      code === 'TASMIK' ||
+      code === 'MEMBACA' ||
+      code === 'KEROHANIAN' ||
+      code.startsWith('PKAR')
+    ) {
+      return false;
+    }
+    if (code.startsWith('KLI')) {
+      const level = resolveClassLevel(asg || {});
+      return level >= 2;
+    }
+    return true;
   });
 }
 
@@ -1362,24 +1375,18 @@ export function repairEmptyClassSlots(ctx: RepairEmptyClassSlotsParams): number 
       return false;
     }
 
-    if (isKP2027Year1 && classLevel === 1 && period === 4) {
-      const existingY1P4 = lessons
-        .filter((l) => resolveClassLevel(l) === 1 && l.periodNumber === 4 && l.countsAsClassPeriod && !l.isPemulihan)
-        .map((l) => ({ day: l.day, subjectCode: l.subjectCode, teacherId: l.teacherId }));
-      if (!canAssignYear1Period4(1, 4, subjectCode, teacherId, existingY1P4, strictY1P4)) {
-        return false;
-      }
-    }
-
     return canTeacherTakeBlockOnDay(teacherId, day, [period], classLevel, false, MAX_TEACHER_DAILY_PERIODS, true);
   };
 
   // Repair each unplaced assignment period-by-period
   for (const asg of assignments) {
+    const clsObjPre = classes.find((c) => c.classId === asg.classId);
+    const clsLevelPre = resolveClassLevel(clsObjPre || { className: asg.className });
     if (
       isTasmikSubject(asg.canonicalSubjectCode, asg.subjectName) ||
       isPKARSubject(asg.canonicalSubjectCode, asg.subjectName) ||
       isPemulihanSubject(asg.canonicalSubjectCode, asg.subjectName) ||
+      (isKlinikSubject(asg.canonicalSubjectCode, asg.subjectName) && clsLevelPre === 1) ||
       asg.isPemulihan ||
       isAMSubject(asg.canonicalSubjectCode, asg.subjectName) ||
       isPairedMoralIslam(asg.canonicalSubjectCode)
@@ -1389,10 +1396,10 @@ export function repairEmptyClassSlots(ctx: RepairEmptyClassSlotsParams): number 
 
     const required = asg.effectiveWeeklyPeriods || 0;
     let scheduled = scheduledPerAssignment.get(asg.assignmentId) || 0;
-    if (scheduled >= required) continue;
+    if (scheduled >= required || required < 1) continue;
 
-    const clsObj = classes.find((c) => c.classId === asg.classId);
-    const classLevel = resolveClassLevel(clsObj || { className: asg.className });
+    const clsObj = clsObjPre;
+    const classLevel = clsLevelPre;
     const baseMaxSubjects = getMaxSubjectsPerDay(classLevel);
     const teacherName = teacherMap.get(asg.teacherId)?.fullName || asg.teacherId;
 
@@ -1769,10 +1776,22 @@ export function runTimetableEngine(params: {
     canonicalSubjectCode: a.canonicalSubjectCode?.toUpperCase() || '',
   }));
 
-  // 分离常规排课、辅导课、Tasmik 课与 0.5 节 PKAR 课
+  // 分离常规排课、一年级 W5 Klinik+PKAR、二/三年级 Klinik、辅导课、Tasmik 课与 PKAR 课
   const pkarAssignments = normalizedAssignments.filter(
     (a) => isPKARSubject(a.canonicalSubjectCode, a.subjectName)
   );
+
+  const y1KlinikAssignments = normalizedAssignments.filter((a) => {
+    const cls = nonPrasekolahClasses.find((c) => c.classId === a.classId);
+    const level = resolveClassLevel(cls || { className: a.className, classId: a.classId });
+    return level === 1 && isKlinikSubject(a.canonicalSubjectCode, a.subjectName);
+  });
+
+  const t23KlinikAssignments = normalizedAssignments.filter((a) => {
+    const cls = nonPrasekolahClasses.find((c) => c.classId === a.classId);
+    const level = resolveClassLevel(cls || { className: a.className, classId: a.classId });
+    return (level === 2 || level === 3) && isKlinikSubject(a.canonicalSubjectCode, a.subjectName);
+  });
 
   const pemulihanAssignmentsList = normalizedAssignments.filter(
     (a) => isPemulihanSubject(a.canonicalSubjectCode, a.subjectName) || a.isPemulihan
@@ -1782,14 +1801,24 @@ export function runTimetableEngine(params: {
     isTasmikSubject(a.canonicalSubjectCode, a.subjectName)
   );
 
-  const academicAndPjAssignments = normalizedAssignments.filter(
-    (a) =>
-      !isTasmikSubject(a.canonicalSubjectCode, a.subjectName) &&
-      !isPemulihanSubject(a.canonicalSubjectCode, a.subjectName) &&
-      !isPKARSubject(a.canonicalSubjectCode, a.subjectName) &&
-      !isAMSubject(a.canonicalSubjectCode, a.subjectName) &&
-      !a.isPemulihan
-  );
+  const academicAndPjAssignments = normalizedAssignments.filter((a) => {
+    if (
+      isTasmikSubject(a.canonicalSubjectCode, a.subjectName) ||
+      isPemulihanSubject(a.canonicalSubjectCode, a.subjectName) ||
+      isPKARSubject(a.canonicalSubjectCode, a.subjectName) ||
+      isAMSubject(a.canonicalSubjectCode, a.subjectName) ||
+      a.isPemulihan
+    ) {
+      return false;
+    }
+    if (isKlinikSubject(a.canonicalSubjectCode, a.subjectName)) {
+      const cls = nonPrasekolahClasses.find((c) => c.classId === a.classId);
+      const level = resolveClassLevel(cls || { className: a.className, classId: a.classId });
+      // Tahun 1 Klinik is locked into W5 + PKAR; Tahun 2 & 3 Klinik are scheduled explicitly below
+      return false;
+    }
+    return true;
+  });
 
   // --------------------------------------------------------------------------
   // 1. 周会 (PN) 全员参与，所有在职教师自动 +1 节工作量 (SELASA Period 1)
@@ -1840,7 +1869,7 @@ export function runTimetableEngine(params: {
   });
 
   // --------------------------------------------------------------------------
-  // STEP 0B: 一年级 07:15 - 07:30 PROGRAM MEMBACA 固定留空（供后续手动指派老师）
+  // STEP 0B: 全校 07:00 - 07:15 PROGRAM MEMBACA / KEROHANIAN 固定时段（0 节工作量）
   // --------------------------------------------------------------------------
   const isKP2027Year1 = !academicYear || parseInt(academicYear, 10) >= 2027;
   if (isKP2027Year1) {
@@ -1852,17 +1881,94 @@ export function runTimetableEngine(params: {
   // --------------------------------------------------------------------------
   seedManualTasmikSlots(nonPrasekolahClasses, DAYS_OF_WEEK as any, lessons);
 
-  // 标记 PKAR 课目由自动对齐算法绑定，不需手动选师
+  // --------------------------------------------------------------------------
+  // STEP 0D: 一年级 W5 (09:15 - 09:45) Klinik + PKAR 结合为 1 节（同师连教，不再拆出多余 PKAR 节次）
+  // --------------------------------------------------------------------------
+  const y1CanonicalPlan: Array<{ day: DayOfWeek; code: string; name: string }> = [
+    { day: 'ISNIN', code: 'KLIBM', name: 'KLINIK BAHASA MELAYU' },
+    { day: 'SELASA', code: 'KLIBI', name: 'KLINIK BAHASA INGGERIS' },
+    { day: 'RABU', code: 'KLIMT', name: 'KLINIK MATEMATIK' },
+    { day: 'KHAMIS', code: 'KLISN', name: 'KLINIK SAINS' },
+    { day: 'JUMAAT', code: 'KLIBC', name: 'KLINIK BAHASA CINA' },
+  ];
+
+  nonPrasekolahClasses
+    .filter((c) => resolveClassLevel(c) === 1)
+    .forEach((cls) => {
+      const clsKliniks = y1KlinikAssignments.filter(
+        (a) => a.classId === cls.classId && (a.effectiveWeeklyPeriods || 0) > 0
+      );
+      if (clsKliniks.length === 0) return;
+
+      const remQuota = new Map<string, number>();
+      clsKliniks.forEach((a) => {
+        const qty = Math.max(1, Math.round(a.effectiveWeeklyPeriods || 1));
+        remQuota.set(a.assignmentId, qty);
+      });
+
+      y1CanonicalPlan.forEach(({ day, code, name }) => {
+        let picked = clsKliniks.find(
+          (a) => a.canonicalSubjectCode === code && (remQuota.get(a.assignmentId) || 0) > 0
+        );
+        if (!picked) {
+          picked =
+            clsKliniks.find((a) => (remQuota.get(a.assignmentId) || 0) > 0) || clsKliniks[0];
+        }
+        if (!picked) return;
+        remQuota.set(picked.assignmentId, Math.max(0, (remQuota.get(picked.assignmentId) || 0) - 1));
+
+        const tId = picked.teacherId || '';
+        const tObj = teacherMap.get(tId);
+        const kCode = picked.canonicalSubjectCode || code;
+        const kName = picked.subjectName || name;
+
+        classSlotOccupied.add(`${cls.classId}_${day}_5`);
+        recordSubjectPeriod(cls.classId, `${kCode}+PKAR`, day, 5);
+        if (tId) {
+          teacherSlotOccupied.add(`${tId}_${day}_5`);
+          incTeacherDayCount(tId, day, 1);
+          addTeacherPeriodOnDay(tId, day, 5);
+        }
+
+        lessons.push({
+          id: `y1_w5_${cls.classId}_${kCode}_${day}`,
+          day,
+          periodNumber: 5,
+          classId: cls.classId,
+          className: cls.className,
+          subjectCode: `${kCode}+PKAR`,
+          subjectName: `${kName} + PKAR`,
+          teacherId: tId,
+          teacherName: tObj?.fullName || tId,
+          countsAsClassPeriod: true,
+          countsAsTeacherPeriod: true,
+          isAutoPKAR: true,
+          fractionalPeriod: 1,
+        });
+      });
+
+      clsKliniks.forEach((a) => {
+        scheduledPerAssignment.set(a.assignmentId, a.effectiveWeeklyPeriods || 1);
+      });
+    });
+
+  // 标记 PKAR 课目已随 W5 Klinik+PKAR 自动绑定，不单独拆出多余节次
   pkarAssignments.forEach((asg) => {
-    scheduledPerAssignment.set(asg.assignmentId, 1);
+    scheduledPerAssignment.set(asg.assignmentId, asg.effectiveWeeklyPeriods || 1);
   });
 
-  // 预先计算每位教师每周总负荷（包含周二周会 PN +1.0 节）
+  // 预先计算每位教师每周总负荷（包含周二周会 PN +1.0 节，Tahun 1 Klinik+PKAR=1节，Tahun 2-3 Klinik 100% 计入）
   const teacherWeeklyTotals = new Map<string, number>();
   teachers.forEach((t) => teacherWeeklyTotals.set(t.teacherId, 1));
   normalizedAssignments.forEach((a) => {
     if (isTasmikSubject(a.canonicalSubjectCode, a.subjectName) || isPKARSubject(a.canonicalSubjectCode, a.subjectName)) return;
-    const w = a.effectiveWeeklyPeriods || 0;
+    const cls = nonPrasekolahClasses.find((c) => c.classId === a.classId);
+    const level = resolveClassLevel(cls || { className: a.className, classId: a.classId });
+    const rawW = a.effectiveWeeklyPeriods || 0;
+    const w =
+      isKlinikSubject(a.canonicalSubjectCode, a.subjectName) && level === 1 && rawW > 0 && rawW < 1
+        ? 1
+        : rawW;
     if (a.teacherId) {
       teacherWeeklyTotals.set(a.teacherId, (teacherWeeklyTotals.get(a.teacherId) || 1) + w);
     }
@@ -1873,27 +1979,14 @@ export function runTimetableEngine(params: {
   });
 
   const getTeacherDayLoad = (teacherId: string, day: string): number => {
-    let base = teacherDayPeriodCounts.get(`${teacherId}_${day}`) || 0;
-    if (isKP2027Year1) {
-      const hasY1P4 = lessons.some(
-        (l) =>
-          !l.isPemulihan &&
-          l.countsAsClassPeriod &&
-          resolveClassLevel(l) === 1 &&
-          l.day === day &&
-          l.periodNumber === 4 &&
-          l.teacherId === teacherId
-      );
-      if (hasY1P4) base += 0.5;
-    }
-    return base;
+    return teacherDayPeriodCounts.get(`${teacherId}_${day}`) || 0;
   };
 
   const countOtherDaysOver7 = (teacherId: string, excludeDay: string): number => {
     return DAYS_OF_WEEK.filter((d) => d !== excludeDay && getTeacherDayLoad(teacherId, d) > 7.0 + 1e-6).length;
   };
 
-  // 多节课块精确负荷与休息空档守门员（覆盖连堂 +2、一年级第4节 +0.5 PKAR、单日绝对 <= 8.0、每周最多1天 >7.0）
+  // 多节课块精确负荷与休息空档守门员（覆盖连堂 +2、单日绝对 <= 8.0、每周最多1天 >7.0）
   const canTeacherTakeBlockOnDay = (
     teacherId: string,
     day: string,
@@ -1905,8 +1998,7 @@ export function runTimetableEngine(params: {
   ): boolean => {
     if (!teacherId) return true;
     const curWorkload = getTeacherDayLoad(teacherId, day);
-    const pkarBonus = isKP2027Year1 && classLevel === 1 && periodsToBook.includes(4) ? 0.5 : 0;
-    const totalBlockCost = periodsToBook.length + pkarBonus;
+    const totalBlockCost = periodsToBook.length;
     const projectedLoad = curWorkload + totalBlockCost;
 
     // 绝对硬上限：任何老师单日绝不能超过 8.0 节
@@ -1930,13 +2022,13 @@ export function runTimetableEngine(params: {
     const basePeriods = getTeacherPeriodsOnDay(teacherId, day);
     for (let idx = 0; idx < periodsToBook.length; idx++) {
       const per = periodsToBook[idx];
-      const stepCost = 1 + (idx === 0 ? pkarBonus : 0);
+      const stepCost = 1;
       const ok = canTeacherTakeSlot(
         teacherId,
         day,
         per,
         [...basePeriods, ...periodsToBook.slice(0, idx)],
-        curWorkload + idx + (idx > 0 ? pkarBonus : 0),
+        curWorkload + idx,
         {
           dailyCap: Math.max(dailyCapOverride, projectedLoad),
           strictBreaks,
@@ -2800,6 +2892,204 @@ export function runTimetableEngine(params: {
   });
 
   // --------------------------------------------------------------------------
+  // STEP 3C: SCHEDULE TAHUN 2 & TAHUN 3 KLINIK (100% COUNTED IN CLASS & TEACHER WORKLOADS)
+  // Prefer empty class slots (pairing 0.5 + 0.5 into 1 slot when possible);
+  // only attach overflow to a different teacher's mainstream slot if class slots are 100% full.
+  // --------------------------------------------------------------------------
+  if (t23KlinikAssignments.length > 0) {
+    interface KlinikUnit {
+      asg: SubjectAssignment;
+      len: number; // 1 or 0.5
+    }
+    const kliniksByClass = new Map<string, SubjectAssignment[]>();
+    t23KlinikAssignments.forEach((a) => {
+      const list = kliniksByClass.get(a.classId) || [];
+      list.push(a);
+      kliniksByClass.set(a.classId, list);
+    });
+
+    kliniksByClass.forEach((clsKliniks, classId) => {
+      const clsObj = nonPrasekolahClasses.find((c) => c.classId === classId);
+      const classLevel = resolveClassLevel(clsObj || { className: clsKliniks[0]?.className || '' });
+
+      const fullUnits: KlinikUnit[] = [];
+      const halfUnits: KlinikUnit[] = [];
+      clsKliniks.forEach((a) => {
+        const rem = Math.max(0, (a.effectiveWeeklyPeriods || 0) - (scheduledPerAssignment.get(a.assignmentId) || 0));
+        const whole = Math.floor(rem + 1e-6);
+        const frac = rem - whole;
+        for (let i = 0; i < whole; i++) {
+          fullUnits.push({ asg: a, len: 1 });
+        }
+        if (frac >= 0.25) {
+          halfUnits.push({ asg: a, len: Math.round(frac * 2) / 2 });
+        }
+      });
+
+      const pairedSlots: KlinikUnit[][] = [];
+      for (let i = 0; i + 1 < halfUnits.length; i += 2) {
+        pairedSlots.push([halfUnits[i], halfUnits[i + 1]]);
+      }
+      if (halfUnits.length % 2 === 1) {
+        pairedSlots.push([halfUnits[halfUnits.length - 1]]);
+      }
+
+      const slotRequests: KlinikUnit[][] = [...fullUnits.map((u) => [u]), ...pairedSlots];
+      const overflowUnits: KlinikUnit[] = [];
+
+      const getRecessAfter = () => (isKP2027Year1 && classLevel === 1 ? 4 : 5);
+      const checkConsecutiveBeforeOrAfter = (tId: string, day: string, period: number): boolean => {
+        if (!tId) return false;
+        const recessAfter = getRecessAfter();
+        const existing = getTeacherPeriodsOnDay(tId, day);
+        const simulated = Array.from(new Set([...existing, period])).sort((a, b) => a - b);
+        const seg = simulated.filter((p) => (period <= recessAfter ? p <= recessAfter : p > recessAfter));
+        let streak = 1;
+        for (let i = 1; i < seg.length; i++) {
+          if (seg[i] === seg[i - 1] + 1) {
+            streak++;
+            if (streak >= 5) return true;
+          } else {
+            streak = 1;
+          }
+        }
+        return false;
+      };
+
+      slotRequests.forEach((pair) => {
+        let placed = false;
+        const distinctTeachers = Array.from(new Set(pair.map((u) => u.asg.teacherId).filter(Boolean)));
+        const sortedDays = sortDaysLeastLoadedFirst([...DAYS_OF_WEEK], distinctTeachers);
+
+        for (const allowStreak5 of [false, true]) {
+          if (placed) break;
+          for (const day of sortedDays) {
+            if (placed) break;
+            const maxP = getDailyMaxPeriods(day, classLevel, academicYear);
+            for (let p = 1; p <= maxP; p++) {
+              if (classSlotOccupied.has(`${classId}_${day}_${p}`)) continue;
+              const teachersOk = pair.every((u) => {
+                if (!u.asg.teacherId) return true;
+                if (teacherSlotOccupied.has(`${u.asg.teacherId}_${day}_${p}`)) return false;
+                if (getTeacherDayLoad(u.asg.teacherId, day) + u.len > MAX_TEACHER_DAILY_PERIODS + 1e-6) {
+                  return false;
+                }
+                if (!allowStreak5 && checkConsecutiveBeforeOrAfter(u.asg.teacherId, day, p)) {
+                  return false;
+                }
+                return true;
+              });
+              if (!teachersOk) continue;
+
+              classSlotOccupied.add(`${classId}_${day}_${p}`);
+              let primaryId = '';
+              pair.forEach((u, idx) => {
+                const tId = u.asg.teacherId || '';
+                const tObj = teacherMap.get(tId);
+                if (tId) {
+                  teacherSlotOccupied.add(`${tId}_${day}_${p}`);
+                  incTeacherDayCount(tId, day, u.len);
+                  addTeacherPeriodOnDay(tId, day, p);
+                }
+                recordSubjectPeriod(classId, u.asg.canonicalSubjectCode, day, p);
+                const lessonId = `klinik_${classId}_${u.asg.canonicalSubjectCode}_${day}_P${p}_${idx}`;
+                if (idx === 0) primaryId = lessonId;
+
+                lessons.push({
+                  id: lessonId,
+                  day,
+                  periodNumber: p,
+                  classId,
+                  className: u.asg.className,
+                  subjectCode: u.asg.canonicalSubjectCode,
+                  subjectName: u.asg.subjectName,
+                  teacherId: tId,
+                  teacherName: tObj?.fullName || tId,
+                  parentTimetableSlotId: idx > 0 ? primaryId : undefined,
+                  countsAsClassPeriod: idx === 0,
+                  countsAsTeacherPeriod: true,
+                  fractionalPeriod: u.len,
+                });
+
+                scheduledPerAssignment.set(
+                  u.asg.assignmentId,
+                  (scheduledPerAssignment.get(u.asg.assignmentId) || 0) + u.len
+                );
+              });
+
+              placed = true;
+              break;
+            }
+          }
+        }
+
+        if (!placed) {
+          pair.forEach((u) => {
+            if (u.len >= 1) {
+              overflowUnits.push({ asg: u.asg, len: 0.5 }, { asg: u.asg, len: 0.5 });
+            } else {
+              overflowUnits.push(u);
+            }
+          });
+        }
+      });
+
+      // Attach any true overflow (when all 49 class slots are full) onto mainstream lessons taught by a DIFFERENT teacher
+      overflowUnits.forEach((u, idx) => {
+        const candidates = lessons.filter(
+          (l) =>
+            l.classId === classId &&
+            l.countsAsClassPeriod &&
+            !l.isPN &&
+            !l.isPemulihan &&
+            !l.isAutoPKAR &&
+            l.subjectCode.toUpperCase() !== 'PJ' &&
+            l.subjectCode.toUpperCase() !== 'PM/PAI' &&
+            !l.subjectCode.toUpperCase().startsWith('KLI') &&
+            l.teacherId !== u.asg.teacherId &&
+            !lessons.some((other) => other.parentTimetableSlotId === l.id && other.isPemulihan) &&
+            (!u.asg.teacherId ||
+              (!teacherSlotOccupied.has(`${u.asg.teacherId}_${l.day}_${l.periodNumber}`) &&
+                getTeacherDayLoad(u.asg.teacherId, l.day) + u.len <= MAX_TEACHER_DAILY_PERIODS + 1e-6))
+        );
+
+        const target =
+          candidates.find((c) => c.subjectCode.toUpperCase() !== 'PM' && c.subjectCode.toUpperCase() !== 'PAI') ||
+          candidates[0];
+        if (!target) return;
+
+        if (u.asg.teacherId) {
+          teacherSlotOccupied.add(`${u.asg.teacherId}_${target.day}_${target.periodNumber}`);
+          incTeacherDayCount(u.asg.teacherId, target.day, u.len);
+          addTeacherPeriodOnDay(u.asg.teacherId, target.day, target.periodNumber);
+        }
+
+        lessons.push({
+          id: `klinik_attach_${classId}_${u.asg.canonicalSubjectCode}_${target.day}_P${target.periodNumber}_${idx}`,
+          day: target.day,
+          periodNumber: target.periodNumber,
+          classId,
+          className: u.asg.className,
+          subjectCode: u.asg.canonicalSubjectCode,
+          subjectName: u.asg.subjectName,
+          teacherId: u.asg.teacherId,
+          teacherName: teacherMap.get(u.asg.teacherId)?.fullName || u.asg.teacherId,
+          isPemulihan: true,
+          parentTimetableSlotId: target.id,
+          countsAsClassPeriod: false,
+          countsAsTeacherPeriod: true,
+          fractionalPeriod: u.len,
+        });
+
+        scheduledPerAssignment.set(
+          u.asg.assignmentId,
+          (scheduledPerAssignment.get(u.asg.assignmentId) || 0) + u.len
+        );
+      });
+    });
+  }
+
+  // --------------------------------------------------------------------------
   // 3. PEMULIHAN (辅导课) 2+1+1 分布与“优先抽连堂第2节”算法 (同步受限于每日 <= 8 节硬上限)
   // --------------------------------------------------------------------------
   pemulihanAssignmentsList.forEach((pAsg) => {
@@ -2915,7 +3205,7 @@ export function runTimetableEngine(params: {
   });
 
   // --------------------------------------------------------------------------
-  // STEP 5: 自动将每日 PKAR (0.5 节) 绑定给“下课前那一节”的进班老师，并计入 +0.5 节工作量
+  // STEP 5: 统一作息下 Tahun 1 W5 已锁定为 Klinik+PKAR（1 节），清理历史遗留 4.5 节 PKAR
   // --------------------------------------------------------------------------
   const finalLessons = autoPairPKARWithPreRecessTeacher(
     lessons,
@@ -2932,7 +3222,7 @@ export function runTimetableEngine(params: {
     }
     const req = asg.effectiveWeeklyPeriods;
     const sch = scheduledPerAssignment.get(asg.assignmentId) || 0;
-    if (sch < req) {
+    if (sch + 1e-6 < req) {
       unplacedCount += req - sch;
     }
   });

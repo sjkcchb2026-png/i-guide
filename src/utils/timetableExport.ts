@@ -522,7 +522,7 @@ export function buildLampiranBTeacherSheet(
               font: { bold: true, size: 9.5, color: { argb: 'FF000000' } },
             },
             {
-              text: '09:15-09:45 (0.5w Klinik + 0.5w PKAR)',
+              text: '09:15-09:45 (Klinik + PKAR · 1 Waktu)',
               font: { bold: true, size: 7.5, color: { argb: 'FF15803D' } },
             },
           ],

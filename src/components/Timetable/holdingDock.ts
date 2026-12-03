@@ -153,10 +153,16 @@ export function computeUnscheduledLessons(
       });
     }
 
-    // 3. All remaining regular subjects
+    // 3. All remaining regular subjects (plus Tahun 2 & 3 Klinik which 100% count in class periods)
     for (const row of matrixData) {
       const code = (row.subjectCode || '').toUpperCase().trim();
-      if (!code || handledCodes.has(code) || code.startsWith('PKAR') || code.startsWith('KLI')) continue;
+      const isKli = code.startsWith('KLI');
+      if (!code || code.startsWith('PKAR')) continue;
+      if (isKli) {
+        if (grade !== 2 && grade !== 3) continue;
+      } else if (handledCodes.has(code)) {
+        continue;
+      }
       const count = Number(row.periods?.[grade] || 0);
       if (count <= 0) continue;
 
@@ -173,7 +179,7 @@ export function computeUnscheduledLessons(
       });
     }
 
-    // Count actually scheduled regular slots for this grade
+    // Count actually scheduled regular slots (and T2/T3 Klinik periods) for this grade
     const scheduledCounts = new Map<string, number>();
     for (const day of DAYS_OF_WEEK) {
       const slots = getGradeDaySlots(grade, day, academicYear);
@@ -189,6 +195,29 @@ export function computeUnscheduledLessons(
         }
         const cell = schedule[grade]?.[day]?.[s.slotId];
         if (!cell || !cell.subjectCode) continue;
+
+        // Count paired Klinik 0.5+0.5 entries inside a shared slot
+        if (Array.isArray(cell.klinikHalfEntries) && cell.klinikHalfEntries.length > 0 && (grade === 2 || grade === 3)) {
+          cell.klinikHalfEntries.forEach((entry) => {
+            const eCode = (entry.code || '').toUpperCase().trim();
+            if (eCode) {
+              scheduledCounts.set(eCode, (scheduledCounts.get(eCode) || 0) + (entry.len || 0.5));
+            }
+          });
+          continue;
+        }
+
+        // Count overflow Klinik attached onto a mainstream lesson
+        if (cell.isPemulihan && cell.pemulihanSubjectCode && (grade === 2 || grade === 3)) {
+          const pemCode = cell.pemulihanSubjectCode.toUpperCase().trim();
+          if (pemCode.startsWith('KLI')) {
+            scheduledCounts.set(
+              pemCode,
+              (scheduledCounts.get(pemCode) || 0) + (cell.pemulihanPeriodLength ?? 0.5)
+            );
+          }
+        }
+
         const code = cell.subjectCode.toUpperCase().trim();
         if (
           !code ||
@@ -196,9 +225,14 @@ export function computeUnscheduledLessons(
           code === 'MEMBACA' ||
           code === 'KEROHANIAN' ||
           code === 'TASMIK' ||
-          code.startsWith('PKAR') ||
-          code.startsWith('KLI')
+          code.startsWith('PKAR')
         ) {
+          continue;
+        }
+        if (code.startsWith('KLI')) {
+          if (grade === 2 || grade === 3) {
+            scheduledCounts.set(code, (scheduledCounts.get(code) || 0) + (cell.periodLength ?? 1));
+          }
           continue;
         }
         scheduledCounts.set(code, (scheduledCounts.get(code) || 0) + 1);
@@ -208,7 +242,8 @@ export function computeUnscheduledLessons(
     // Emit missing cards
     for (const spec of expectedList) {
       const actual = scheduledCounts.get(spec.subjectCode) || 0;
-      const missing = Math.max(0, spec.expected - actual);
+      const missingCount = Math.max(0, spec.expected - actual);
+      const missing = missingCount > 1e-6 ? Math.ceil(missingCount - 1e-6) : 0;
       for (let i = 1; i <= missing; i++) {
         cards.push({
           id: `dock_g${grade}_${spec.subjectCode}_${i}`,
