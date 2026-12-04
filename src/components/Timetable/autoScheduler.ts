@@ -129,6 +129,7 @@ interface SchedBlock {
   length: number;
   adminTier: AdminRoleTier;
   teacherWeeklyLoad: number;
+  fromSplit?: boolean;
 }
 
 const CORE_SUBJECTS = new Set(['BC', 'BM', 'BI', 'MT', 'SN', 'AM']);
@@ -1186,28 +1187,29 @@ function runSingleScheduleAttempt(
   });
 
   // ============================================================================
-  // PARTITION INTO HUMAN 4-STEP SCHEDULING ORDER (Jadual waktu 2027_261123_V3.0)
+  // PARTITION INTO HUMAN 5-STEP SCHEDULING ORDER (Jadual waktu 2027_261123_V3.0)
   // ============================================================================
-  // Pre-locked above: P (PN / Perhimpunan) & fixed/special slots (MEMBACA, PKAR, TASMIK).
+  // Pre-locked above: P (PN / Perhimpunan) & Tahun 1 W5 Klinik+PKAR (+ MEMBACA, TASMIK).
+  // Step 0: School-wide T.1–T.6 PM/PAI parallel synchronized blocks (2p -> 1p, 0 clashes for MFA & PM teachers, no cross-recess, <=4 consecutive).
   // Step 1: Most weekly periods regular teachers + core multi-period blocks (BC, BM, BI, MT, SN, AM: 3p / 2p).
-  // Step 2: Vice Principals / Admin teachers' core subjects + PM/PAI parallel synchronized blocks.
+  // Step 2: Vice Principals / Admin teachers' core multi-period subjects.
   // Step 3: Remaining 2-period subjects (SEJ, RBT, PSV, etc.) + Principal (GB) teaching blocks.
   // Step 4: All 1-period single subjects & gap filling (PJ early morning & non-consecutive days for Tahap 2, PK, MZ, and remaining 1p singles).
 
+  const step0PmPaiBlocks: SchedBlock[] = [];
   const step1RegularCoreBlocks: SchedBlock[] = [];
-  const step2VPAndPmPaiBlocks: SchedBlock[] = [];
+  const step2VPBlocks: SchedBlock[] = [];
   const step3TwoPeriodAndPrincipalBlocks: SchedBlock[] = [];
   const step4SingleBlocks: SchedBlock[] = [];
 
   allBlocks.forEach((b) => {
     const sc = b.subjectCode;
-    if (sc === 'PJ' || sc === 'PK' || sc === 'MZ') {
-      step4SingleBlocks.push(b);
+    if (sc === 'PM/PAI') {
+      step0PmPaiBlocks.push(b);
       return;
     }
-    if (sc === 'PM/PAI') {
-      if (b.length === 1) step4SingleBlocks.push(b);
-      else step2VPAndPmPaiBlocks.push(b);
+    if (sc === 'PJ' || sc === 'PK' || sc === 'MZ') {
+      step4SingleBlocks.push(b);
       return;
     }
     if (b.adminTier === 'PRINCIPAL') {
@@ -1219,7 +1221,7 @@ function runSingleScheduleAttempt(
       if (b.length === 1) {
         step4SingleBlocks.push(b);
       } else if (b.adminTier === 'VICE_PRINCIPAL') {
-        step2VPAndPmPaiBlocks.push(b);
+        step2VPBlocks.push(b);
       } else {
         step1RegularCoreBlocks.push(b);
       }
@@ -1231,6 +1233,13 @@ function runSingleScheduleAttempt(
     } else {
       step4SingleBlocks.push(b);
     }
+  });
+
+  // Sort Step 0: PM/PAI parallel blocks across T.1–T.6 (2p -> 1p, then weekly load DESC, grade ASC)
+  step0PmPaiBlocks.sort((a, b) => {
+    if (b.length !== a.length) return b.length - a.length;
+    if (b.teacherWeeklyLoad !== a.teacherWeeklyLoad) return b.teacherWeeklyLoad - a.teacherWeeklyLoad;
+    return a.grade - b.grade;
   });
 
   // Sort Step 1: Dual-teacher co-taught blocks (e.g. AM) & highest weekly load teachers first, then 3p -> 2p
@@ -1250,8 +1259,8 @@ function runSingleScheduleAttempt(
     return a.grade - b.grade;
   });
 
-  // Sort Step 2: Vice Principals' core subjects & PM/PAI parallel blocks by length DESC, weekly load DESC
-  step2VPAndPmPaiBlocks.sort((a, b) => {
+  // Sort Step 2: Vice Principals' core subjects by length DESC, weekly load DESC
+  step2VPBlocks.sort((a, b) => {
     if (b.length !== a.length) return b.length - a.length;
     if (b.teacherWeeklyLoad !== a.teacherWeeklyLoad) return b.teacherWeeklyLoad - a.teacherWeeklyLoad;
     return a.grade - b.grade;
@@ -1774,8 +1783,8 @@ function runSingleScheduleAttempt(
     }
 
     if (block.length === 3) {
-      const part2: SchedBlock = { ...block, id: `${block.id}_split2`, length: 2 };
-      const part1: SchedBlock = { ...block, id: `${block.id}_split1`, length: 1 };
+      const part2: SchedBlock = { ...block, id: `${block.id}_split2`, length: 2, fromSplit: true };
+      const part1: SchedBlock = { ...block, id: `${block.id}_split1`, length: 1, fromSplit: true };
       placeBlockWithElasticSplit(part2, deferredSingles);
       deferredSingles.push(part1);
       return;
@@ -1783,8 +1792,8 @@ function runSingleScheduleAttempt(
 
     if (block.length === 2) {
       deferredSingles.push(
-        { ...block, id: `${block.id}_s1`, length: 1 },
-        { ...block, id: `${block.id}_s2`, length: 1 }
+        { ...block, id: `${block.id}_s1`, length: 1, fromSplit: true },
+        { ...block, id: `${block.id}_s2`, length: 1, fromSplit: true }
       );
       return;
     }
@@ -1794,13 +1803,18 @@ function runSingleScheduleAttempt(
 
   const deferredFromSteps1To3: SchedBlock[] = [];
 
+  // EXECUTE STEP 0: School-wide T.1–T.6 PM/PAI Parallel Synchronized Blocks (2p -> 1p, 0 clashes, no cross-recess)
+  for (const b of step0PmPaiBlocks) {
+    placeBlockWithElasticSplit(b, deferredFromSteps1To3);
+  }
+
   // EXECUTE STEP 1: Regular Teachers' Core Multi-Period Subjects (Most Weekly Periods First, 3p -> 2p)
   for (const b of step1RegularCoreBlocks) {
     placeBlockWithElasticSplit(b, deferredFromSteps1To3);
   }
 
-  // EXECUTE STEP 2: Vice Principals' Core Subjects & PM/PAI Parallel Blocks
-  for (const b of step2VPAndPmPaiBlocks) {
+  // EXECUTE STEP 2: Vice Principals' Core Subjects
+  for (const b of step2VPBlocks) {
     placeBlockWithElasticSplit(b, deferredFromSteps1To3);
   }
 
@@ -1885,9 +1899,15 @@ function runSingleScheduleAttempt(
   };
 
   const placeSingleWithZeroSlotGuarantee = (single: SchedBlock, preferredDays?: DayOfWeek[]): boolean => {
+    const zeroSameSubDays = DAYS_OF_WEEK.filter(
+      (d) => countSubjectPeriodsOnDay(single.grade, d, single.subjectCode) === 0
+    );
+    const diffDaysPref =
+      preferredDays || (zeroSameSubDays.length > 0 ? shuffleWithPrng(zeroSameSubDays, rand) : undefined);
+
     // 1. STRICT DIFFERENT-DAY PRIORITY (<= 4 consecutive, NO same-day duplicate -> avoids Rentas Rehat W1,W2+W10)
     if (
-      tryPlaceBlockIntact(single, preferredDays, false, 4, false, true) ||
+      tryPlaceBlockIntact(single, diffDaysPref, false, 4, false, true) ||
       tryPlaceWithOneHopSwap(single, false, false, 4, false, true) ||
       tryPlaceWithChainOrCrossGradeSwap(single, 4, false, false, true)
     ) {
@@ -1896,14 +1916,23 @@ function runSingleScheduleAttempt(
 
     // 2. STRICT DIFFERENT-DAY PRIORITY (<= 5 consecutive, STILL NO same-day duplicate)
     if (
-      tryPlaceBlockIntact(single, preferredDays, false, 5, false, true) ||
+      tryPlaceBlockIntact(single, diffDaysPref, false, 5, false, true) ||
       tryPlaceWithOneHopSwap(single, false, true, 5, false, true) ||
       tryPlaceWithChainOrCrossGradeSwap(single, 5, false, false, true)
     ) {
       return true;
     }
 
-    // 3. Same-day merge ONLY inside the SAME half-day & contiguous (forbidCrossRecessSameDay = true)
+    // 3. STRICT DIFFERENT-DAY PRIORITY with relaxed streakLimit = 99 (STILL NO same-day duplicate & 0 clashes)
+    if (
+      tryPlaceBlockIntact(single, diffDaysPref, false, 99, true, true) ||
+      tryPlaceWithOneHopSwap(single, false, true, 99, true, true) ||
+      tryPlaceWithChainOrCrossGradeSwap(single, 99, false, true, true)
+    ) {
+      return true;
+    }
+
+    // 4. Same-day merge ONLY inside the SAME half-day & contiguous (forbidCrossRecessSameDay = true)
     if (
       tryPlaceBlockIntact(single, preferredDays, true, 4, false, true) ||
       tryPlaceWithOneHopSwap(single, true, false, 4, false, true) ||
@@ -1915,11 +1944,8 @@ function runSingleScheduleAttempt(
       return true;
     }
 
-    // 4. Bypass daily subject cap (first different days, then contiguous same-day; strictly NO cross-recess!)
+    // 5. Bypass daily subject cap on same half-day contiguous (strictly NO cross-recess!)
     if (
-      tryPlaceBlockIntact(single, preferredDays, false, 5, true, true) ||
-      tryPlaceWithOneHopSwap(single, false, true, 5, true, true) ||
-      tryPlaceWithChainOrCrossGradeSwap(single, 5, false, true, true) ||
       tryPlaceBlockIntact(single, preferredDays, true, 5, true, true) ||
       tryPlaceWithOneHopSwap(single, true, true, 5, true, true) ||
       tryPlaceWithChainOrCrossGradeSwap(single, 5, true, true, true)
@@ -1927,14 +1953,19 @@ function runSingleScheduleAttempt(
       return true;
     }
 
-    // 5. Absolute 0-clash, 0-slot-kosong emergency placement (still prefers non-cross-recess first)
-    return (
-      tryPlaceBlockIntact(single, preferredDays, false, 99, true, true) ||
-      tryPlaceWithOneHopSwap(single, false, true, 99, true, true) ||
-      tryPlaceWithChainOrCrossGradeSwap(single, 99, false, true, true) ||
+    // 6. Absolute 0-clash, 0-slot-kosong emergency placement:
+    //    For split singles (fromSplit === true), strictly forbid placing into the opposite half-day (0 Rentas Rehat).
+    if (
       tryPlaceBlockIntact(single, preferredDays, true, 99, true, true) ||
       tryPlaceWithOneHopSwap(single, true, true, 99, true, true) ||
-      tryPlaceWithChainOrCrossGradeSwap(single, 99, true, true, true) ||
+      tryPlaceWithChainOrCrossGradeSwap(single, 99, true, true, true)
+    ) {
+      return true;
+    }
+    if (single.fromSplit) {
+      return false;
+    }
+    return (
       tryPlaceBlockIntact(single, preferredDays, true, 99, true, false) ||
       tryPlaceWithOneHopSwap(single, true, true, 99, true, false) ||
       tryPlaceWithChainOrCrossGradeSwap(single, 99, true, true, false)
@@ -2031,9 +2062,146 @@ function runSingleScheduleAttempt(
     });
   });
 
+  // Cross-Grade Unblock: Before ever touching forceFillEmptySlotEvenWithClash, if an empty slot (grade, day, slot)
+  // only conflicts because teacher T is teaching in `otherGrade` at that same time, swap `otherGrade`'s lesson
+  // with another legal slot in `otherGrade` (or empty slot in `otherGrade`) to free teacher T and achieve 0 clashes.
+  const tryCrossGradeUnblock = (single: SchedBlock): boolean => {
+    const cell = buildCellFromBlock(single);
+    const grade = single.grade;
+    const cellTeachers = new Set(getAllCellTeacherCodes(cell, normalizedPemCode));
+    const emptySlots: Array<{ day: DayOfWeek; slot: SlotTimeInfo; sameSubCount: number }> = [];
+
+    for (const day of DAYS_OF_WEEK) {
+      const sameSubCount = countSubjectPeriodsOnDay(grade, day, single.subjectCode);
+      for (const slot of getRegSlots(grade, day)) {
+        if (grid[grade]?.[day]?.[slot.slotId] === null) {
+          emptySlots.push({ day, slot, sameSubCount });
+        }
+      }
+    }
+    if (emptySlots.length === 0) return false;
+
+    // Sort empty slots: days with 0 periods of this subject first (never Rentas Rehat), then contiguous same-half-day
+    emptySlots.sort((a, b) => {
+      const aCross = wouldCreateCrossRecessSplit(grade, a.day, [a.slot], single.subjectCode) ? 1 : 0;
+      const bCross = wouldCreateCrossRecessSplit(grade, b.day, [b.slot], single.subjectCode) ? 1 : 0;
+      if (aCross !== bCross) return aCross - bCross;
+      if (a.sameSubCount !== b.sameSubCount) return a.sameSubCount - b.sameSubCount;
+      return 0;
+    });
+
+    const isMovable = (c: TimetableCell | null | undefined, allowPj = true): c is TimetableCell =>
+      Boolean(c && !c.isLocked && c.subjectCode !== 'PN' && (allowPj || c.subjectCode !== 'PJ'));
+
+    for (const strictLayout of [true, false]) {
+      if (strictLayout === false && single.fromSplit) continue;
+      for (const streakLimit of [5, 99]) {
+        for (const e of emptySlots) {
+          if (
+            strictLayout &&
+            wouldViolateSameDaySubjectRules(grade, e.day, [e.slot], single.subjectCode, false, true, true)
+          ) {
+            continue;
+          }
+          // First check if directly 0-clash placeable (e.g. post-compaction)
+          if (canPlaceAt(grade, e.day, [e.slot], cell, streakLimit)) {
+            bookSlots(grade, e.day, [e.slot], cell);
+            return true;
+          }
+
+          // Find overlapping blockers in other grades
+          const blockers: Array<{ otherGrade: number; slot: SlotTimeInfo; cell: TimetableCell }> = [];
+          for (let og = 1; og <= 6; og++) {
+            if (og === grade) continue;
+            for (const os of getRegSlots(og, e.day)) {
+              if (Math.max(os.startMinutes, e.slot.startMinutes) >= Math.min(os.endMinutes, e.slot.endMinutes))
+                continue;
+              const oc = grid[og]?.[e.day]?.[os.slotId];
+              if (!oc) continue;
+              const oTeachers = getAllCellTeacherCodes(oc, normalizedPemCode);
+              if (oTeachers.some((t) => cellTeachers.has(t))) {
+                blockers.push({ otherGrade: og, slot: os, cell: oc });
+              }
+            }
+          }
+
+          if (blockers.length !== 1) continue;
+          const b = blockers[0];
+          if (!isMovable(b.cell, true)) continue;
+
+          unbookSlots(b.otherGrade, e.day, [b.slot]);
+
+          // Pass A: Move blocker to an empty slot in `b.otherGrade`
+          for (const dAlt of DAYS_OF_WEEK) {
+            for (const sAlt of getRegSlots(b.otherGrade, dAlt)) {
+              if (dAlt === e.day && sAlt.slotId === b.slot.slotId) continue;
+              if (grid[b.otherGrade]?.[dAlt]?.[sAlt.slotId] !== null) continue;
+              if (b.cell.subjectCode === 'PJ' && sAlt.slotId !== 'W1' && sAlt.slotId !== 'W2') continue;
+              if (
+                strictLayout &&
+                wouldViolateSameDaySubjectRules(b.otherGrade, dAlt, [sAlt], b.cell.subjectCode, false, true, true)
+              ) {
+                continue;
+              }
+              if (
+                canPlaceAt(b.otherGrade, dAlt, [sAlt], b.cell, streakLimit) &&
+                canPlaceAt(grade, e.day, [e.slot], cell, streakLimit)
+              ) {
+                bookSlots(b.otherGrade, dAlt, [sAlt], b.cell);
+                bookSlots(grade, e.day, [e.slot], cell);
+                return true;
+              }
+            }
+          }
+
+          // Pass B: Swap `b.cell` with another legal cell `swapCell` inside `b.otherGrade`
+          for (const dAlt of DAYS_OF_WEEK) {
+            for (const sAlt of getRegSlots(b.otherGrade, dAlt)) {
+              if (dAlt === e.day && sAlt.slotId === b.slot.slotId) continue;
+              const swapCell = grid[b.otherGrade]?.[dAlt]?.[sAlt.slotId];
+              if (!isMovable(swapCell, true)) continue;
+              if (b.cell.subjectCode === 'PJ' && sAlt.slotId !== 'W1' && sAlt.slotId !== 'W2') continue;
+              if (swapCell.subjectCode === 'PJ' && b.slot.slotId !== 'W1' && b.slot.slotId !== 'W2') continue;
+              const swapTeachers = getAllCellTeacherCodes(swapCell, normalizedPemCode);
+              if (swapTeachers.some((t) => cellTeachers.has(t))) continue;
+
+              unbookSlots(b.otherGrade, dAlt, [sAlt]);
+              const layoutSafe =
+                !strictLayout ||
+                (!wouldViolateSameDaySubjectRules(b.otherGrade, dAlt, [sAlt], b.cell.subjectCode, false, true, true) &&
+                  !wouldViolateSameDaySubjectRules(
+                    b.otherGrade,
+                    e.day,
+                    [b.slot],
+                    swapCell.subjectCode,
+                    false,
+                    true,
+                    true
+                  ));
+              if (
+                layoutSafe &&
+                canPlaceAt(b.otherGrade, dAlt, [sAlt], b.cell, streakLimit) &&
+                canPlaceAt(b.otherGrade, e.day, [b.slot], swapCell, streakLimit) &&
+                canPlaceAt(grade, e.day, [e.slot], cell, streakLimit)
+              ) {
+                bookSlots(b.otherGrade, dAlt, [sAlt], b.cell);
+                bookSlots(b.otherGrade, e.day, [b.slot], swapCell);
+                bookSlots(grade, e.day, [e.slot], cell);
+                return true;
+              }
+              bookSlots(b.otherGrade, dAlt, [sAlt], swapCell);
+            }
+          }
+
+          bookSlots(b.otherGrade, e.day, [b.slot], b.cell);
+        }
+      }
+    }
+    return false;
+  };
+
   // Guaranteed Fill (0 Slot Kosong Fallback):
-  // 1) Re-try any unplaced singles with relaxed 0-clash swaps after compaction
-  // 2) If literally no 0-clash slot exists, place into the class's empty slot with minimum clash (highlighted red for manual tweak) rather than leaving an empty slot or dropping the lesson!
+  // Strictly avoids clashing slots (clashCount dominates cost by 1,000,000x) and prefers non-cross-recess days first!
   const forceFillEmptySlotEvenWithClash = (single: SchedBlock): boolean => {
     const cell = buildCellFromBlock(single);
     const grade = single.grade;
@@ -2053,13 +2221,16 @@ function runSingleScheduleAttempt(
         const sameSubCount = countSubjectPeriodsOnDay(grade, day, single.subjectCode);
         const crossPenalty = wouldCreateCrossRecessSplit(grade, day, [s], single.subjectCode)
           ? 500
+          : wouldViolateSameDaySubjectRules(grade, day, [s], single.subjectCode, false, true, true)
+          ? 200
           : sameSubCount > 0
           ? 100
           : 0;
-        const pjPenalty = single.subjectCode !== 'PJ' && (s.slotId === 'W1' || s.slotId === 'W2') ? 0.5 : 0;
+        const pjPenalty = single.subjectCode !== 'PJ' && (s.slotId === 'W1' || s.slotId === 'W2') ? 5 : 0;
         const streak = getSimulatedMaxHalfDayStreak(day, [s], cell);
-        const streakPenalty = streak >= 6 ? 0.3 : streak === 5 ? 0.1 : 0;
-        const cost = clashCount * 10 + crossPenalty + pjPenalty + streakPenalty;
+        const streakPenalty = streak >= 6 ? 20 : streak === 5 ? 5 : 0;
+        // CRITICAL: clashCount MUST strictly dominate so a 0-clash empty slot is ALWAYS chosen over any clashing slot!
+        const cost = clashCount * 1_000_000 + crossPenalty + pjPenalty + streakPenalty;
         if (!bestEmpty || cost < bestEmpty.cost) {
           bestEmpty = { day, slot: s, cost };
         }
@@ -2075,7 +2246,11 @@ function runSingleScheduleAttempt(
 
   const stillUnplaced: SchedBlock[] = [];
   for (const single of unplacedSingles) {
-    if (!placeSingleWithZeroSlotGuarantee(single) && !forceFillEmptySlotEvenWithClash(single)) {
+    if (
+      !placeSingleWithZeroSlotGuarantee(single) &&
+      !tryCrossGradeUnblock(single) &&
+      !forceFillEmptySlotEvenWithClash(single)
+    ) {
       stillUnplaced.push(single);
     }
   }
