@@ -380,7 +380,7 @@ export function doesPositionGroupCrossRecess(
  * 自动排除 PN / TASMIK / MEMBACA / KEROHANIAN / PKAR，仅统计正规连续教学时间片 (gap <= 15 分钟视为连续)。
  */
 export function getMaxConsecutiveTeachingStreakInHalfDay(
-  intervals: Array<{ startMinutes: number; endMinutes: number; subjectCode?: string }>
+  intervals: Array<{ day?: string; startMinutes: number; endMinutes: number; subjectCode?: string }>
 ): number {
   const teaching = intervals
     .filter((i) => {
@@ -394,13 +394,17 @@ export function getMaxConsecutiveTeachingStreakInHalfDay(
         !sc.startsWith('PKAR')
       );
     })
-    .sort((a, b) => a.startMinutes - b.startMinutes);
+    .sort((a, b) => a.startMinutes - b.startMinutes || a.endMinutes - b.endMinutes);
 
   if (teaching.length === 0) return 0;
 
-  // Deduplicate simultaneous starts (e.g., co-teaching)
+  // Strictly deduplicate by (day, startMinutes, endMinutes) + simultaneous starts (co-teaching / PM+PAI)
+  const seenKeys = new Set<string>();
   const deduped: Array<{ startMinutes: number; endMinutes: number }> = [];
   for (const item of teaching) {
+    const dedupeKey = `${(item.day || '').toUpperCase()}_${item.startMinutes}_${item.endMinutes}`;
+    if (seenKeys.has(dedupeKey)) continue;
+    seenKeys.add(dedupeKey);
     const last = deduped[deduped.length - 1];
     if (last && Math.abs(last.startMinutes - item.startMinutes) < 5) {
       last.endMinutes = Math.max(last.endMinutes, item.endMinutes);

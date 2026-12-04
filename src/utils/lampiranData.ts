@@ -14,6 +14,7 @@ export interface TeacherDirectoryEntry {
   name: string;
   role?: string;
   position?: string;
+  majorOption?: string;
   isGuruPemulihan?: boolean;
 }
 
@@ -317,11 +318,38 @@ export function resolveTeacherNameOnly(
   return names.join(' / ');
 }
 
+export function isPaiOrGpiTeacher(
+  teacher?: {
+    code?: string;
+    name?: string;
+    position?: string;
+    role?: string;
+    majorOption?: string;
+  } | null
+): boolean {
+  if (!teacher) return false;
+  const code = (teacher.code || '').trim().toUpperCase();
+  const name = (teacher.name || '').trim().toUpperCase();
+  const pos = (teacher.position || '').trim().toUpperCase();
+  const role = (teacher.role || '').trim().toUpperCase();
+  const major = (teacher.majorOption || '').trim().toUpperCase();
+  return (
+    code === 'MFA' ||
+    pos.includes('GPI') ||
+    role.includes('GPI') ||
+    pos.includes('PENDIDIKAN ISLAM') ||
+    major === 'PAI' ||
+    name.includes('FAHIM AMAR')
+  );
+}
+
 export function getDesignatedPemulihanTeacherCode(
   teacherList?: TeacherDirectoryEntry[]
 ): string {
   if (!Array.isArray(teacherList)) return '';
-  const found = teacherList.find((t) => Boolean(t.isGuruPemulihan));
+  const found = teacherList.find(
+    (t) => t.isGuruPemulihan === true && !isPaiOrGpiTeacher(t)
+  );
   return found ? found.code.trim().toUpperCase() : '';
 }
 
@@ -331,11 +359,14 @@ export function resolveCellPemulihanTeacher(
 ): string {
   if (!cell || !cell.isPemulihan) return '';
   if (cell.pemulihanManualOverride && cell.pemulihanTeacherCode?.trim()) {
-    return cell.pemulihanTeacherCode.trim().toUpperCase();
+    const manualCode = cell.pemulihanTeacherCode.trim().toUpperCase();
+    return isPaiOrGpiTeacher({ code: manualCode }) ? '' : manualCode;
   }
   const designated = (designatedPemulihanCode || '').trim().toUpperCase();
-  if (designated) return designated;
-  return (cell.pemulihanTeacherCode || '').trim().toUpperCase();
+  if (designated && !isPaiOrGpiTeacher({ code: designated })) return designated;
+  if (designatedPemulihanCode !== undefined) return '';
+  const stored = (cell.pemulihanTeacherCode || '').trim().toUpperCase();
+  return stored && !isPaiOrGpiTeacher({ code: stored }) ? stored : '';
 }
 
 export function getAllCellTeacherCodes(
@@ -343,26 +374,37 @@ export function getAllCellTeacherCodes(
   designatedPemulihanCode?: string
 ): string[] {
   if (!cell) return [];
-  const codes = new Set<string>(parseTeacherCodes(cell.teacherCode));
-  parseTeacherCodes(cell.secondaryTeacherCode).forEach((c) => codes.add(c));
+  const codes = new Set<string>();
+  parseTeacherCodes(cell.teacherCode).forEach((c) => {
+    if (c && c !== '-') codes.add(c);
+  });
+  parseTeacherCodes(cell.secondaryTeacherCode).forEach((c) => {
+    if (c && c !== '-') codes.add(c);
+  });
   if (Array.isArray(cell.klinikHalfEntries)) {
     cell.klinikHalfEntries.forEach((entry) => {
-      parseTeacherCodes(entry.teacherCode).forEach((c) => codes.add(c));
+      parseTeacherCodes(entry.teacherCode).forEach((c) => {
+        if (c && c !== '-') codes.add(c);
+      });
     });
   }
   const pemCode = resolveCellPemulihanTeacher(cell, designatedPemulihanCode);
   if (pemCode) {
-    parseTeacherCodes(pemCode).forEach((c) => codes.add(c));
+    parseTeacherCodes(pemCode).forEach((c) => {
+      if (c && c !== '-' && !isPaiOrGpiTeacher({ code: c })) codes.add(c);
+    });
   }
-  return Array.from(codes);
+  return Array.from(new Set(codes));
 }
 
 export function hydrateSchedulePemulihanLinks(
   grid: ScheduleGrid,
   designatedPemulihanCode?: string
 ): ScheduleGrid {
-  const designated = (designatedPemulihanCode || '').trim().toUpperCase();
-  if (!designated) return grid;
+  const rawDesignated = (designatedPemulihanCode || '').trim().toUpperCase();
+  const designated =
+    rawDesignated && !isPaiOrGpiTeacher({ code: rawDesignated }) ? rawDesignated : '';
+
   [1, 2, 3, 4, 5, 6].forEach((grade) => {
     DAYS_OF_WEEK.forEach((day) => {
       const daySlots = grid[grade]?.[day];
@@ -370,12 +412,32 @@ export function hydrateSchedulePemulihanLinks(
       Object.values(daySlots).forEach((cell) => {
         if (!cell) return;
         const sCode = (cell.subjectCode || '').trim().toUpperCase();
+        const isPurePemOrKlinik =
+          sCode === 'KLIBM' ||
+          sCode === 'KLIBI' ||
+          sCode === 'KLIMT' ||
+          sCode === 'KLISN' ||
+          sCode === 'KLIBC' ||
+          sCode === 'PBM' ||
+          sCode === 'PMT';
+
+        if (cell.pemulihanTeacherCode && isPaiOrGpiTeacher({ code: cell.pemulihanTeacherCode })) {
+          cell.pemulihanTeacherCode = '';
+          if (!cell.pemulihanManualOverride) {
+            cell.isPemulihan = false;
+          }
+        }
+
+        if (!designated) {
+          if (cell.isPemulihan && !cell.pemulihanManualOverride) {
+            cell.pemulihanTeacherCode = '';
+          }
+          return;
+        }
+
         if (cell.isPemulihan && !cell.pemulihanManualOverride) {
           cell.pemulihanTeacherCode = designated;
-        } else if (
-          (sCode === 'KLIBM' || sCode === 'KLIBI' || sCode === 'KLIMT' || sCode === 'KLISN' || sCode === 'KLIBC' || sCode === 'PBM' || sCode === 'PMT') &&
-          !cell.teacherCode?.trim()
-        ) {
+        } else if (isPurePemOrKlinik && !cell.teacherCode?.trim()) {
           cell.teacherCode = designated;
         }
       });

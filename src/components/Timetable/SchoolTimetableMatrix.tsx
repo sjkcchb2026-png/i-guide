@@ -21,6 +21,7 @@ import {
 import {
   TeacherDirectoryEntry,
   getDesignatedPemulihanTeacherCode,
+  isPaiOrGpiTeacher,
   resolveTeacherNameOnly,
 } from '../../utils/lampiranData';
 import { 
@@ -552,6 +553,7 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
             category: ot.category,
             role: ot.role,
             position: ot.position,
+            majorOption: ot.majorOption,
           } as any);
         }
       });
@@ -588,7 +590,10 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
         num: dedupedList.length + 1,
         code,
         name: cleanName,
-        isGuruPemulihan: Boolean((t as any).isGuruPemulihan),
+        role: (t as any).role,
+        position: (t as any).position || (t as any).jawatan,
+        majorOption: (t as any).majorOption,
+        isGuruPemulihan: (t as any).isGuruPemulihan === true && !isPaiOrGpiTeacher(t as any),
       });
     });
 

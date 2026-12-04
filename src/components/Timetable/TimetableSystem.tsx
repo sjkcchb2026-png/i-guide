@@ -48,6 +48,7 @@ import {
   TeacherDirectoryEntry,
   getDesignatedPemulihanTeacherCode,
   hydrateSchedulePemulihanLinks,
+  isPaiOrGpiTeacher,
 } from '../../utils/lampiranData';
 import {
   isSchoolLeadershipRole,
@@ -271,7 +272,9 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
           setClassTeachers(getDefaultClassTeachers(isLegacySchool));
         }
 
-        const loadedPemTeacher = teachers.find((t) => Boolean((t as any).isGuruPemulihan));
+        const loadedPemTeacher = teachers.find(
+          (t) => (t as any).isGuruPemulihan === true && !isPaiOrGpiTeacher(t as any)
+        );
         const loadedPemCode = loadedPemTeacher
           ? (
               (loadedPemTeacher as any).code ||
@@ -476,6 +479,7 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
             category: ot.category,
             role: ot.role,
             position: ot.position,
+            majorOption: ot.majorOption,
           } as any);
         }
       });
@@ -513,7 +517,8 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
         name: cleanName,
         role: (t as any).role,
         position: (t as any).position || (t as any).jawatan,
-        isGuruPemulihan: Boolean((t as any).isGuruPemulihan),
+        majorOption: (t as any).majorOption,
+        isGuruPemulihan: (t as any).isGuruPemulihan === true && !isPaiOrGpiTeacher(t as any),
       });
     });
 

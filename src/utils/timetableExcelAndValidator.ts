@@ -329,6 +329,7 @@ export function validateScheduleConsecutiveAndFatigue(
   // 3. Consecutive >= 5 Periods Anti-Fatigue Hard Check (Clock-Accurate per Half-Day)
   // ---------------------------------------------------------------------------
   type TeacherDayInterval = {
+    day: DayOfWeek;
     grade: number;
     slotId: string;
     subjectCode: string;
@@ -337,19 +338,30 @@ export function validateScheduleConsecutiveAndFatigue(
   };
 
   const findMaxStreakIntervals = (ivs: TeacherDayInterval[]): TeacherDayInterval[] => {
-    if (ivs.length < 5) return [];
-    const sorted = [...ivs].sort((a, b) => a.startMinutes - b.startMinutes);
-    // Dedupe exact same startMinutes for streak length counting, keeping all entries in that timestamp
-    const grouped: Array<{ start: number; end: number; items: TeacherDayInterval[] }> = [];
+    // Strictly deduplicate by (day, startMinutes, endMinutes) before computing streak length
+    const uniqueBySlot: TeacherDayInterval[] = [];
+    const seenSlotKeys = new Set<string>();
+    const sorted = [...ivs].sort((a, b) => a.startMinutes - b.startMinutes || a.endMinutes - b.endMinutes);
     for (const iv of sorted) {
+      const slotKey = `${iv.day}_${iv.startMinutes}_${iv.endMinutes}`;
+      if (seenSlotKeys.has(slotKey)) continue;
+      seenSlotKeys.add(slotKey);
+      uniqueBySlot.push(iv);
+    }
+    if (uniqueBySlot.length < 5) return [];
+
+    // Group simultaneous timestamps (within 5m) keeping one representative interval per teaching slot
+    const grouped: Array<{ start: number; end: number; item: TeacherDayInterval }> = [];
+    for (const iv of uniqueBySlot) {
       const last = grouped[grouped.length - 1];
       if (last && Math.abs(iv.startMinutes - last.start) <= 5) {
         last.end = Math.max(last.end, iv.endMinutes);
-        last.items.push(iv);
       } else {
-        grouped.push({ start: iv.startMinutes, end: iv.endMinutes, items: [iv] });
+        grouped.push({ start: iv.startMinutes, end: iv.endMinutes, item: iv });
       }
     }
+    if (grouped.length < 5) return [];
+
     let bestChain: TeacherDayInterval[] = [];
     let currentChain: typeof grouped = [];
     for (let i = 0; i < grouped.length; i++) {
@@ -360,15 +372,15 @@ export function validateScheduleConsecutiveAndFatigue(
         if (gap >= -5 && gap <= 15) {
           currentChain.push(grouped[i]);
         } else {
-          if (currentChain.length >= 5) {
-            bestChain = [...bestChain, ...currentChain.flatMap((g) => g.items)];
+          if (currentChain.length >= 5 && currentChain.length > bestChain.length) {
+            bestChain = currentChain.map((g) => g.item);
           }
           currentChain = [grouped[i]];
         }
       }
     }
-    if (currentChain.length >= 5) {
-      bestChain = [...bestChain, ...currentChain.flatMap((g) => g.items)];
+    if (currentChain.length >= 5 && currentChain.length > bestChain.length) {
+      bestChain = currentChain.map((g) => g.item);
     }
     return bestChain;
   };
@@ -393,15 +405,18 @@ export function validateScheduleConsecutiveAndFatigue(
         ) {
           return;
         }
-        const codes = [
-          ...parseTeacherCodes(cell.teacherCode),
-          ...parseTeacherCodes(cell.secondaryTeacherCode),
-        ];
+        const codes = Array.from(
+          new Set([
+            ...parseTeacherCodes(cell.teacherCode),
+            ...parseTeacherCodes(cell.secondaryTeacherCode),
+          ])
+        );
         codes.forEach((tc) => {
           const clean = tc.trim().toUpperCase();
           if (!clean || clean === '-') return;
           const list = teacherDayIntervals.get(clean) || [];
           list.push({
+            day,
             grade,
             slotId: gs.slotId,
             subjectCode: upperSubj,
