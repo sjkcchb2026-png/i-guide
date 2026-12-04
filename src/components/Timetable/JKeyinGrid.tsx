@@ -25,6 +25,7 @@ import {
 import {
   TeacherDirectoryEntry,
   getDesignatedPemulihanTeacherCode,
+  isPaiOrGpiTeacher,
   resolveCellPemulihanTeacher,
   resolvePemulihanTagFromSubject,
   resolveTeacherFullDisplay,
@@ -448,12 +449,16 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
       editSubjectCode.toUpperCase()
     );
     const pemTag = isPemulihanEligible ? resolvePemulihanTagFromSubject(editSubjectCode) : null;
+    const safeManualPemCode =
+      editPemulihanTeacherCode.trim() && !isPaiOrGpiTeacher({ code: editPemulihanTeacherCode.trim() })
+        ? editPemulihanTeacherCode.trim()
+        : '';
     const isManualPemOverride = Boolean(
-      isPemulihanEligible && editIsPemulihan && editPemulihanTeacherCode.trim()
+      isPemulihanEligible && editIsPemulihan && safeManualPemCode
     );
     const resolvedPemTeacher =
       isPemulihanEligible && editIsPemulihan
-        ? (editPemulihanTeacherCode.trim() || guruPemulihanCode || '')
+        ? (safeManualPemCode || guruPemulihanCode || '')
         : '';
     const isYear1W5KlinikPkar = grade === 1 && slotId === 'W5';
 
@@ -2471,11 +2476,13 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                                 ? `Auto — Guru Pemulihan Master Data (${guruPemulihanCode})`
                                 : '-- Auto (Tiada Guru Pemulihan ditetapkan dalam Master Data) --'}
                             </option>
-                            {teacherMapping.list.map((t, idx) => (
-                              <option key={`${t.code}_${t.id}_pem_${idx}`} value={t.code}>
-                                [{t.num}] {t.code} - {t.name}{t.isGuruPemulihan ? ' ★ Guru Pemulihan' : ''}
-                              </option>
-                            ))}
+                            {teacherMapping.list
+                              .filter((t) => !isPaiOrGpiTeacher(t))
+                              .map((t, idx) => (
+                                <option key={`${t.code}_${t.id}_pem_${idx}`} value={t.code}>
+                                  [{t.num}] {t.code} - {t.name}{t.isGuruPemulihan ? ' ★ Guru Pemulihan' : ''}
+                                </option>
+                              ))}
                           </select>
                         </div>
                       )}

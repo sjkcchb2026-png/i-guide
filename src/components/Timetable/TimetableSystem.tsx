@@ -593,7 +593,7 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
       JSON.stringify({
         schoolCode: activeSchoolCode,
         academicYear: selectedYear,
-        schedule: newSchedule,
+        schedule: hydrated,
         classTeachers,
         updatedAt: new Date().toISOString(),
       })

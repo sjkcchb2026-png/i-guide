@@ -423,9 +423,8 @@ export function hydrateSchedulePemulihanLinks(
 
         if (cell.pemulihanTeacherCode && isPaiOrGpiTeacher({ code: cell.pemulihanTeacherCode })) {
           cell.pemulihanTeacherCode = '';
-          if (!cell.pemulihanManualOverride) {
-            cell.isPemulihan = false;
-          }
+          cell.pemulihanManualOverride = false;
+          cell.isPemulihan = false;
         }
 
         if (!designated) {
