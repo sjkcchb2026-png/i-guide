@@ -421,6 +421,33 @@ export function hydrateSchedulePemulihanLinks(
           sCode === 'PBM' ||
           sCode === 'PMT';
 
+        const isPaiTeachingSubject =
+          sCode === 'PM' ||
+          sCode === 'PAI' ||
+          sCode === 'PM/PAI' ||
+          sCode === 'TASMIK' ||
+          sCode === 'TAS' ||
+          sCode === 'MEMBACA' ||
+          sCode === 'KEROHANIAN';
+
+        if (!isPaiTeachingSubject) {
+          if (cell.secondaryTeacherCode) {
+            const cleanedSec = parseTeacherCodes(cell.secondaryTeacherCode)
+              .filter((c) => !isPaiOrGpiTeacher({ code: c }))
+              .join('/');
+            cell.secondaryTeacherCode = cleanedSec || undefined;
+          }
+          if (cell.teacherCode) {
+            const parts = parseTeacherCodes(cell.teacherCode);
+            if (parts.length > 1 && parts.some((c) => isPaiOrGpiTeacher({ code: c }))) {
+              const nonGpiParts = parts.filter((c) => !isPaiOrGpiTeacher({ code: c }));
+              if (nonGpiParts.length > 0) {
+                cell.teacherCode = nonGpiParts.join('/');
+              }
+            }
+          }
+        }
+
         if (cell.pemulihanTeacherCode && isPaiOrGpiTeacher({ code: cell.pemulihanTeacherCode })) {
           cell.pemulihanTeacherCode = '';
           cell.pemulihanManualOverride = false;

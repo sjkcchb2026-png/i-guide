@@ -10,6 +10,7 @@ import { SubjectAllocationRow } from '../components/Timetable/SchoolTimetableMat
 import {
   SUBJECT_FULL_NAMES,
   TeacherDirectoryEntry,
+  isPaiOrGpiTeacher,
   parseTeacherCodes,
 } from './lampiranData';
 
@@ -691,9 +692,15 @@ function parseTimetableCellContent(
   if (lines.length >= 2) {
     subjectToken = lines[0].toUpperCase();
     teacherToken = lines[1].toUpperCase();
+    const pemInline = teacherToken.match(/\b(PBM|PMT|PBI|PSN|PBC|KLI[A-Z]+)\s*(?:\(([A-Z0-9]+)\))?/);
+    if (pemInline) {
+      hasPemulihan = true;
+      if (pemInline[2]) pemulihanTeacherCode = pemInline[2];
+      teacherToken = teacherToken.replace(/\([^)]*(?:PBM|PMT|PBI|PSN|PBC|KLI[A-Z]+)[^)]*\)/g, '').trim();
+    }
     if (lines[2]) {
       const l3 = lines[2].toUpperCase();
-      if (l3.includes('PBM') || l3.includes('PMT')) {
+      if (l3.includes('PBM') || l3.includes('PMT') || l3.includes('PBI') || l3.includes('PSN') || l3.includes('PBC')) {
         hasPemulihan = true;
         const m = l3.match(/\(([A-Z0-9]+)\)/);
         if (m) pemulihanTeacherCode = m[1];
@@ -709,7 +716,7 @@ function parseTimetableCellContent(
     } else {
       const parts = single.split(/[\s-]+/).filter(Boolean);
       subjectToken = (parts[0] || '').toUpperCase();
-      teacherToken = parts.slice(1).join('').toUpperCase();
+      teacherToken = parts.slice(1).join(' ').toUpperCase();
     }
   }
 
@@ -736,18 +743,38 @@ function parseTimetableCellContent(
     }
     const byCode = teacherList.find((tr) => tr.code.toUpperCase() === t);
     if (byCode) return byCode.code;
-    const byName = teacherList.find((tr) => tr.name.toUpperCase().includes(t));
-    if (byName) return byName.code;
+    const byExactName = teacherList.find((tr) => tr.name.toUpperCase() === t);
+    if (byExactName) return byExactName.code;
+    if (t.length >= 2) {
+      const byWord = teacherList.find((tr) => tr.name.toUpperCase().split(/\s+/).includes(t));
+      if (byWord) return byWord.code;
+    }
+    if (t.length >= 4) {
+      const byName = teacherList.find((tr) => tr.name.toUpperCase().includes(t));
+      if (byName) return byName.code;
+    }
     return t;
   };
 
   let resolvedTeacherCode = '';
   if (teacherToken) {
-    const tParts = teacherToken
+    let tParts = teacherToken
       .split('/')
       .map((p) => resolveSingleTeacher(p))
       .filter(Boolean);
-    resolvedTeacherCode = tParts.join('/');
+    const isPaiTeachingSubj =
+      subjectToken === 'PM/PAI' ||
+      subjectToken === 'PM' ||
+      subjectToken === 'PAI' ||
+      subjectToken === 'TASMIK' ||
+      subjectToken === 'TAS' ||
+      subjectToken === 'MEMBACA' ||
+      subjectToken === 'KEROHANIAN';
+    if (!isPaiTeachingSubj && tParts.length > 1) {
+      const nonGpi = tParts.filter((c) => !isPaiOrGpiTeacher({ code: c }));
+      if (nonGpi.length > 0) tParts = nonGpi;
+    }
+    resolvedTeacherCode = Array.from(new Set(tParts)).join('/');
   }
 
   // Fallback to matrixData teacher assignment if Excel cell only had Subject Code

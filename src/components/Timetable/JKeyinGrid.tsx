@@ -13,6 +13,7 @@ import {
   autoPairPKARInGrid,
   auditScheduleWorkload,
   repairScheduleViolations,
+  smartAutoRepairSchedule,
   validateTimetable,
 } from './autoScheduler';
 import {
@@ -158,7 +159,13 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
   );
 
   const handleAutoRepairViolations = () => {
-    const res = repairScheduleViolations(schedule, academicYear, guruPemulihanCode);
+    const res = smartAutoRepairSchedule({
+      schedule,
+      matrixData,
+      classTeachers,
+      academicYear,
+      guruPemulihanCode,
+    });
     onUpdateSchedule(res.grid);
     if (res.validation.isValid && res.remainingViolations.length === 0) {
       setRepairFeedback({
