@@ -4,7 +4,12 @@
  */
 
 import React, { useState, useEffect } from 'react';
-import { auth, db } from './firebase';
+import {
+  auth,
+  db,
+  isFirestoreWriteQuotaExhausted,
+  markFirestoreWriteQuotaExhausted,
+} from './firebase';
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import { doc, getDoc, onSnapshot, collection, query, where, getDocs, setDoc, serverTimestamp } from 'firebase/firestore';
 import { deepSanitizeFirestore } from './utils/sanitizeFirestore';
@@ -211,7 +216,7 @@ export default function App() {
           !isVisitorAuthEmail &&
           ((adminSnap && adminSnap.exists()) || isDesignatedAdmin);
 
-        if (isDesignatedAdmin && (!adminSnap || !adminSnap.exists())) {
+        if (isDesignatedAdmin && (!adminSnap || !adminSnap.exists()) && !isFirestoreWriteQuotaExhausted()) {
           await setDoc(
             adminDocRef,
             {
@@ -223,7 +228,9 @@ export default function App() {
               createdAt: serverTimestamp(),
             },
             { merge: true }
-          ).catch(() => {});
+          ).catch((err) => {
+            markFirestoreWriteQuotaExhausted(err);
+          });
         }
 
         // Fetch existing user profile from /users/{uid}
@@ -308,8 +315,12 @@ export default function App() {
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
-            await setDoc(userDocRef, studentProfile, { merge: true });
-            resolvedUserSnap = await getDoc(userDocRef);
+            if (!isFirestoreWriteQuotaExhausted()) {
+              await setDoc(userDocRef, studentProfile, { merge: true }).catch((err) => {
+                markFirestoreWriteQuotaExhausted(err);
+              });
+              resolvedUserSnap = await getDoc(userDocRef).catch(() => resolvedUserSnap);
+            }
           } else {
             if (typeof window !== 'undefined') {
               sessionStorage.setItem(
@@ -345,19 +356,25 @@ export default function App() {
                 updatedAt: serverTimestamp(),
               });
               delete (linkedProfile as any).mergedIntoUid;
-              await setDoc(userDocRef, linkedProfile, { merge: true });
-              if (matchedDoc.id !== user.uid) {
-                await setDoc(
-                  matchedDoc.ref,
-                  {
-                    mergedIntoUid: user.uid,
-                    schoolCode: matchedSchoolCode,
-                    isPreRegistered: false,
-                  },
-                  { merge: true }
-                ).catch(() => {});
+              if (!isFirestoreWriteQuotaExhausted()) {
+                await setDoc(userDocRef, linkedProfile, { merge: true }).catch((err) => {
+                  markFirestoreWriteQuotaExhausted(err);
+                });
+                if (matchedDoc.id !== user.uid && !isFirestoreWriteQuotaExhausted()) {
+                  await setDoc(
+                    matchedDoc.ref,
+                    {
+                      mergedIntoUid: user.uid,
+                      schoolCode: matchedSchoolCode,
+                      isPreRegistered: false,
+                    },
+                    { merge: true }
+                  ).catch((err) => {
+                    markFirestoreWriteQuotaExhausted(err);
+                  });
+                }
+                resolvedUserSnap = await getDoc(userDocRef).catch(() => resolvedUserSnap);
               }
-              resolvedUserSnap = await getDoc(userDocRef);
             }
           } catch (syncErr) {
             console.warn('Stage A users email lookup:', syncErr);
@@ -420,8 +437,12 @@ export default function App() {
                   createdAt: serverTimestamp(),
                   updatedAt: serverTimestamp(),
                 });
-                await setDoc(userDocRef, linkedProfile, { merge: true });
-                resolvedUserSnap = await getDoc(userDocRef);
+                if (!isFirestoreWriteQuotaExhausted()) {
+                  await setDoc(userDocRef, linkedProfile, { merge: true }).catch((err) => {
+                    markFirestoreWriteQuotaExhausted(err);
+                  });
+                  resolvedUserSnap = await getDoc(userDocRef).catch(() => resolvedUserSnap);
+                }
               }
             } catch (pErr) {
               console.warn('Stage B personnel email lookup:', pErr);
@@ -476,8 +497,12 @@ export default function App() {
                   updatedAt: serverTimestamp(),
                 });
 
-                await setDoc(userDocRef, linkedProfile, { merge: true });
-                resolvedUserSnap = await getDoc(userDocRef);
+                if (!isFirestoreWriteQuotaExhausted()) {
+                  await setDoc(userDocRef, linkedProfile, { merge: true }).catch((err) => {
+                    markFirestoreWriteQuotaExhausted(err);
+                  });
+                  resolvedUserSnap = await getDoc(userDocRef).catch(() => resolvedUserSnap);
+                }
               } catch (rosterErr) {
                 console.warn('Stage C OFFICIAL_TEACHERS auto-provision error:', rosterErr);
               }
@@ -507,8 +532,12 @@ export default function App() {
                   createdAt: serverTimestamp(),
                   updatedAt: serverTimestamp(),
                 });
-                await setDoc(userDocRef, linkedProfile, { merge: true });
-                resolvedUserSnap = await getDoc(userDocRef);
+                if (!isFirestoreWriteQuotaExhausted()) {
+                  await setDoc(userDocRef, linkedProfile, { merge: true }).catch((err) => {
+                    markFirestoreWriteQuotaExhausted(err);
+                  });
+                  resolvedUserSnap = await getDoc(userDocRef).catch(() => resolvedUserSnap);
+                }
               }
             } catch (tErr) {
               console.warn('Stage D teachers email lookup:', tErr);
@@ -542,8 +571,12 @@ export default function App() {
                   createdAt: serverTimestamp(),
                   updatedAt: serverTimestamp(),
                 });
-                await setDoc(userDocRef, linkedProfile, { merge: true });
-                resolvedUserSnap = await getDoc(userDocRef);
+                if (!isFirestoreWriteQuotaExhausted()) {
+                  await setDoc(userDocRef, linkedProfile, { merge: true }).catch((err) => {
+                    markFirestoreWriteQuotaExhausted(err);
+                  });
+                  resolvedUserSnap = await getDoc(userDocRef).catch(() => resolvedUserSnap);
+                }
               }
             } catch (sErr) {
               console.warn('Stage E schools adminEmails lookup:', sErr);
@@ -633,9 +666,11 @@ export default function App() {
                 patch.schoolCode = 'YCC3404';
                 needsRosterSync = true;
               }
-              if (needsRosterSync) {
+              if (needsRosterSync && !isFirestoreWriteQuotaExhausted()) {
                 await setDoc(userDocRef, deepSanitizeFirestore(patch), { merge: true }).catch(
-                  () => {}
+                  (err) => {
+                    markFirestoreWriteQuotaExhausted(err);
+                  }
                 );
               }
             }
@@ -704,8 +739,10 @@ export default function App() {
 
           if (profile.schoolCode !== 'YCC3404') {
             profile.schoolCode = 'YCC3404';
-            if (roleUpper !== 'INSPECTOR') {
-              await setDoc(userDocRef, { schoolCode: 'YCC3404' }, { merge: true }).catch(() => {});
+            if (roleUpper !== 'INSPECTOR' && !isFirestoreWriteQuotaExhausted()) {
+              await setDoc(userDocRef, { schoolCode: 'YCC3404' }, { merge: true }).catch((err) => {
+                markFirestoreWriteQuotaExhausted(err);
+              });
             }
           }
 
@@ -755,9 +792,13 @@ export default function App() {
             hasClerkAccess: true,
             active: true,
           };
-          await setDoc(userDocRef, deepSanitizeFirestore(fallbackProfile), { merge: true }).catch(
-            () => {}
-          );
+          if (!isFirestoreWriteQuotaExhausted()) {
+            await setDoc(userDocRef, deepSanitizeFirestore(fallbackProfile), { merge: true }).catch(
+              (err) => {
+                markFirestoreWriteQuotaExhausted(err);
+              }
+            );
+          }
           setCurrentUserProfile(fallbackProfile);
           setActiveView('principal');
         } else {

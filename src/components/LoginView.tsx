@@ -12,7 +12,12 @@ import {
   signOut
 } from 'firebase/auth';
 import { collection, doc, getDoc, getDocs, setDoc, serverTimestamp } from 'firebase/firestore';
-import { auth, db } from '../firebase';
+import {
+  auth,
+  db,
+  isFirestoreWriteQuotaExhausted,
+  markFirestoreWriteQuotaExhausted,
+} from '../firebase';
 import { SchoolSettings } from '../types';
 import { 
   School, 
@@ -146,12 +151,17 @@ export const LoginView: React.FC<LoginViewProps> = ({
           (roleUpper === 'MURID' || roleUpper === 'STUDENT') &&
           (existingData?.schoolCode === 'YCC3404' || !existingData?.schoolCode)
         ) {
-          if (existingData?.schoolCode !== 'YCC3404' || existingData?.role !== 'MURID') {
+          if (
+            (existingData?.schoolCode !== 'YCC3404' || existingData?.role !== 'MURID') &&
+            !isFirestoreWriteQuotaExhausted()
+          ) {
             await setDoc(
               userDocRef,
               { schoolCode: 'YCC3404', role: 'MURID', active: true, updatedAt: serverTimestamp() },
               { merge: true }
-            ).catch(() => {});
+            ).catch((err) => {
+              markFirestoreWriteQuotaExhausted(err);
+            });
           }
           return true;
         }
@@ -243,7 +253,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
         updatedAt: serverTimestamp(),
       });
 
-      await setDoc(userDocRef, studentProfilePayload, { merge: true });
+      if (!isFirestoreWriteQuotaExhausted()) {
+        await setDoc(userDocRef, studentProfilePayload, { merge: true }).catch((err) => {
+          markFirestoreWriteQuotaExhausted(err);
+        });
+      }
       return true;
     };
 

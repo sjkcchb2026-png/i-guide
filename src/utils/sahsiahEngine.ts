@@ -9,7 +9,13 @@ import {
   setDoc,
   where,
 } from 'firebase/firestore';
-import { auth, db } from '../lib/firebase';
+import {
+  auth,
+  db,
+  isFirestoreWriteQuotaExhausted,
+  isQuotaExhaustedError,
+  markFirestoreWriteQuotaExhausted,
+} from '../lib/firebase';
 import { belongsToSchool, scopedDocId } from './schoolTenant';
 import { isPrasekolahStudentRecord } from './prasekolahAssessmentHelper';
 import { deepSanitizeFirestore } from './sanitizeFirestore';
@@ -285,11 +291,15 @@ export async function ensureStudentSahsiahAccount(params: {
           studentId: rawStudentId,
           studentNameZh: params.studentNameZh,
         };
-        await setDoc(
-          doc(db, 'sahsiah_student_accounts', accountDocId),
-          deepSanitizeFirestore(merged),
-          { merge: true }
-        );
+        if (!isFirestoreWriteQuotaExhausted()) {
+          await setDoc(
+            doc(db, 'sahsiah_student_accounts', accountDocId),
+            deepSanitizeFirestore(merged),
+            { merge: true }
+          ).catch((err) => {
+            markFirestoreWriteQuotaExhausted(err);
+          });
+        }
         return merged;
       }
       return {
@@ -308,11 +318,19 @@ export async function ensureStudentSahsiahAccount(params: {
     schoolCode: sc,
     studentId: rawStudentId,
   });
-  await setDoc(
-    doc(db, 'sahsiah_student_accounts', accountDocId),
-    deepSanitizeFirestore(created),
-    { merge: true }
-  );
+  if (!isFirestoreWriteQuotaExhausted()) {
+    try {
+      await setDoc(
+        doc(db, 'sahsiah_student_accounts', accountDocId),
+        deepSanitizeFirestore(created),
+        { merge: true }
+      );
+    } catch (err) {
+      if (!isQuotaExhaustedError(err) || !markFirestoreWriteQuotaExhausted(err)) {
+        throw err;
+      }
+    }
+  }
   return created;
 }
 
@@ -388,8 +406,6 @@ export function subscribeUnifiedSahsiahRoster(params: {
   let prasekolahDocs: Array<{ id: string; data: Record<string, any> }> = [];
   let kokoMemberDocs: Array<{ id: string; data: Record<string, any> }> = [];
   let sahsiahAccountDocs: Array<{ id: string; data: SahsiahStudentAccount }> = [];
-  let sahsiahAccountsLoaded = false;
-  const persistedDocKeys = new Set<string>();
 
   const recomputeAndEmit = () => {
     const rosterByNormName = new Map<
@@ -695,25 +711,6 @@ export function subscribeUnifiedSahsiahRoster(params: {
           hatchClicks: hatchClicksVal,
         };
         mergedAccounts.push(merged);
-
-        // Migrate / sync to canonical YCC3404_${studentId} once sahsiah_student_accounts has loaded
-        const existingCanonical = existingByDocId.get(canonicalDocId);
-        const needsCanonicalSync =
-          sahsiahAccountsLoaded &&
-          (!existingCanonical ||
-            existingCanonical.className !== canonicalClass ||
-            existingCanonical.schoolCode !== sc ||
-            existingCanonical.studentId !== st.studentId ||
-            (isHatchedVal && existingCanonical.isHatched !== true));
-
-        if (needsCanonicalSync && !persistedDocKeys.has(canonicalDocId)) {
-          persistedDocKeys.add(canonicalDocId);
-          setDoc(
-            doc(db, 'sahsiah_student_accounts', canonicalDocId),
-            deepSanitizeFirestore(merged),
-            { merge: true }
-          ).catch(() => {});
-        }
       } else {
         const created = buildDefaultStudentAccount({
           schoolCode: sc,
@@ -727,20 +724,6 @@ export function subscribeUnifiedSahsiahRoster(params: {
           seedIndex: seedIdx,
         });
         mergedAccounts.push(created);
-
-        // CRITICAL: Only persist default account AFTER sahsiah_student_accounts snapshot has loaded,
-        // and verify via getDoc that we never overwrite an existing document in Firestore!
-        if (sahsiahAccountsLoaded && !persistedDocKeys.has(created.id)) {
-          persistedDocKeys.add(created.id);
-          const targetRef = doc(db, 'sahsiah_student_accounts', created.id);
-          getDoc(targetRef)
-            .then((snap) => {
-              if (!snap.exists()) {
-                return setDoc(targetRef, deepSanitizeFirestore(created), { merge: true });
-              }
-            })
-            .catch(() => {});
-        }
       }
       seedIdx += 1;
     }
@@ -848,12 +831,9 @@ export function subscribeUnifiedSahsiahRoster(params: {
           id: d.id,
           data: { id: d.id, ...(d.data() as any) } as SahsiahStudentAccount,
         }));
-        sahsiahAccountsLoaded = true;
         recomputeAndEmit();
       },
-      () => {
-        sahsiahAccountsLoaded = true;
-      }
+      () => {}
     )
   );
 

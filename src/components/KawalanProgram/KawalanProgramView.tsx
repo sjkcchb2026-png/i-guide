@@ -12,7 +12,7 @@
  * 6. Official Excel (.xlsx) Export & A4 Landscape PInTaS + OPPM Official Printout
  */
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   collection,
   doc,
@@ -22,7 +22,12 @@ import {
   deleteDoc,
   query,
 } from 'firebase/firestore';
-import { db } from '../../lib/firebase';
+import {
+  db,
+  isFirestoreWriteQuotaExhausted,
+  isQuotaExhaustedError,
+  markFirestoreWriteQuotaExhausted,
+} from '../../lib/firebase';
 import { UserProfile, SchoolSettings } from '../../types';
 import { useSchoolTenant } from '../../contexts/SchoolTenantContext';
 import { belongsToSchool, scopedDocId } from '../../utils/schoolTenant';
@@ -416,22 +421,24 @@ export const KawalanProgramView: React.FC<KawalanProgramViewProps> = ({
     };
   }, [activeSchoolCode]);
 
+  const reconciledOprKeysRef = useRef<Set<string>>(new Set());
+
   // 3. Auto-Reconcile with `ai_setiausaha_documents` (Smart OPR & Memo) so any submitted OPR automatically updates checklist & moves status to CHECK
   useEffect(() => {
-    if (programs.length === 0) return;
+    if (programs.length === 0 || isFirestoreWriteQuotaExhausted()) return;
     let isCancelled = false;
 
     async function reconcileWithOprDocs() {
       try {
         const docsSnap = await getDocs(collection(db, 'ai_setiausaha_documents')).catch(() => null);
-        if (!docsSnap || isCancelled) return;
+        if (!docsSnap || isCancelled || isFirestoreWriteQuotaExhausted()) return;
 
         const schoolDocs = docsSnap.docs
           .map((d) => ({ ...(d.data() as any), id: d.id }))
           .filter((d) => belongsToSchool(d, activeSchoolCode));
 
         for (const prog of programs) {
-          if (isCancelled) break;
+          if (isCancelled || isFirestoreWriteQuotaExhausted()) break;
           const cleanProgTitle = String(prog.title || '').trim().toUpperCase();
 
           // Find matching OPR doc by sourceActivityId, linkedOprDocId, or exact title
@@ -449,8 +456,10 @@ export const KawalanProgramView: React.FC<KawalanProgramViewProps> = ({
             const drivePath = matchedOpr.driveFolderPath || matchedOpr.folderPath || '';
             const needsStageAdvance = prog.pdcaStage === 'PLAN' || prog.pdcaStage === 'DO';
             const needsOprMark = !prog.oprSubmitted || (oprStep && !oprStep.done) || (driveUrl && !prog.driveFileUrl);
+            const recKey = `${prog.id}:${matchedOpr.id}`;
 
-            if (needsStageAdvance || needsOprMark) {
+            if ((needsStageAdvance || needsOprMark) && !reconciledOprKeysRef.current.has(recKey)) {
+              reconciledOprKeysRef.current.add(recKey);
               const nowIso = new Date().toISOString();
               const updatedChecklist = (prog.checklist || []).map((item) =>
                 item.stepKey === 'OPR' || item.stepKey === 'PELAKSANAAN'
@@ -465,24 +474,36 @@ export const KawalanProgramView: React.FC<KawalanProgramViewProps> = ({
                   : item
               );
 
-              await setDoc(
-                doc(db, 'kawalan_programs', prog.id),
-                deepSanitizeFirestore({
-                  linkedOprDocId: matchedOpr.id,
-                  oprSubmitted: true,
-                  oprSubmittedAt: prog.oprSubmittedAt || matchedOpr.updatedAt || nowIso,
-                  driveFileUrl: driveUrl || prog.driveFileUrl || '',
-                  driveFolderPath: drivePath || prog.driveFolderPath || '',
-                  checklist: updatedChecklist,
-                  pdcaStage: prog.pdcaStage === 'ACT' ? 'ACT' : 'CHECK',
-                  updatedAt: nowIso,
-                }),
-                { merge: true }
-              );
+              try {
+                await setDoc(
+                  doc(db, 'kawalan_programs', prog.id),
+                  deepSanitizeFirestore({
+                    linkedOprDocId: matchedOpr.id,
+                    oprSubmitted: true,
+                    oprSubmittedAt: prog.oprSubmittedAt || matchedOpr.updatedAt || nowIso,
+                    driveFileUrl: driveUrl || prog.driveFileUrl || '',
+                    driveFolderPath: drivePath || prog.driveFolderPath || '',
+                    checklist: updatedChecklist,
+                    pdcaStage: prog.pdcaStage === 'ACT' ? 'ACT' : 'CHECK',
+                    updatedAt: nowIso,
+                  }),
+                  { merge: true }
+                );
+              } catch (writeErr) {
+                if (isQuotaExhaustedError(writeErr)) {
+                  markFirestoreWriteQuotaExhausted(writeErr);
+                  break;
+                }
+                throw writeErr;
+              }
             }
           }
         }
       } catch (err) {
+        if (isQuotaExhaustedError(err)) {
+          markFirestoreWriteQuotaExhausted(err);
+          return;
+        }
         console.warn('Auto-reconcile KawalanProgram with OPR docs:', err);
       }
     }

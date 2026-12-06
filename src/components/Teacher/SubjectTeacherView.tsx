@@ -1,7 +1,13 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { doc, getDocFromServer, collection, query, where, getDocs, addDoc, serverTimestamp, setDoc } from 'firebase/firestore';
-import { db, auth } from '../../lib/firebase';
+import { doc, collection, query, where, getDocs, addDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import {
+  db,
+  auth,
+  isFirestoreWriteQuotaExhausted,
+  isQuotaExhaustedError,
+  markFirestoreWriteQuotaExhausted,
+} from '../../lib/firebase';
 import { UserProfile, Student, UasaResult, PbdResult } from '../../types';
 import { calculateGrade, calculateMastery } from '../../utils/calculations';
 import {
@@ -306,10 +312,15 @@ export default function SubjectTeacherView({ profile, initialAssessmentType = 'P
       if (studentData) {
         queueSave(studentId, studentData);
       }
-    }, field === 'rumusan' ? 1000 : 300); // Wait longer for text input
+    }, field === 'rumusan' ? 1500 : 1200); // Debounce >= 1s per quota efficiency rules
   };
 
   const queueSave = async (studentId: string, data: any) => {
+    if (isFirestoreWriteQuotaExhausted()) {
+      setSavedStatus('Disimpan secara tempatan (kuota tulis harian pangkalan data penuh).');
+      setTimeout(() => setSavedStatus(null), 3500);
+      return;
+    }
     setSavedStatus('Menyimpan...');
     const collectionName = assessmentType === 'UASA' ? 'uasa_results' : 'pbd_results';
     try {
@@ -416,9 +427,15 @@ export default function SubjectTeacherView({ profile, initialAssessmentType = 'P
       setSavedStatus('Tersimpan secara automatik');
       setTimeout(() => setSavedStatus(null), 2000);
     } catch (error) {
-       console.error("Save error encountered:", error);
-       const errMsg = error instanceof Error ? error.message : String(error);
-       setSavedStatus(`Ralat: ${errMsg}`);
+      if (isQuotaExhaustedError(error)) {
+        markFirestoreWriteQuotaExhausted(error);
+        setSavedStatus('Disimpan secara tempatan (kuota tulis harian pangkalan data penuh).');
+        setTimeout(() => setSavedStatus(null), 4000);
+        return;
+      }
+      console.error('Save error encountered:', error);
+      const errMsg = error instanceof Error ? error.message : String(error);
+      setSavedStatus(`Ralat: ${errMsg}`);
     }
   };
 

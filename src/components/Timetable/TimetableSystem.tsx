@@ -1,5 +1,14 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { db, auth, handleFirestoreError, OperationType } from '../../lib/firebase';
+import {
+  db,
+  auth,
+  handleFirestoreError,
+  OperationType,
+  isFirestoreWriteQuotaExhausted,
+  isQuotaExhaustedError,
+  markFirestoreWriteQuotaExhausted,
+  clearFirestoreWriteQuotaExhausted,
+} from '../../lib/firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 import { collection, doc, getDoc, getDocs, onSnapshot, setDoc } from 'firebase/firestore';
 import { PersonnelProfile } from '../../types';
@@ -184,15 +193,22 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
   const [isExportingAll, setIsExportingAll] = useState<boolean>(false);
   const [isBulkPrinting, setIsBulkPrinting] = useState<boolean>(false);
 
-  const firestoreWriteBlockedRef = useRef<boolean>(false);
+  const firestoreWriteBlockedRef = useRef<boolean>(isFirestoreWriteQuotaExhausted());
   const lastAutoPersistedSigRef = useRef<string>('');
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const localCleanScheduleRef = useRef<{ school: string; year: string; grid: ScheduleGrid; sig: string } | null>(null);
   const getLocalBackupKey = (sc: string, yr: string) => `isepadu_timetable_clean_${sc}_${yr}`;
 
   useEffect(() => {
     const onAfterPrint = () => setIsBulkPrinting(false);
     window.addEventListener('afterprint', onAfterPrint);
-    return () => window.removeEventListener('afterprint', onAfterPrint);
+    return () => {
+      window.removeEventListener('afterprint', onAfterPrint);
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+    };
   }, []);
 
   // Sync year prop if changed by parent
@@ -391,7 +407,6 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
                   });
                 });
 
-                const prevScheduleJson = JSON.stringify(loadedGrid);
                 hydrateSchedulePemulihanLinks(loadedGrid, loadedPemCode);
                 if (hasAnyTeacherAssigned(resolvedMatrix)) {
                   loadedGrid = hydrateSchedulePemulihanLinks(
@@ -399,11 +414,9 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
                     loadedPemCode
                   );
                 }
-                const hadAutoCleanedTeachers = JSON.stringify(loadedGrid) !== prevScheduleJson;
 
                 let preRepairVal = validateTimetable(loadedGrid, selectedYear, loadedPemCode);
                 let detectedClashes = preRepairVal.clashes;
-                let shouldPersist = hadAutoCleanedTeachers;
 
                 if (
                   regularCellsCount >= 6 &&
@@ -429,28 +442,27 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
                     loadedGrid = hydrateSchedulePemulihanLinks(smartRep.grid, loadedPemCode);
                     detectedClashes = smartRep.validation.clashes;
                     preRepairVal = smartRep.validation;
-                    shouldPersist = true;
                   }
                 }
 
                 // Prevent Firestore quota-rejection rollback from reverting a clean in-memory/localStorage schedule
                 const localMem = localCleanScheduleRef.current;
+                const writeBlockedNow = firestoreWriteBlockedRef.current || isFirestoreWriteQuotaExhausted();
                 if (
                   localMem &&
                   localMem.school === activeSchoolCode &&
                   localMem.year === selectedYear &&
-                  (firestoreWriteBlockedRef.current || scheduleSnap.metadata?.fromCache === false)
+                  (writeBlockedNow || scheduleSnap.metadata?.fromCache === false)
                 ) {
                   const memVal = validateTimetable(localMem.grid, selectedYear, loadedPemCode);
                   if (
                     memVal.clashCount < preRepairVal.clashCount ||
                     memVal.consecutive6PlusCount < preRepairVal.consecutive6PlusCount ||
-                    (firestoreWriteBlockedRef.current && memVal.clashCount <= preRepairVal.clashCount)
+                    (writeBlockedNow && memVal.clashCount <= preRepairVal.clashCount)
                   ) {
                     loadedGrid = localMem.grid;
                     detectedClashes = memVal.clashes;
                     preRepairVal = memVal;
-                    shouldPersist = false;
                   }
                 } else if (typeof window !== 'undefined' && preRepairVal.clashCount > 0) {
                   try {
@@ -461,36 +473,12 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
                       if (cachedVal.clashCount < preRepairVal.clashCount) {
                         loadedGrid = cachedGrid;
                         detectedClashes = cachedVal.clashes;
-                        shouldPersist = false;
                       }
                     }
                   } catch {}
                 }
 
-                const nextSig = JSON.stringify(loadedGrid);
-                if (
-                  shouldPersist &&
-                  !firestoreWriteBlockedRef.current &&
-                  nextSig !== lastAutoPersistedSigRef.current
-                ) {
-                  lastAutoPersistedSigRef.current = nextSig;
-                  setDoc(
-                    scheduleDocRef,
-                    JSON.parse(
-                      JSON.stringify({
-                        schoolCode: activeSchoolCode,
-                        academicYear: selectedYear,
-                        schedule: loadedGrid,
-                        updatedAt: new Date().toISOString(),
-                      })
-                    ),
-                    { merge: true }
-                  ).catch((err) => {
-                    if (String(err?.code || err?.message || '').includes('resource-exhausted')) {
-                      firestoreWriteBlockedRef.current = true;
-                    }
-                  });
-                }
+                // Never write back to Firestore automatically inside onSnapshot (avoids quota burn & retry loops)
                 setSchedule(loadedGrid);
                 setClashes(detectedClashes);
               }
@@ -672,7 +660,7 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
     );
   }, [guruPemulihanCode]);
 
-  // Update schedule handler (with automatic Firestore persistence + local quota-fallback guard)
+  // Update schedule handler (with debounced Firestore persistence + local quota-fallback guard)
   const handleUpdateSchedule = (newSchedule: ScheduleGrid) => {
     const hydrated = hydrateSchedulePemulihanLinks(
       JSON.parse(JSON.stringify(newSchedule)),
@@ -695,43 +683,67 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
     const foundClashes = detectScheduleClashes(hydrated, selectedYear, guruPemulihanCode);
     setClashes(foundClashes);
 
-    if (firestoreWriteBlockedRef.current) {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+
+    if (firestoreWriteBlockedRef.current || isFirestoreWriteQuotaExhausted()) {
+      firestoreWriteBlockedRef.current = true;
       setSaveStatus('Jadual dikemas kini secara tempatan (kuota tulis harian pangkalan data penuh).');
       setTimeout(() => setSaveStatus(null), 3500);
       return;
     }
 
+    if (sig === lastAutoPersistedSigRef.current) {
+      return;
+    }
+
     const docId = scopedDocId(activeSchoolCode, `schedule_${selectedYear}`);
     const path = `school_timetables/${docId}`;
-    const scheduleDocRef = doc(db, 'school_timetables', docId);
-    const payload = JSON.parse(
-      JSON.stringify({
-        schoolCode: activeSchoolCode,
-        academicYear: selectedYear,
-        schedule: hydrated,
-        classTeachers,
-        updatedAt: new Date().toISOString(),
-      })
-    );
-    lastAutoPersistedSigRef.current = sig;
-    setDoc(scheduleDocRef, payload, { merge: true })
-      .then(() => {
-        setSaveStatus('Perubahan jadual waktu disimpan secara automatik.');
-        setTimeout(() => setSaveStatus(null), 2500);
-      })
-      .catch((err) => {
-        if (String(err?.code || err?.message || '').includes('resource-exhausted')) {
-          firestoreWriteBlockedRef.current = true;
-          setSaveStatus('Jadual dikemas kini secara tempatan (kuota tulis Firestore harian telah penuh).');
-          setTimeout(() => setSaveStatus(null), 4000);
-          return;
-        }
-        try {
-          handleFirestoreError(err, OperationType.WRITE, path);
-        } catch (wrappedErr: any) {
-          console.warn('Auto-save schedule notice:', wrappedErr?.message || err);
-        }
-      });
+    const targetClassTeachers = classTeachers;
+
+    autoSaveTimerRef.current = setTimeout(() => {
+      autoSaveTimerRef.current = null;
+      if (firestoreWriteBlockedRef.current || isFirestoreWriteQuotaExhausted()) {
+        firestoreWriteBlockedRef.current = true;
+        return;
+      }
+      if (sig === lastAutoPersistedSigRef.current) {
+        return;
+      }
+
+      const scheduleDocRef = doc(db, 'school_timetables', docId);
+      const payload = JSON.parse(
+        JSON.stringify({
+          schoolCode: activeSchoolCode,
+          academicYear: selectedYear,
+          schedule: hydrated,
+          classTeachers: targetClassTeachers,
+          updatedAt: new Date().toISOString(),
+        })
+      );
+      lastAutoPersistedSigRef.current = sig;
+      setDoc(scheduleDocRef, payload, { merge: true })
+        .then(() => {
+          setSaveStatus('Perubahan jadual waktu disimpan secara automatik.');
+          setTimeout(() => setSaveStatus(null), 2500);
+        })
+        .catch((err) => {
+          if (isQuotaExhaustedError(err)) {
+            markFirestoreWriteQuotaExhausted(err);
+            firestoreWriteBlockedRef.current = true;
+            setSaveStatus('Jadual dikemas kini secara tempatan (kuota tulis Firestore harian telah penuh).');
+            setTimeout(() => setSaveStatus(null), 4000);
+            return;
+          }
+          try {
+            handleFirestoreError(err, OperationType.WRITE, path);
+          } catch (wrappedErr: any) {
+            console.warn('Auto-save schedule notice:', wrappedErr?.message || err);
+          }
+        });
+    }, 1800);
   };
 
   // Auto Schedule Generation (Self-healing with official curriculum fallback for legacy school)
@@ -848,7 +860,7 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
       setClashes(newClashes);
 
       // Persist generated schedule to Firestore (tenant scoped)
-      if (!firestoreWriteBlockedRef.current) {
+      if (!firestoreWriteBlockedRef.current && !isFirestoreWriteQuotaExhausted()) {
         lastAutoPersistedSigRef.current = genSig;
         const scheduleDocRef = doc(db, 'school_timetables', scopedDocId(activeSchoolCode, `schedule_${selectedYear}`));
         const payload = JSON.parse(
@@ -861,8 +873,10 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
           })
         );
         setDoc(scheduleDocRef, payload, { merge: true }).catch((err) => {
-          if (String(err?.code || err?.message || '').includes('resource-exhausted')) {
+          if (isQuotaExhaustedError(err)) {
+            markFirestoreWriteQuotaExhausted(err);
             firestoreWriteBlockedRef.current = true;
+            return;
           }
           console.warn('Auto-save schedule notice:', err);
         });
@@ -885,6 +899,10 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
 
   // Save Schedule to Firestore (with local backup fallback on quota limit)
   const handleSaveSchedule = async () => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
     const sig = JSON.stringify(schedule);
     localCleanScheduleRef.current = {
       school: activeSchoolCode,
@@ -897,9 +915,10 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
         window.localStorage.setItem(getLocalBackupKey(activeSchoolCode, selectedYear), sig);
       } catch {}
     }
-    if (firestoreWriteBlockedRef.current) {
-      setSaveStatus('Jadual Waktu disimpan secara tempatan (kuota tulis harian pangkalan data penuh).');
-      setTimeout(() => setSaveStatus(null), 3500);
+    if (isFirestoreWriteQuotaExhausted()) {
+      firestoreWriteBlockedRef.current = true;
+      setSaveStatus('Jadual Waktu disimpan secara tempatan (kuota tulis harian pangkalan data penuh sehingga reset tengah malam Pacific).');
+      setTimeout(() => setSaveStatus(null), 4500);
       return;
     }
     try {
@@ -916,10 +935,13 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
       );
       lastAutoPersistedSigRef.current = sig;
       await setDoc(scheduleDocRef, payload, { merge: true });
+      clearFirestoreWriteQuotaExhausted();
+      firestoreWriteBlockedRef.current = false;
       setSaveStatus('Jadual Waktu tersimpan dengan jayanya!');
       setTimeout(() => setSaveStatus(null), 3000);
     } catch (err: any) {
-      if (String(err?.code || err?.message || '').includes('resource-exhausted')) {
+      if (isQuotaExhaustedError(err)) {
+        markFirestoreWriteQuotaExhausted(err);
         firestoreWriteBlockedRef.current = true;
         setSaveStatus('Jadual Waktu disimpan secara tempatan (kuota tulis harian pangkalan data penuh).');
         setTimeout(() => setSaveStatus(null), 4000);
@@ -932,24 +954,42 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
 
   // Save Isolated Prasekolah Timetable to Firestore (prasekolah_timetables)
   const handleSavePrasekolahTimetable = async (nextDoc: PrasekolahTimetableDoc) => {
+    const praDocId = scopedDocId(activeSchoolCode, `prasekolah_${selectedYear}`);
+    const payload = JSON.parse(
+      JSON.stringify({
+        ...nextDoc,
+        id: praDocId,
+        schoolCode: activeSchoolCode,
+        academicYear: selectedYear,
+        updatedAt: new Date().toISOString(),
+      })
+    );
+    setPrasekolahDoc(payload);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(`isepadu_pra_${praDocId}`, JSON.stringify(payload));
+      } catch {}
+    }
+    if (isFirestoreWriteQuotaExhausted()) {
+      firestoreWriteBlockedRef.current = true;
+      setSaveStatus('Jadual Prasekolah dikemas kini secara tempatan (kuota tulis harian pangkalan data penuh).');
+      setTimeout(() => setSaveStatus(null), 4000);
+      return;
+    }
     try {
       setIsSavingPrasekolah(true);
-      const praDocId = scopedDocId(activeSchoolCode, `prasekolah_${selectedYear}`);
       const praDocRef = doc(db, 'prasekolah_timetables', praDocId);
-      const payload = JSON.parse(
-        JSON.stringify({
-          ...nextDoc,
-          id: praDocId,
-          schoolCode: activeSchoolCode,
-          academicYear: selectedYear,
-          updatedAt: new Date().toISOString(),
-        })
-      );
       await setDoc(praDocRef, payload, { merge: true });
-      setPrasekolahDoc(payload);
       setSaveStatus('Jadual Prasekolah (Terpisah) berjaya disimpan!');
       setTimeout(() => setSaveStatus(null), 3000);
     } catch (err: any) {
+      if (isQuotaExhaustedError(err)) {
+        markFirestoreWriteQuotaExhausted(err);
+        firestoreWriteBlockedRef.current = true;
+        setSaveStatus('Jadual Prasekolah dikemas kini secara tempatan (kuota tulis harian Firestore penuh).');
+        setTimeout(() => setSaveStatus(null), 4000);
+        return;
+      }
       console.error('Save Prasekolah schedule error:', err);
       setSaveStatus(`Ralat Jadual Prasekolah: ${err.message}`);
     } finally {

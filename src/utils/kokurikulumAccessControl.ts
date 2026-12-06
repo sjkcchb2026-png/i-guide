@@ -1,6 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { collection, doc, onSnapshot, setDoc } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import {
+  db,
+  isFirestoreWriteQuotaExhausted,
+  markFirestoreWriteQuotaExhausted,
+} from '../lib/firebase';
 import { UserProfile } from '../types';
 import { OFFICIAL_TEACHERS, OfficialTeacherEntry } from '../constants/officialRoster';
 import { DEFAULT_SCHOOL_CODE } from '../constants';
@@ -345,10 +349,13 @@ export function useKokurikulumAccessControl(
     };
   }, [currentUser, personnelDocs, mysgAssignments, governanceDocs, academicYear, loading]);
 
+  const syncedKokoPayloadKeyRef = useRef<string>('');
+
   // Sync detected PKKK / Setiausaha Kokurikulum flags onto users/{uid} so Firestore security rules can verify on write
   useEffect(() => {
     if (!currentUser?.uid) return;
     if (!accessState.isPKKK && !accessState.isSetiausahaKoko) return;
+    if (isFirestoreWriteQuotaExhausted()) return;
 
     const needsSync =
       (accessState.isSetiausahaKoko && !(currentUser as any).isSetiausahaKoko) ||
@@ -365,8 +372,12 @@ export function useKokurikulumAccessControl(
     }
 
     if (Object.keys(payload).length > 0) {
-      setDoc(doc(db, 'users', currentUser.uid), payload, { merge: true }).catch(() => {
-        // Ignore non-critical sync errors
+      const syncKey = `${currentUser.uid}:${JSON.stringify(payload)}`;
+      if (syncedKokoPayloadKeyRef.current === syncKey) return;
+      syncedKokoPayloadKeyRef.current = syncKey;
+
+      setDoc(doc(db, 'users', currentUser.uid), payload, { merge: true }).catch((err) => {
+        markFirestoreWriteQuotaExhausted(err);
       });
     }
   }, [currentUser?.uid, accessState.isPKKK, accessState.isSetiausahaKoko]);

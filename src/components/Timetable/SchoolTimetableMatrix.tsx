@@ -1,5 +1,12 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { db, auth } from '../../lib/firebase';
+import {
+  db,
+  auth,
+  clearFirestoreWriteQuotaExhausted,
+  isFirestoreWriteQuotaExhausted,
+  isQuotaExhaustedError,
+  markFirestoreWriteQuotaExhausted,
+} from '../../lib/firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 import { collection, doc, getDoc, getDocs, setDoc } from 'firebase/firestore';
 import { PersonnelProfile } from '../../types';
@@ -24,6 +31,7 @@ import {
   isPaiOrGpiTeacher,
   resolveTeacherNameOnly,
 } from '../../utils/lampiranData';
+import RingkasanAgihanPanel from './RingkasanAgihanPanel';
 import { 
   Users, 
   Save, 
@@ -731,24 +739,50 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
   }, [gradeTotalPeriods]);
 
   const handleSaveAllocations = async () => {
+    const payload = JSON.parse(
+      JSON.stringify({
+        schoolCode: activeSchoolCode,
+        academicYear: selectedYear,
+        matrixData,
+        classTeachers,
+        updatedAt: new Date().toISOString(),
+      })
+    );
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(
+          `isepadu_matrix_${activeSchoolCode}_${selectedYear}`,
+          JSON.stringify(payload)
+        );
+      } catch {}
+    }
+    onMatrixSaved?.(matrixData, classTeachers, selectedYear);
+
+    if (isFirestoreWriteQuotaExhausted()) {
+      setSaveStatus(
+        'Agihan disimpan secara tempatan (kuota tulis harian pangkalan data penuh sehingga reset tengah malam Pacific).'
+      );
+      setTimeout(() => setSaveStatus(null), 4500);
+      return;
+    }
+
     try {
       setSaveStatus('Menyimpan ke pangkalan data...');
       const targetDoc = doc(db, 'school_timetables', scopedDocId(activeSchoolCode, `matrix_${selectedYear}`));
-      const payload = JSON.parse(
-        JSON.stringify({
-          schoolCode: activeSchoolCode,
-          academicYear: selectedYear,
-          matrixData,
-          classTeachers,
-          updatedAt: new Date().toISOString(),
-        })
-      );
       await setDoc(targetDoc, payload, { merge: true });
-      onMatrixSaved?.(matrixData, classTeachers, selectedYear);
+      clearFirestoreWriteQuotaExhausted();
 
       setSaveStatus('Tersimpan dengan jayanya!');
       setTimeout(() => setSaveStatus(null), 3000);
     } catch (err: any) {
+      if (isQuotaExhaustedError(err)) {
+        markFirestoreWriteQuotaExhausted(err);
+        setSaveStatus(
+          'Agihan disimpan secara tempatan (kuota tulis harian Firestore telah penuh).'
+        );
+        setTimeout(() => setSaveStatus(null), 4500);
+        return;
+      }
       console.error('Save error:', err);
       setSaveStatus(`Ralat: ${err.message}`);
     }
@@ -1314,6 +1348,16 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
           </div>
         </div>
       </div>
+
+      {/* 底部：全校教师节数矩阵总表 (Ringkasan Agihan Waktu Mengajar Guru) */}
+      <RingkasanAgihanPanel
+        matrixData={matrixData}
+        classTeachers={classTeachers}
+        teacherList={dynamicTeacherMapping.list}
+        academicYear={selectedYear}
+        schoolName={tenant.schoolName}
+        schoolCode={activeSchoolCode}
+      />
     </div>
   );
 };

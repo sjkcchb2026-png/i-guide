@@ -16,7 +16,12 @@ import {
   serverTimestamp,
   writeBatch
 } from 'firebase/firestore';
-import { db, auth } from '../../lib/firebase';
+import {
+  db,
+  auth,
+  isFirestoreWriteQuotaExhausted,
+  markFirestoreWriteQuotaExhausted,
+} from '../../lib/firebase';
 import { 
   SchoolConfig, 
   AcademicYearConfig, 
@@ -548,7 +553,11 @@ export default function MasterDataDashboard({
             schoolSettings?.schoolDriveAccountEmail ||
             DEFAULT_SCHOOL_DRIVE_ACCOUNT_EMAIL,
         };
-        await setDoc(doc(db, 'school_config', configDocId), deepSanitizeFirestore(defaultConfig), { merge: true });
+        if (!isFirestoreWriteQuotaExhausted()) {
+          await setDoc(doc(db, 'school_config', configDocId), deepSanitizeFirestore(defaultConfig), { merge: true }).catch((err) => {
+            markFirestoreWriteQuotaExhausted(err);
+          });
+        }
         setSchoolConfig(defaultConfig);
       }
     } catch (e) {
@@ -579,7 +588,12 @@ export default function MasterDataDashboard({
             status: statusVal,
           };
           list.push(payload);
-          await setDoc(doc(db, 'academic_years', docId), payload, { merge: true }).catch(() => null);
+          if (!isFirestoreWriteQuotaExhausted()) {
+            await setDoc(doc(db, 'academic_years', docId), payload, { merge: true }).catch((err) => {
+              markFirestoreWriteQuotaExhausted(err);
+              return null;
+            });
+          }
         }
       }
 
@@ -712,15 +726,21 @@ export default function MasterDataDashboard({
             setPersonnel(mappedRoster);
             setPersonnelError(null);
 
-            try {
-              const batch = writeBatch(db);
-              mappedRoster.forEach(p => {
-                const docRef = doc(db, 'personnel', p.id);
-                batch.set(docRef, p, { merge: true });
-              });
-              await batch.commit().catch(() => null);
-            } catch (seedErr) {
-              console.warn('Background seed to personnel collection:', seedErr);
+            if (!isFirestoreWriteQuotaExhausted()) {
+              try {
+                const batch = writeBatch(db);
+                mappedRoster.forEach(p => {
+                  const docRef = doc(db, 'personnel', p.id);
+                  batch.set(docRef, p, { merge: true });
+                });
+                await batch.commit().catch((err) => {
+                  markFirestoreWriteQuotaExhausted(err);
+                  return null;
+                });
+              } catch (seedErr) {
+                markFirestoreWriteQuotaExhausted(seedErr);
+                console.warn('Background seed to personnel collection:', seedErr);
+              }
             }
             return;
           }
@@ -1301,8 +1321,10 @@ export default function MasterDataDashboard({
           localSyncCount++;
         }
 
-        if (localSyncCount > 0) {
-          await batch.commit().catch(() => {});
+        if (localSyncCount > 0 && !isFirestoreWriteQuotaExhausted()) {
+          await batch.commit().catch((err) => {
+            markFirestoreWriteQuotaExhausted(err);
+          });
         }
       } catch (clientSyncErr) {
         console.warn('Direct client sync note:', clientSyncErr);
