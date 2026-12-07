@@ -29,7 +29,7 @@ assert.equal(getMaxDailyPeriodsForSubject('BC'), 3);
 assert.equal(getMaxDailyPeriodsForSubject('BM'), 3);
 assert.equal(getMaxDailyPeriodsForSubject('BI'), 3);
 assert.equal(getMaxDailyPeriodsForSubject('MT'), 2);
-assert.equal(getMaxDailyPeriodsForSubject('SN'), 2);
+assert.equal(getMaxDailyPeriodsForSubject('SN'), 3);
 assert.equal(getMaxDailyPeriodsForSubject('PSV'), 2);
 assert.equal(getMaxDailyPeriodsForSubject('RBT'), 2);
 assert.equal(getMaxDailyPeriodsForSubject('SEJ'), 2);
@@ -39,13 +39,21 @@ assert.equal(getMaxDailyPeriodsForSubject('PJ'), 1);
 assert.equal(getMaxDailyPeriodsForSubject('PK'), 1);
 assert.equal(getMaxDailyPeriodsForSubject('MZ'), 1);
 assert.equal(getMaxDailyPeriodsForSubject('PN'), 1);
+assert.equal(getMaxDailyPeriodsForSubject(5, 'BM'), 3);
+assert.equal(getMaxDailyPeriodsForSubject(5, 'BI'), 3);
+assert.equal(getMaxDailyPeriodsForSubject(5, 'MT'), 3);
+assert.equal(getMaxDailyPeriodsForSubject(5, 'PM'), 3);
 
-assert.deepEqual(decomposeSubjectCompactly('BC', 12, 1), [2, 1, 2, 1, 2, 2, 2]);
-assert.deepEqual(decomposeSubjectCompactly('BC', 11, 2), [2, 1, 2, 1, 2, 1, 2]);
-assert.deepEqual(decomposeSubjectCompactly('BM', 10, 1), [2, 1, 2, 1, 2, 2]);
+assert.deepEqual(decomposeSubjectCompactly('BC', 12, 1), [3, 3, 2, 2, 2]);
+assert.deepEqual(decomposeSubjectCompactly('BC', 11, 2), [3, 2, 2, 2, 2]);
+assert.deepEqual(decomposeSubjectCompactly('BM', 10, 1), [2, 2, 2, 2, 2]);
 assert.deepEqual(decomposeSubjectCompactly('BM', 10, 4), [2, 2, 2, 2, 2]);
-assert.deepEqual(decomposeSubjectCompactly('BI', 5, 2), [2, 1, 2]);
-assert.deepEqual(decomposeSubjectCompactly('BI', 5, 4), [2, 2, 1]);
+assert.deepEqual(decomposeSubjectCompactly('BI', 5, 2), [3, 2]);
+assert.deepEqual(decomposeSubjectCompactly('BI', 5, 4), [3, 2]);
+assert.deepEqual(decomposeSubjectCompactly('BM', 5, 4), [3, 2]);
+assert.deepEqual(decomposeSubjectCompactly('MT', 5, 1), [3, 2]);
+assert.deepEqual(decomposeSubjectCompactly('PM', 5, 5), [3, 2]);
+assert.deepEqual(decomposeSubjectCompactly('SN', 5, 6), [3, 2]);
 assert.deepEqual(decomposeSubjectCompactly('MT', 6, 3), [2, 2, 2]);
 assert.deepEqual(decomposeSubjectCompactly('PSV', 2, 4), [2]);
 assert.deepEqual(decomposeSubjectCompactly('RBT', 2, 5), [2]);
@@ -53,24 +61,34 @@ assert.deepEqual(decomposeSubjectCompactly('SEJ', 2, 6), [2]);
 console.log('  ✓ PASSED: Compact decomposition & caps match specification!');
 
 // 2. Test canAddSubjectToClassDay, hasThreeConsecutiveSameSubject, canSafelyAssignBlockToDay & repairEmptyClassSlots
-console.log('[TEST 2] Verifying canAddSubjectToClassDay anti-fragmentation & 2+1 separated...');
+console.log('[TEST 2] Verifying canAddSubjectToClassDay anti-fragmentation & contiguous 3-block enforcement...');
 
-// Major language: 3 CONSECUTIVE periods (W1-W2-W3) MUST BE REJECTED!
+// 10-period BM (max 2/day): adding 3rd period on same day MUST BE REJECTED!
 assert.equal(
   canAddSubjectToClassDay([{ subjectCode: 'BM' }, { subjectCode: 'BM' }], 'BM', 1, 1, {
     existingPeriodPositions: [0, 1],
     candidatePeriodPositions: [2],
+    weeklyPeriods: 10,
   }),
   false
 );
 assert.equal(hasThreeConsecutiveSameSubject([1, 2], [3]), true);
 assert.equal(hasThreeConsecutiveSameSubject([1, 2], [5]), false);
 
-// Major language: 2 consecutive + 1 separated (e.g. [0,1] + [3] across gap/recess) ALLOWED = 3
+// Non-contiguous 2+1 separated across a gap MUST BE REJECTED (prevents fragmentation)
 assert.equal(
   canAddSubjectToClassDay([{ subjectCode: 'BM' }, { subjectCode: 'BM' }], 'BM', 1, 1, {
     existingPeriodPositions: [0, 1],
     candidatePeriodPositions: [3],
+  }),
+  false
+);
+// BC 12p: contiguous 3 periods [0, 1] + [2] ALLOWED
+assert.equal(
+  canAddSubjectToClassDay([{ subjectCode: 'BC' }, { subjectCode: 'BC' }], 'BC', 1, 1, {
+    existingPeriodPositions: [0, 1],
+    candidatePeriodPositions: [2],
+    weeklyPeriods: 12,
   }),
   true
 );
@@ -242,9 +260,18 @@ for (const year of ['2027', '2026'] as const) {
     `  ${year} Audit: T2_violations=${audit.tahap2SubjectCapViolations} | T1_over5=${audit.tahap1Over5Days} | T1_daysOver4=${audit.tahap1SubjectExcessDays} | periodCapViol=${audit.subjectDailyPeriodCapViolations} | fragmentedViol=${audit.fragmentedSubjectViolations} | gaps=${audit.middleGaps} | totalSubjectDays=${audit.totalDistinctSubjectDays}`
   );
 
-  // Explicit verification of zero 3-consecutive same-subject periods across every class/day
-  let threeConsecCount = 0;
+  // Verify all 3-period blocks are legitimate (BC or 5p/3p SN/AM/PM/PAI/core) and NEVER cross-recess or 4-consecutive
+  let illegalMultiConsecCount = 0;
   for (let g = 1; g <= 6; g++) {
+    const weeklyBySub = new Map<string, number>();
+    matrix.forEach((r) => {
+      const scU = (r.subjectCode || '').trim().toUpperCase();
+      const p = Number(r.periods?.[g] || 0);
+      if (scU && p > 0) weeklyBySub.set(scU, p);
+    });
+    const pmWeekly = Math.max(weeklyBySub.get('PM') || 0, weeklyBySub.get('PAI') || 0);
+    if (pmWeekly > 0) weeklyBySub.set('PM/PAI', pmWeekly);
+
     const dayCounts = ['ISNIN', 'SELASA', 'RABU', 'KHAMIS', 'JUMAAT'].map((d) => {
       const subs = new Set<string>();
       const subPositions = new Map<string, number[]>();
@@ -262,14 +289,22 @@ for (const year of ['2027', '2026'] as const) {
           subPositions.set(sc, arr);
         }
       });
-      subPositions.forEach((ps) => {
-        if (hasThreeConsecutiveSameSubject(ps, [])) threeConsecCount++;
+      subPositions.forEach((ps, sc) => {
+        const sorted = [...ps].sort((a, b) => a - b);
+        const w = weeklyBySub.get(sc) || 0;
+        const allowedCap = w > 0 ? getMaxDailyPeriodsForSubject(w, sc) : getMaxDailyPeriodsForSubject(sc);
+        if (sorted.length > allowedCap || sorted.length > 3) illegalMultiConsecCount++;
+        if (sorted.length === 3) {
+          const isContig = sorted[1] - sorted[0] === 1 && sorted[2] - sorted[1] === 1;
+          const crossesRecess = sorted[0] <= 5 && sorted[2] >= 6;
+          if (!isContig || crossesRecess) illegalMultiConsecCount++;
+        }
       });
       return `${d.slice(0, 3)}:${subs.size}`;
     });
     console.log(`    Tahun ${g} distinct subjects/day: [${dayCounts.join(', ')}]`);
   }
-  assert.equal(threeConsecCount, 0, `${year}: Found ${threeConsecCount} occurrences of 3 consecutive same-subject periods!`);
+  assert.equal(illegalMultiConsecCount, 0, `${year}: Found ${illegalMultiConsecCount} illegal 3+ consecutive / cross-recess subject blocks!`);
 
   assert.equal(audit.teachersOver8, 0, `${year}: Teachers over 8.0: ${audit.violations.join('; ')}`);
   assert.equal(audit.teachersExceedingOver7Limit, 0, `${year}: Teachers exceeding >7 limit: ${audit.violations.join('; ')}`);
@@ -278,10 +313,12 @@ for (const year of ['2027', '2026'] as const) {
   assert.equal(audit.subjectDailyPeriodCapViolations, 0, `${year}: Daily period cap violations: ${audit.violations.join('; ')}`);
   assert.equal(audit.fragmentedSubjectViolations, 0, `${year}: Fragmented subject violations: ${audit.violations.join('; ')}`);
   assert.equal(audit.pmPaiBlockViolations, 0, `${year}: PM/PAI block violations: ${audit.violations.join('; ')}`);
+  assert.equal(audit.crossRecessViolations, 0, `${year}: Cross-recess violations: ${audit.violations.join('; ')}`);
+  assert.equal(audit.nonContiguousSameDayViolations, 0, `${year}: Non-contiguous same-day violations: ${audit.violations.join('; ')}`);
   assert.equal(audit.pjConsecutiveViolations, 0, `${year}: PJ consecutive violations`);
   assert.equal(audit.pjSlotViolations, 0, `${year}: PJ slot violations`);
   assert.equal(audit.middleGaps, 0, `${year}: Middle gaps found`);
-  console.log(`  ✓ PASSED ${year}: 0 clashes, 0 unplaced, 0 gaps, 0 fragmentation, 0 three-consecutive!`);
+  console.log(`  ✓ PASSED ${year}: 0 clashes, 0 unplaced, 0 gaps, 0 fragmentation, 0 illegal blocks!`);
 }
 
 console.log('\n================================================================');

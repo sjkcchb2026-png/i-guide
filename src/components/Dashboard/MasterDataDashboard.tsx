@@ -101,7 +101,8 @@ import {
   RefreshCw,
   FileText,
   History,
-  Layers
+  Layers,
+  Key
 } from 'lucide-react';
 
 enum OperationType {
@@ -160,7 +161,7 @@ async function parseResponseSafely(res: Response, defaultError: string): Promise
   return { text: cleanText };
 }
 
-type MDSubTab = 'config' | 'academic_years' | 'personnel' | 'mysg_jawatankuasa' | 'classes' | 'subject_allocations' | 'students' | 'import' | 'history' | 'audit';
+type MDSubTab = 'config' | 'academic_years' | 'personnel' | 'mysg_jawatankuasa' | 'classes' | 'subject_allocations' | 'students' | 'import' | 'history' | 'audit' | 'visitor_pass';
 
 interface MasterDataDashboardProps {
   schoolCode?: string;
@@ -179,6 +180,14 @@ export default function MasterDataDashboard({
   const activeSchoolCode = normalizeActiveSchoolCode(propSchoolCode || schoolSettings?.schoolCode || tenant.schoolCode);
   const displaySchoolName =
     schoolSettings?.schoolName || tenant.schoolName || (isLegacyDefaultSchool(activeSchoolCode) ? DEFAULT_SCHOOL_NAME : activeSchoolCode);
+  const roleUpper = String(currentUser?.role || '').toUpperCase();
+  const isGuruBesarOrAdmin =
+    (roleUpper === 'PRINCIPAL' ||
+      roleUpper === 'GURU_BESAR' ||
+      roleUpper === 'ADMIN' ||
+      roleUpper === 'SYSTEM_ADMIN' ||
+      currentUser?.category === 'PRINCIPAL') &&
+    roleUpper !== 'INSPECTOR';
   const [activeSubTab, setActiveSubTab] = useState<MDSubTab>('config');
   const [loading, setLoading] = useState(false);
 
@@ -2607,16 +2616,13 @@ export default function MasterDataDashboard({
           <SubTabBtn active={activeSubTab === 'import'} onClick={() => setActiveSubTab('import')} icon={<UploadCloud size={16} />} label="Import Pintar (IDS)" />
           <SubTabBtn active={activeSubTab === 'history'} onClick={() => setActiveSubTab('history')} icon={<FolderOpen size={16} />} label="Sejarah Import & Rollback" />
           <SubTabBtn active={activeSubTab === 'audit'} onClick={() => setActiveSubTab('audit')} icon={<ShieldCheck size={16} />} label="Log Audit SSOT" />
+          {isGuruBesarOrAdmin && (
+            <SubTabBtn active={activeSubTab === 'visitor_pass'} onClick={() => setActiveSubTab('visitor_pass')} icon={<Key size={16} />} label="Pas Pelawat" />
+          )}
         </div>
       </div>
 
       <div className="p-8">
-        {/* Principal's 1-Hour Temporary Visitor Pass Generator (Only visible to Guru Besar / Admin, never INSPECTOR) */}
-        <VisitorPassGeneratorCard
-          currentUser={currentUser}
-          schoolCode={activeSchoolCode}
-          schoolName={schoolConfig?.schoolName || schoolSettings?.schoolName}
-        />
 
         {loading && (
           <div className="flex items-center justify-center py-20 bg-white rounded-3xl border border-slate-100 shadow-sm mb-6">
@@ -4849,6 +4855,17 @@ export default function MasterDataDashboard({
                   </table>
                 </div>
               </div>
+            )}
+
+            {/* ======================================================== */}
+            {/* SUB-TAB 10: PAS PELAWAT SEMENTARA PPD / JPN / NAZIR */}
+            {/* ======================================================== */}
+            {activeSubTab === 'visitor_pass' && isGuruBesarOrAdmin && (
+              <VisitorPassGeneratorCard
+                currentUser={currentUser}
+                schoolCode={activeSchoolCode}
+                schoolName={schoolConfig?.schoolName || schoolSettings?.schoolName}
+              />
             )}
           </div>
         )}

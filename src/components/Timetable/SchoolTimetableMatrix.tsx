@@ -32,6 +32,12 @@ import {
   resolveTeacherNameOnly,
 } from '../../utils/lampiranData';
 import RingkasanAgihanPanel from './RingkasanAgihanPanel';
+import {
+  decideMatrixSource,
+  parseIsoTimestampMs,
+  readLocalMatrixBackup,
+  writeLocalMatrixBackup,
+} from '../../utils/timetablePersistence';
 import { 
   Users, 
   Save, 
@@ -472,23 +478,73 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
         loadedSavedMatrixFromFirestoreRef.current = false;
         const matrixDocRef = doc(db, 'school_timetables', scopedDocId(activeSchoolCode, `matrix_${selectedYear}`));
         const matrixDocSnap = await getDoc(matrixDocRef);
-        if (matrixDocSnap.exists()) {
-          const data = matrixDocSnap.data();
-          if (data.matrixData && Array.isArray(data.matrixData) && data.matrixData.length > 0 && isMounted) {
-            // Preserve saved Firestore matrixData verbatim without overwriting periods, teachers, or stripping rows
-            loadedSavedMatrixFromFirestoreRef.current = true;
-            setMatrixData([...data.matrixData]);
-          } else if (isMounted) {
-            setMatrixData(buildPresetRows(selectedYear));
+        const sData = matrixDocSnap.exists() ? matrixDocSnap.data() : null;
+        const serverMatrix =
+          sData && Array.isArray(sData.matrixData) && sData.matrixData.length > 0
+            ? ([...sData.matrixData] as SubjectAllocationRow[])
+            : null;
+        const serverClassTeachers =
+          sData?.classTeachers && Object.values(sData.classTeachers).filter(Boolean).length > 0
+            ? (sData.classTeachers as Record<number, string>)
+            : null;
+        const localMat = readLocalMatrixBackup(activeSchoolCode, selectedYear);
+        const decision = decideMatrixSource({
+          serverMatrix,
+          serverClassTeachers,
+          serverUpdatedAtMs: parseIsoTimestampMs(sData?.updatedAt),
+          localBackup: localMat,
+        });
+
+        const resolvedMatrix = decision.matrixData ? [...decision.matrixData] : buildPresetRows(selectedYear);
+        const resolvedTeachers =
+          decision.classTeachers && Object.values(decision.classTeachers).filter(Boolean).length > 0
+            ? { ...decision.classTeachers }
+            : getDefaultClassTeachers(isLegacySchool);
+
+        if (isMounted) {
+          loadedSavedMatrixFromFirestoreRef.current = decision.source !== 'DEFAULT';
+          setMatrixData(resolvedMatrix);
+          setClassTeachers(resolvedTeachers);
+        }
+
+        if (decision.source === 'LOCAL') {
+          onMatrixSaved?.(resolvedMatrix, resolvedTeachers, selectedYear);
+          if (decision.needsCloudSync && !isFirestoreWriteQuotaExhausted()) {
+            const syncTs = localMat?.updatedAtMs || Date.now();
+            const syncPayload = JSON.parse(
+              JSON.stringify({
+                schoolCode: activeSchoolCode,
+                academicYear: selectedYear,
+                matrixData: resolvedMatrix,
+                classTeachers: resolvedTeachers,
+                updatedAt: new Date(syncTs).toISOString(),
+              })
+            );
+            setDoc(matrixDocRef, syncPayload, { merge: true })
+              .then(() => {
+                clearFirestoreWriteQuotaExhausted();
+                writeLocalMatrixBackup({
+                  schoolCode: activeSchoolCode,
+                  academicYear: selectedYear,
+                  matrixData: resolvedMatrix,
+                  classTeachers: resolvedTeachers,
+                  syncedToFirestore: true,
+                  updatedAtMs: syncTs,
+                });
+              })
+              .catch((err) => {
+                if (isQuotaExhaustedError(err)) markFirestoreWriteQuotaExhausted(err);
+              });
           }
-          if (data.classTeachers && Object.values(data.classTeachers).filter(Boolean).length > 0 && isMounted) {
-            setClassTeachers(data.classTeachers);
-          } else if (isMounted) {
-            setClassTeachers(getDefaultClassTeachers(isLegacySchool));
-          }
-        } else if (isMounted) {
-          setMatrixData(buildPresetRows(selectedYear));
-          setClassTeachers(getDefaultClassTeachers(isLegacySchool));
+        } else if (decision.source === 'SERVER') {
+          writeLocalMatrixBackup({
+            schoolCode: activeSchoolCode,
+            academicYear: selectedYear,
+            matrixData: resolvedMatrix,
+            classTeachers: resolvedTeachers,
+            syncedToFirestore: true,
+            updatedAtMs: parseIsoTimestampMs(sData?.updatedAt) || Date.now(),
+          });
         }
       } catch (err) {
         console.warn('Could not load Master Data matrix:', err);
@@ -709,23 +765,24 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
   }, [gradeTotalPeriods]);
 
   const handleSaveAllocations = async () => {
+    const nowMs = Date.now();
     const payload = JSON.parse(
       JSON.stringify({
         schoolCode: activeSchoolCode,
         academicYear: selectedYear,
         matrixData,
         classTeachers,
-        updatedAt: new Date().toISOString(),
+        updatedAt: new Date(nowMs).toISOString(),
       })
     );
-    if (typeof window !== 'undefined') {
-      try {
-        window.localStorage.setItem(
-          `isepadu_matrix_${activeSchoolCode}_${selectedYear}`,
-          JSON.stringify(payload)
-        );
-      } catch {}
-    }
+    writeLocalMatrixBackup({
+      schoolCode: activeSchoolCode,
+      academicYear: selectedYear,
+      matrixData,
+      classTeachers,
+      syncedToFirestore: false,
+      updatedAtMs: nowMs,
+    });
     onMatrixSaved?.(matrixData, classTeachers, selectedYear);
 
     if (isFirestoreWriteQuotaExhausted()) {
@@ -741,6 +798,14 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
       const targetDoc = doc(db, 'school_timetables', scopedDocId(activeSchoolCode, `matrix_${selectedYear}`));
       await setDoc(targetDoc, payload, { merge: true });
       clearFirestoreWriteQuotaExhausted();
+      writeLocalMatrixBackup({
+        schoolCode: activeSchoolCode,
+        academicYear: selectedYear,
+        matrixData,
+        classTeachers,
+        syncedToFirestore: true,
+        updatedAtMs: nowMs,
+      });
 
       setSaveStatus('Tersimpan dengan jayanya!');
       setTimeout(() => setSaveStatus(null), 3000);

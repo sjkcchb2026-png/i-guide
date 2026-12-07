@@ -34,7 +34,7 @@ assert.deepStrictEqual(decomposeSubjectBlocks('BC', 12), [3, 3, 2, 2, 2]);
 assert.deepStrictEqual(decomposeSubjectBlocks('BC', 11), [3, 2, 2, 2, 2]);
 assert.deepStrictEqual(decomposeSubjectBlocks('BM', 10), [2, 2, 2, 2, 2]);
 assert.deepStrictEqual(decomposeSubjectBlocks('BI', 9), [2, 2, 2, 2, 1]);
-assert.deepStrictEqual(decomposeSubjectBlocks('BI', 8), [2, 2, 2, 1, 1]);
+assert.deepStrictEqual(decomposeSubjectBlocks('BI', 8), [2, 2, 2, 2]);
 assert.deepStrictEqual(decomposeSubjectBlocks('MT', 6), [2, 2, 2]);
 assert.deepStrictEqual(decomposeSubjectBlocks('PJ', 3), [1, 1, 1]);
 assert.deepStrictEqual(decomposeSubjectBlocks('PSV', 2), [2]);
@@ -59,10 +59,10 @@ for (const year of ['2026', '2027']) {
   if (year === '2027') {
     assert.strictEqual(unplaced.length, 0, `Year ${year}: Expected 0 unplaced blocks, got: ${unplaced.join(', ')}`);
   } else {
-    // Year 2026 KSSR Tahun 1 default matrix has 47 periods in a 45-slot Year 1 grid (max 2 overflow for T.1, 0 for T.2-T.6)
+    // Year 2026 KSSR Tahun 1 default matrix has 46 schedulable periods in a 43-slot Year 1 grid (max 3 overflow for T.1, 0 for T.2-T.6)
     const nonT1Unplaced = unplaced.filter((u) => !u.startsWith('T.1 '));
     assert.strictEqual(nonT1Unplaced.length, 0, `Year ${year}: Expected 0 T.2-T.6 unplaced blocks, got: ${nonT1Unplaced.join(', ')}`);
-    assert.ok(unplaced.length <= 2, `Year ${year}: Expected at most 2 T.1 capacity-overflow periods, got: ${unplaced.join(', ')}`);
+    assert.ok(unplaced.length <= 3, `Year ${year}: Expected at most 3 T.1 capacity-overflow periods, got: ${unplaced.join(', ')}`);
   }
 
   // Verify daily subject cap per grade per day

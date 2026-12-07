@@ -178,14 +178,12 @@ console.log('✓ 3. PJ Period 1 Priority, Period 2 Overflow & Tahun 2-6 1-day ga
 // --------------------------------------------------------------------------
 function buildRealisticBalancedMatrix(): SubjectAllocationRow[] {
   // Total teaching workload per class:
-  // T1: BC(10)+BM(8)+BI(8)+MT(5)+AM(3)+PJ(3)+PK(1)+MZ(1)+PSV(2)+PM/PAI(4) = 45 periods (excl PKAR 2.5 & PN 1)
-  // Actually T1 slots = 10+10+9+9+7 = 45 incl PN(1) -> 44 teaching periods + 1 PN = 45!
-  // Let's keep T1=44, T2=48, T3=48, T4=49, T5=49, T6=49 (leaving 1 free PN slot) with 12 teachers <= 34 periods!
+  // T1: BC(10)+BM(8)+BI(8)+MT(4)+AM(3)+PJ(3)+PK(1)+MZ(1)+PSV(1)+PM/PAI(4) = 43 periods (excl W5 Klinik+PKAR & PN 1)
   return [
     { id: 'bc', category: 'COMMON', subjectCode: 'BC', subjectName: 'Bahasa Cina', periods: { 1: 10, 2: 12, 3: 12, 4: 10, 5: 10, 6: 10 }, teachers: { 1: 'G1', 2: 'G2', 3: 'G3', 4: 'G4', 5: 'G5', 6: 'G6' } },
     { id: 'bm', category: 'COMMON', subjectCode: 'BM', subjectName: 'Bahasa Melayu', periods: { 1: 8, 2: 10, 3: 10, 4: 8, 5: 8, 6: 8 }, teachers: { 1: 'G7', 2: 'G8', 3: 'G7', 4: 'G9', 5: 'G8', 6: 'G9' } },
     { id: 'bi', category: 'COMMON', subjectCode: 'BI', subjectName: 'Bahasa Inggeris', periods: { 1: 8, 2: 10, 3: 10, 4: 8, 5: 8, 6: 8 }, teachers: { 1: 'G10', 2: 'G11', 3: 'G10', 4: 'G12', 5: 'G11', 6: 'G12' } },
-    { id: 'mt', category: 'COMMON', subjectCode: 'MT', subjectName: 'Matematik', periods: { 1: 5, 2: 6, 3: 6, 4: 6, 5: 6, 6: 6 }, teachers: { 1: 'G1', 2: 'G2', 3: 'G3', 4: 'G4', 5: 'G5', 6: 'G6' } },
+    { id: 'mt', category: 'COMMON', subjectCode: 'MT', subjectName: 'Matematik', periods: { 1: 4, 2: 6, 3: 6, 4: 6, 5: 6, 6: 6 }, teachers: { 1: 'G1', 2: 'G2', 3: 'G3', 4: 'G4', 5: 'G5', 6: 'G6' } },
     { id: 'am', category: 'KP2027_ONLY', subjectCode: 'AM', subjectName: 'Alam Dan Manusia', periods: { 1: 3, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 }, teachers: { 1: 'G1', 2: '', 3: '', 4: '', 5: '', 6: '' }, secondaryTeachers: { 1: 'G13', 2: '', 3: '', 4: '', 5: '', 6: '' } },
     { id: 'sn', category: 'KSSR_LEGACY', subjectCode: 'SN', subjectName: 'Sains', periods: { 1: 0, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4 }, teachers: { 1: '', 2: 'G13', 3: 'G13', 4: 'G13', 5: 'G4', 6: 'G5' } },
     { id: 'sej', category: 'COMMON', subjectCode: 'SEJ', subjectName: 'Sejarah', periods: { 1: 0, 2: 0, 3: 0, 4: 2, 5: 2, 6: 2 }, teachers: { 1: '', 2: '', 3: '', 4: 'G6', 5: 'G6', 6: 'G4' } },

@@ -268,9 +268,9 @@ assert.equal(pmPaiRes.unplacedCount, 0, `PM/PAI runTimetableEngine left ${pmPaiR
 const expectedSignatures: Record<string, number[]> = {
   t1: [2, 1],
   t2: [2, 2],
-  t4: [2, 2, 1],
-  t5: [2, 2, 1],
-  t6: [2, 2, 1],
+  t4: [3, 2],
+  t5: [3, 2],
+  t6: [3, 2],
 };
 
 for (const [cid, expected] of Object.entries(expectedSignatures)) {
@@ -284,16 +284,20 @@ for (const [cid, expected] of Object.entries(expectedSignatures)) {
   const blockSizes: number[] = [];
   byDay.forEach((periods, d) => {
     periods.sort((a, b) => a - b);
-    assert.ok(periods.length <= 2, `${cid} ${d}: PM/PAI has ${periods.length} periods on same day`);
-    if (periods.length === 2) {
-      assert.equal(periods[1] - periods[0], 1, `${cid} ${d}: PM/PAI 2-period block not consecutive [${periods.join(',')}]`);
+    assert.ok(periods.length <= 3, `${cid} ${d}: PM/PAI has ${periods.length} periods on same day`);
+    if (periods.length >= 2) {
+      assert.equal(
+        periods[periods.length - 1] - periods[0],
+        periods.length - 1,
+        `${cid} ${d}: PM/PAI ${periods.length}-period block not consecutive [${periods.join(',')}]`
+      );
     }
     blockSizes.push(periods.length);
   });
   blockSizes.sort((a, b) => b - a);
   assert.deepEqual(blockSizes, expected, `${cid}: Expected PM/PAI pattern [${expected.join('+')}], got [${blockSizes.join('+')}]`);
 }
-console.log('  ✓ Passed runTimetableEngine strict PM/PAI [2,2,1] / [2,2] / [2,1] checks!');
+console.log('  ✓ Passed runTimetableEngine strict PM/PAI [3,2] / [2,2] / [2,1] checks!');
 
 // --------------------------------------------------------------------------
 // PART 4: PK same-day-as-PJ & {PJ, PK} counts as 1 distinct subject checks

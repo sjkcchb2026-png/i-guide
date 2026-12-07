@@ -197,15 +197,26 @@ export function getMaxSubjectsPerDay(classLevel: number): number {
   return classLevel <= 3 ? 4 : 6;
 }
 
-// 2. 允许华/巫/英 (BC, BM, BI) 及科学/天地与人类 (SN, AM) 单日最多排 3 节（3节连堂），其余科目严格限制 <= 2 节
+// 2. 单日科目节数上限：
+// - BC 最多 3 节；5 节科目统一采用 [3, 2]（允许单日最多 3 节）；SN/EST/ESD/AM 在 3 或 5 节时允许 3 节；
+// - PJ/PK/MZ/PN 单日最多 1 节；其余情况（如 BM 10、BI 10、MT 6、PM 4 等）单日严格 <= 2 节
 export function getMaxDailyPeriodsForSubject(subjectCode: string): number;
 export function getMaxDailyPeriodsForSubject(weeklyPeriods: number, subjectCode: string): number;
 export function getMaxDailyPeriodsForSubject(arg1: string | number, arg2?: string): number {
-  const rawCode = typeof arg1 === 'string' ? arg1 : (arg2 || '');
+  const hasWeekly = typeof arg1 === 'number';
+  const weeklyPeriods = hasWeekly ? Math.round(arg1 as number) : 0;
+  const rawCode = hasWeekly ? (arg2 || '') : (arg1 as string);
   const code = rawCode.trim().toUpperCase();
-  if (MAJOR_LANGUAGES.has(code) || code === 'SN' || code === 'AM' || code === 'EST' || code === 'ESD') return 3;
   if (['PJ', 'PK', 'MZ', 'PN'].includes(code)) return 1;
-  return 2; // MT, PM, PAI, PM/PAI, PSV, RBT, SEJ 等单日最多 2 节
+  if (code === 'BC') return 3;
+  if (code === 'SN' || code === 'EST' || code === 'ESD' || code === 'AM') {
+    return !hasWeekly || weeklyPeriods === 5 || weeklyPeriods === 3 ? 3 : 2;
+  }
+  if (hasWeekly) {
+    return weeklyPeriods === 5 ? 3 : 2;
+  }
+  if (MAJOR_LANGUAGES.has(code)) return 3;
+  return 2; // MT, PM, PAI, PM/PAI, PSV, RBT, SEJ 等默认单日最多 2 节
 }
 
 export function isMajorLanguageSubject(subjectCode: string): boolean {
@@ -230,9 +241,9 @@ export function countDistinctSubjectsOnDay(currentClassDayLessons: any[]): numbe
 }
 
 // 3. 反碎片化与硬性连堂拆分器：
-// - 科学课 (SN, 每周 5 节)：强制拆分为「1 组 3 节连堂 + 1 组 2 节连堂」([3, 2])，严禁拆成 2+2+1 或单节
+// - 所有 5 节科目（BM/BI/MT/SN/AM/PM/PAI/BC 等，PJ/PK/MZ/PN 除外）：统一拆分为「3 + 2」([3, 2])
 // - 华文课 (BC)：凡 3 节模块强制保持连续 3 节 ([3]) 不跨休息
-// - 2 节连堂科目 (BM, BI, MT, SEJ, RBT, PSV, PM/PAI 等) 优先保持 [2] 连堂
+// - 2 节连堂科目 (PSV, RBT, SEJ 等) 保持 [2] 连堂
 export function decomposeSubjectCompactly(
   subjectCode: string,
   weeklyPeriods: number,
@@ -242,13 +253,15 @@ export function decomposeSubjectCompactly(
   const p = Math.round(weeklyPeriods);
   if (p <= 0) return [];
 
-  // 体育 (PJ)：拆为独立单节 (二至六年级强制隔天)
-  if (code === 'PJ') return Array(p).fill(1);
+  // 体育 (PJ) 与 1 节副科 (PK, MZ, PN)：拆为独立单节
+  if (code === 'PJ' || code === 'PK' || code === 'MZ' || code === 'PN') {
+    return Array(p).fill(1);
+  }
 
   // 美术 (PSV)、工艺 (RBT)、历史 (SEJ) 2节：强制连堂，绝不拆散
   if (['PSV', 'RBT', 'SEJ'].includes(code) && p === 2) return [2];
 
-  // 科学 (SN) / 科学探究：5 节强制拆分为 [3, 2]（1组3节连堂 + 1组2节连堂，分布在不同天），严禁拆成 2+2+1 或单节
+  // 科学 (SN) / 科学探究：5 节拆分为 [3, 2]
   if (code === 'SN' || code === 'EST' || code === 'ESD') {
     if (p === 5) return [3, 2];
     if (p === 4) return [2, 2];
@@ -257,9 +270,9 @@ export function decomposeSubjectCompactly(
     if (p === 1) return [1];
   }
 
-  // 一年级 KP2027 Alam & Manusia (AM)：5 节拆为 [2, 2, 1] 或 [3, 2]
+  // 一年级 KP2027 Alam & Manusia (AM)：5 节拆为 [3, 2]
   if (code === 'AM') {
-    if (p === 5) return [2, 2, 1];
+    if (p === 5) return [3, 2];
     if (p === 4) return [2, 2];
     if (p === 3) return [2, 1];
     if (p === 2) return [2];
@@ -270,7 +283,7 @@ export function decomposeSubjectCompactly(
   if (code === 'BC') {
     if (p === 12) return [3, 3, 2, 2, 2]; // 5 天：2 组 3 连堂 + 3 组 2 连堂
     if (p === 11) return [3, 2, 2, 2, 2]; // 5 天：1 组 3 连堂 + 4 组 2 连堂
-    if (p === 10) return classLevel <= 3 ? [3, 3, 2, 2] : [2, 2, 2, 2, 2]; // Tahap 1 为 3+3+2+2，Tahap 2 为 2+2+2+2+2（或 3+3+2+2）
+    if (p === 10) return classLevel <= 3 ? [3, 3, 2, 2] : [2, 2, 2, 2, 2]; // Tahap 1 为 3+3+2+2，Tahap 2 为 2+2+2+2+2
     if (p === 9)  return [3, 2, 2, 2];    // 4 天：1 组 3 连堂 + 3 组 2 连堂
     if (p === 8)  return [2, 2, 2, 2];    // 4 天：4 组 2 连堂
     if (p === 7)  return [3, 2, 2];       // 3 天：1 组 3 连堂 + 2 组 2 连堂
@@ -282,10 +295,10 @@ export function decomposeSubjectCompactly(
     if (p === 1)  return [1];
   }
 
-  // PM / PAI 严格禁止拆散为单节（5节=[2,2,1]，4节=[2,2]，3节=[2,1]），减少教师每天 RPH 数量
+  // PM / PAI 严格禁止拆散为单节（5节=[3,2]，4节=[2,2]，3节=[2,1]），减少教师每天 RPH 数量
   if (code === 'PM' || code === 'PAI' || code === 'PM/PAI') {
     switch (p) {
-      case 5: return [2, 2, 1];
+      case 5: return [3, 2];
       case 4: return [2, 2];
       case 3: return [2, 1];
       case 2: return [2];
@@ -303,21 +316,22 @@ export function decomposeSubjectCompactly(
     }
   }
 
-  // 马来文与英文 (BM, BI)：优先 2 节连堂 + 尾数单堂
+  // 马来文与英文 (BM, BI)：5 节拆为 [3, 2]，其余优先 2 节连堂 + 尾数单堂
   if (code === 'BM' || code === 'BI') {
     if (p === 10) return [2, 2, 2, 2, 2];
     if (p === 9)  return [2, 2, 2, 2, 1];
     if (p === 8)  return [2, 2, 2, 2];
     if (p === 7)  return [2, 2, 2, 1];
     if (p === 6)  return [2, 2, 2];
-    if (p === 5)  return [2, 2, 1];
+    if (p === 5)  return [3, 2];
     if (p === 4)  return [2, 2];
     if (p === 3)  return [2, 1];
     if (p === 2)  return [2];
     if (p === 1)  return [1];
   }
 
-  // 其他一般科目 (MT, PSV 等)：单日最多 2 节，优先 2 节连堂
+  // 其他一般科目 (MT, PSV 等)：5 节拆为 [3, 2]，其余单日最多 2 节、优先 2 节连堂
+  if (p === 5) return [3, 2];
   const blocks: number[] = [];
   let rem = p;
   while (rem >= 2) {
@@ -580,6 +594,7 @@ export function canAddSubjectToClassDay(
     candidatePeriodPositions?: number[];
     existingPeriodPositions?: number[];
     preRecessSlotCount?: number;
+    weeklyPeriods?: number;
   }
 ): boolean {
   const code = subjectCode.trim().toUpperCase();
@@ -587,7 +602,7 @@ export function canAddSubjectToClassDay(
     return true;
   }
 
-  // 单次排入最多 3 节连堂 (BC 3节, SN 3节)
+  // 单次排入最多 3 节连堂 (BC 3节, SN 3节, 5节科目 3+2)
   if (periodsToAdd > 3) {
     return false;
   }
@@ -624,16 +639,19 @@ export function canAddSubjectToClassDay(
     return false;
   }
 
-  // 规则 2: 检查该科目的单日节数上限 (BC/BM/BI/SN/AM 最多 3 节，其余最多 2 节，PJ/PK/MZ 最多 1 节)
-  const maxDaily = getMaxDailyPeriodsForSubject(code);
+  // 规则 2: 检查该科目的单日节数上限
+  const maxDaily =
+    options?.weeklyPeriods && options.weeklyPeriods > 0
+      ? getMaxDailyPeriodsForSubject(options.weeklyPeriods, code)
+      : getMaxDailyPeriodsForSubject(code);
   if (existingCountForThisSub + periodsToAdd > maxDaily) {
     return false;
   }
 
-  // 规则 3: 科学 (SN) 与 华文 (BC) 每天只排 1 个独立连堂模块（如 SN 的 3 节与 2 节必须分布在不同天；BC 的 3 节必须为一次性 3 连堂或合并后在同一半段内连续 3 节不跨 Rehat）
+  // 规则 3: 科学 (SN) 与 5 节科目每天只排 1 个独立连堂模块（3 与 2 必须分布在不同天）
   if (existingCountForThisSub > 0) {
-    if (code === 'SN' || code === 'EST' || code === 'ESD') {
-      return false; // SN 3节与2节必须分布在不同天，严禁同一天叠加或拆散
+    if (code === 'SN' || code === 'EST' || code === 'ESD' || options?.weeklyPeriods === 5) {
+      return false; // SN 及所有 5 节 [3,2] 科目的 3 节与 2 节必须分布在不同天
     }
 
     if (
@@ -655,8 +673,8 @@ export function canAddSubjectToClassDay(
       if (doesPositionGroupCrossRecess(combined, classLevel, options.preRecessSlotCount)) {
         return false;
       }
-    } else {
-      return false;
+    } else if (existingCountForThisSub === 1) {
+      return false; // 无具体位置数据时禁止 1+1 分散同天
     }
   }
 
@@ -667,13 +685,14 @@ export function canAddSubjectToClassDay(
 export function canClassAcceptSubjectOnDay(
   currentClassDayLessons: any[], // 该班当天已排的所有课
   subjectCode: string,
-  _weeklyPeriodsForThisSubject: number,
+  weeklyPeriodsForThisSubject: number,
   periodsToAdd: number, // 本次准备排入的节数 (1, 2, 或 3)
   classLevel: number = 4,
   options?: {
     maxSubjectsOverride?: number;
     candidatePeriodPositions?: number[];
     existingPeriodPositions?: number[];
+    preRecessSlotCount?: number;
   }
 ): boolean {
   return canAddSubjectToClassDay(
@@ -681,7 +700,10 @@ export function canClassAcceptSubjectOnDay(
     subjectCode,
     periodsToAdd,
     classLevel,
-    options
+    {
+      ...options,
+      weeklyPeriods: weeklyPeriodsForThisSubject,
+    }
   );
 }
 
@@ -1331,6 +1353,13 @@ export function repairEmptyClassSlots(ctx: RepairEmptyClassSlotsParams): number 
       (a) => a.classId === classId && isPJSubject(a.canonicalSubjectCode, a.subjectName) && a.effectiveWeeklyPeriods > 0
     );
 
+  const isKP2027Year1InRepair = parseInt(academicYear, 10) >= 2027;
+  const weeklyMapForRepair = new Map<string, number>();
+  assignments.forEach((a) => {
+    const k = `${a.classId}_${(a.canonicalSubjectCode || '').trim().toUpperCase()}`;
+    weeklyMapForRepair.set(k, (weeklyMapForRepair.get(k) || 0) + (a.effectiveWeeklyPeriods || 0));
+  });
+
   const canPlaceCandidateAt = (
     classId: string,
     classLevel: number,
@@ -1339,7 +1368,7 @@ export function repairEmptyClassSlots(ctx: RepairEmptyClassSlotsParams): number 
     day: string,
     period: number,
     maxSubjectsOverride: number,
-    strictY1P4: boolean
+    _strictY1P4: boolean
   ): boolean => {
     if (classSlotOccupied.has(`${classId}_${day}_${period}`)) return false;
     if (teacherSlotOccupied.has(`${teacherId}_${day}_${period}`)) return false;
@@ -1350,12 +1379,16 @@ export function repairEmptyClassSlots(ctx: RepairEmptyClassSlotsParams): number 
 
     const dayLessons = getClassDayLessons(classId, day);
     const existingSubPeriods = getSubjectPeriodsOnDay(classId, subjectCode, day);
+    const recessAfter = isKP2027Year1InRepair && classLevel === 1 ? 4 : 5;
+    const weeklyP = weeklyMapForRepair.get(`${classId}_${subjectCode.trim().toUpperCase()}`);
 
     if (
       !canAddSubjectToClassDay(dayLessons, subjectCode, 1, classLevel, {
         maxSubjectsOverride,
-        existingPeriodPositions: existingSubPeriods,
-        candidatePeriodPositions: [period],
+        existingPeriodPositions: existingSubPeriods.map((x) => x - 1),
+        candidatePeriodPositions: [period - 1],
+        preRecessSlotCount: recessAfter,
+        weeklyPeriods: weeklyP,
       })
     ) {
       return false;
@@ -2183,7 +2216,7 @@ export function runTimetableEngine(params: {
   });
 
   // --------------------------------------------------------------------------
-  // STEP 2A: PM 与 PAI 同节绑定排课 (Waktu Serentak PM / PAI) — 严格 2+2+1 / 2+2 / 2+1 连续双节
+  // STEP 2A: PM 与 PAI 同节绑定排课 (Waktu Serentak PM / PAI) — 严格 3+2 / 2+2 / 2+1 连续连堂
   // --------------------------------------------------------------------------
   nonPrasekolahClasses.forEach((cls) => {
     const classLevel = resolveClassLevel(cls);
@@ -2194,47 +2227,40 @@ export function runTimetableEngine(params: {
       (a) => a.classId === cls.classId && isPairedMoralIslam(a.canonicalSubjectCode) === 'PAI'
     );
 
-    // 如果该班同时配有 PM 与 PAI，将它们锁定在完全相同的节次（严格 5->[2,2,1], 4->[2,2], 3->[2,1]，分布于不同天数）
+    // 如果该班同时配有 PM 与 PAI，将它们锁定在完全相同的节次（5->[3,2], 4->[2,2], 3->[2,1]，分布于不同天数）
     if (pmAsg && paiAsg) {
       const required = Math.max(pmAsg.effectiveWeeklyPeriods, paiAsg.effectiveWeeklyPeriods);
       const targetBlocks = decomposeSubjectCompactly('PM', required, classLevel);
       const recessAfter = isKP2027Year1 && classLevel === 1 ? 4 : 5;
       let scheduled = 0;
 
-      for (const blockLen of targetBlocks) {
-        let blockPlaced = false;
-
+      const tryBookPmPaiBlock = (blockLen: number): boolean => {
         for (const strictPhase of [true, false]) {
-          if (blockPlaced) break;
           const sortedDays = sortDaysLeastLoadedFirst([...DAYS_OF_WEEK], [pmAsg.teacherId, paiAsg.teacherId]);
 
           for (const day of sortedDays) {
-            if (blockPlaced) break;
-            // 严格保证每天最多只排 1 组 PM/PAI 课块（例如 [2,2,1] 必须落在 3 个不同上课日）
+            // 严格保证每天最多只排 1 组 PM/PAI 课块（例如 [3,2] 必须落在 2 个不同上课日）
             if (getSubjectPeriodsOnDay(cls.classId, 'PM', day).length > 0) continue;
 
             const maxP = getDailyMaxPeriods(day, classLevel, academicYear);
             const candidateStarts: number[] = [];
             for (let p = 1; p <= maxP - blockLen + 1; p++) {
-              if (blockLen === 2 && !isAdjacentPeriod(p, p + 1)) continue;
+              const periodsToCheck = Array.from({ length: blockLen }, (_, idx) => p + idx);
+              const allAdjacent = periodsToCheck.every((per, idx) => idx === 0 || isAdjacentPeriod(periodsToCheck[idx - 1], per));
+              if (!allAdjacent) continue;
+              const crossesRecess =
+                blockLen > 1 &&
+                doesPositionGroupCrossRecess(
+                  periodsToCheck.map((per) => per - 1),
+                  classLevel,
+                  recessAfter
+                );
+              if (crossesRecess) continue; // 严禁连堂跨越 Rehat
               candidateStarts.push(p);
             }
 
-            // 优先选择不跨下课的连堂槽位 ([1,2], [2,3], [3,4], [6,7], [7,8], [8,9])
-            if (blockLen === 2) {
-              candidateStarts.sort((pA, pB) => {
-                const sA = scoreDoubleSlotCandidate(pA, pA + 1, recessAfter);
-                const sB = scoreDoubleSlotCandidate(pB, pB + 1, recessAfter);
-                return sB - sA || pA - pB;
-              });
-            }
-
             for (const p of candidateStarts) {
-              if (blockLen === 2 && strictPhase && scoreDoubleSlotCandidate(p, p + 1, recessAfter) < 100) {
-                continue; // 严格阶段绝不跨下课
-              }
-
-              const periodsToBook = blockLen === 2 ? [p, p + 1] : [p];
+              const periodsToBook = Array.from({ length: blockLen }, (_, idx) => p + idx);
               const slotsFree = periodsToBook.every((per) => {
                 const cKey = `${cls.classId}_${day}_${per}`;
                 const pmTKey = `${pmAsg.teacherId}_${day}_${per}`;
@@ -2263,7 +2289,6 @@ export function runTimetableEngine(params: {
                   recordSubjectPeriod(cls.classId, 'PM', day, per);
                   recordSubjectPeriod(cls.classId, 'PAI', day, per);
 
-                  // 主记录：PM（计入班级节数 + 计入 PM 老师节数，课表显示 PM/PAI）
                   const pmLessonId = `lesson_${cls.classId}_PM_${day}_P${per}`;
                   lessons.push({
                     id: pmLessonId,
@@ -2279,7 +2304,6 @@ export function runTimetableEngine(params: {
                     countsAsTeacherPeriod: true,
                   });
 
-                  // 并行记录：PAI（不重复计入班级节数，但计入 PAI 宗教老师节数）
                   lessons.push({
                     id: `parallel_${cls.classId}_PAI_${day}_P${per}`,
                     day,
@@ -2297,11 +2321,20 @@ export function runTimetableEngine(params: {
                 });
 
                 scheduled += periodsToBook.length;
-                blockPlaced = true;
-                break;
+                return true;
               }
             }
           }
+        }
+        return false;
+      };
+
+      for (const blockLen of targetBlocks) {
+        const ok = tryBookPmPaiBlock(blockLen);
+        if (!ok && blockLen === 3) {
+          // 极端降级：若 3 节实在放不进则拆成 [2, 1] 保证零丢课
+          tryBookPmPaiBlock(2);
+          tryBookPmPaiBlock(1);
         }
       }
 
@@ -2311,7 +2344,7 @@ export function runTimetableEngine(params: {
   });
 
   // --------------------------------------------------------------------------
-  // STEP 2B: SCHEDULE ALAM DAN MANUSIA (AM) WITH CO-TEACHING (2 TEACHERS SIMULTANEOUSLY, [2,1] / [2,2] 集中连堂)
+  // STEP 2B: SCHEDULE ALAM DAN MANUSIA (AM) WITH CO-TEACHING (2 TEACHERS SIMULTANEOUSLY, [3,2] / [2,2] / [2,1] 集中连堂)
   // --------------------------------------------------------------------------
   nonPrasekolahClasses.forEach((cls) => {
     const classLevel = resolveClassLevel(cls);
@@ -2337,34 +2370,30 @@ export function runTimetableEngine(params: {
       const amBlocks = decomposeSubjectCompactly('AM', required - scheduled, classLevel).sort((a, b) => b - a);
       const recessAfter = isKP2027Year1 && classLevel === 1 ? 4 : 5;
 
-      for (const blockLen of amBlocks) {
-        let blockPlaced = false;
+      const tryBookAmBlock = (blockLen: number): boolean => {
         for (const strictPhase of [true, false]) {
-          if (blockPlaced) break;
           const sortedDays = sortDaysLeastLoadedFirst([...DAYS_OF_WEEK], teacherIds);
 
           for (const day of sortedDays) {
-            if (blockPlaced) break;
             if (getSubjectPeriodsOnDay(cls.classId, 'AM', day).length > 0) continue;
 
             const maxP = getDailyMaxPeriods(day, classLevel, academicYear);
             const candidateStarts: number[] = [];
             for (let p = 1; p <= maxP - blockLen + 1; p++) {
+              const periodsToCheck = Array.from({ length: blockLen }, (_, idx) => p + idx);
+              const crossesRecess =
+                blockLen > 1 &&
+                doesPositionGroupCrossRecess(
+                  periodsToCheck.map((per) => per - 1),
+                  classLevel,
+                  recessAfter
+                );
+              if (crossesRecess) continue;
               candidateStarts.push(p);
-            }
-            if (blockLen === 2) {
-              candidateStarts.sort((pA, pB) => {
-                const sA = scoreDoubleSlotCandidate(pA, pA + 1, recessAfter);
-                const sB = scoreDoubleSlotCandidate(pB, pB + 1, recessAfter);
-                return sB - sA || pA - pB;
-              });
             }
 
             for (const p of candidateStarts) {
-              if (blockLen === 2 && strictPhase && scoreDoubleSlotCandidate(p, p + 1, recessAfter) < 100) {
-                continue;
-              }
-              const periodsToBook = blockLen === 2 ? [p, p + 1] : [p];
+              const periodsToBook = Array.from({ length: blockLen }, (_, idx) => p + idx);
               const slotsFree = periodsToBook.every((per) => {
                 const cKey = `${cls.classId}_${day}_${per}`;
                 const t1Key = `${teacherId1}_${day}_${per}`;
@@ -2429,11 +2458,19 @@ export function runTimetableEngine(params: {
                 });
 
                 scheduled += periodsToBook.length;
-                blockPlaced = true;
-                break;
+                return true;
               }
             }
           }
+        }
+        return false;
+      };
+
+      for (const blockLen of amBlocks) {
+        const ok = tryBookAmBlock(blockLen);
+        if (!ok && blockLen === 3) {
+          tryBookAmBlock(2);
+          tryBookAmBlock(1);
         }
       }
 
@@ -2598,7 +2635,9 @@ export function runTimetableEngine(params: {
         if (
           !canAddSubjectToClassDay(currentClassDayLessons, asg.canonicalSubjectCode, blockLen, classLevel, {
             maxSubjectsOverride: tierCfg.maxSubjects,
-            existingPeriodPositions: existingSubPeriods,
+            existingPeriodPositions: existingSubPeriods.map((x) => x - 1),
+            preRecessSlotCount: recessAfter,
+            weeklyPeriods: asg.effectiveWeeklyPeriods,
           })
         ) {
           continue;
@@ -2624,13 +2663,25 @@ export function runTimetableEngine(params: {
         const candidateStarts = Array.from({ length: Math.max(0, maxP - blockLen + 1) }, (_, idx) => idx + 1);
 
         // Slot ordering:
-        // - [2]: prefer same side of recess AND avoid stranding 1-slot orphan holes
+        // - [2] / [3]: prefer same side of recess AND avoid stranding 1-slot orphan holes
         // - [1] on a day with existing [2]: place on OPPOSITE side of recess (2+1 separated), NEVER 3 consecutive!
-        if (blockLen === 2) {
+        if (blockLen >= 2) {
           candidateStarts.sort((pA, pB) => {
-            const sA = scoreDoubleSlotCandidate(pA, pA + 1, recessAfter);
-            const sB = scoreDoubleSlotCandidate(pB, pB + 1, recessAfter);
-            if (sA !== sB) return sB - sA;
+            const crossA = doesPositionGroupCrossRecess(
+              Array.from({ length: blockLen }, (_, k) => pA + k - 1),
+              classLevel,
+              recessAfter
+            )
+              ? -999999
+              : 100;
+            const crossB = doesPositionGroupCrossRecess(
+              Array.from({ length: blockLen }, (_, k) => pB + k - 1),
+              classLevel,
+              recessAfter
+            )
+              ? -999999
+              : 100;
+            if (crossA !== crossB) return crossB - crossA;
 
             const orphanPen = (p: number) => {
               const isM = p <= recessAfter;
@@ -2642,7 +2693,7 @@ export function runTimetableEngine(params: {
                 leftE++;
               }
               let rightE = 0;
-              for (let k = p + 2; k <= hi; k++) {
+              for (let k = p + blockLen; k <= hi; k++) {
                 if (classSlotOccupied.has(`${asg.classId}_${day}_${k}`)) break;
                 rightE++;
               }
@@ -2680,8 +2731,10 @@ export function runTimetableEngine(params: {
           if (
             !canAddSubjectToClassDay(currentClassDayLessons, asg.canonicalSubjectCode, blockLen, classLevel, {
               maxSubjectsOverride: tierCfg.maxSubjects,
-              existingPeriodPositions: existingSubPeriods,
-              candidatePeriodPositions: periodsToBook,
+              existingPeriodPositions: existingSubPeriods.map((x) => x - 1),
+              candidatePeriodPositions: periodsToBook.map((x) => x - 1),
+              preRecessSlotCount: recessAfter,
+              weeklyPeriods: asg.effectiveWeeklyPeriods,
             })
           ) {
             continue;
@@ -2752,7 +2805,9 @@ export function runTimetableEngine(params: {
         if (
           !canAddSubjectToClassDay(currentDayLessons, asg.canonicalSubjectCode, 2, classLevel, {
             maxSubjectsOverride: baseMaxSubjects + 2,
-            existingPeriodPositions: exSub,
+            existingPeriodPositions: exSub.map((x) => x - 1),
+            preRecessSlotCount: recessAfter,
+            weeklyPeriods: asg.effectiveWeeklyPeriods,
           })
         ) {
           continue;
@@ -2802,8 +2857,10 @@ export function runTimetableEngine(params: {
           const canPlaceDoubleHere =
             canAddSubjectToClassDay(dayLessonsAfter, asg.canonicalSubjectCode, 2, classLevel, {
               maxSubjectsOverride: baseMaxSubjects + 2,
-              existingPeriodPositions: getSubjectPeriodsOnDay(asg.classId, asg.canonicalSubjectCode, day),
-              candidatePeriodPositions: periodsToBook,
+              existingPeriodPositions: getSubjectPeriodsOnDay(asg.classId, asg.canonicalSubjectCode, day).map((x) => x - 1),
+              candidatePeriodPositions: periodsToBook.map((x) => x - 1),
+              preRecessSlotCount: recessAfter,
+              weeklyPeriods: asg.effectiveWeeklyPeriods,
             }) &&
             periodsToBook.every((per) => !teacherSlotOccupied.has(`${asg.teacherId}_${day}_${per}`)) &&
             canTeacherTakeBlockOnDay(asg.teacherId, day, periodsToBook, classLevel, false, MAX_TEACHER_DAILY_PERIODS, true);
@@ -2821,11 +2878,16 @@ export function runTimetableEngine(params: {
                 const altDayLessons = lessons.filter(
                   (l) => l.classId === asg.classId && l.day === altDay && !l.isPemulihan && l.countsAsClassPeriod
                 );
+                const occAsg = remainingAssignments.find(
+                  (a) => a.classId === asg.classId && a.canonicalSubjectCode.toUpperCase() === occL.subjectCode.toUpperCase()
+                );
                 if (
                   canAddSubjectToClassDay(altDayLessons, occL.subjectCode, 1, classLevel, {
                     maxSubjectsOverride: baseMaxSubjects + 2,
-                    existingPeriodPositions: getSubjectPeriodsOnDay(asg.classId, occL.subjectCode, altDay),
-                    candidatePeriodPositions: [altP],
+                    existingPeriodPositions: getSubjectPeriodsOnDay(asg.classId, occL.subjectCode, altDay).map((x) => x - 1),
+                    candidatePeriodPositions: [altP - 1],
+                    preRecessSlotCount: recessAfter,
+                    weeklyPeriods: occAsg?.effectiveWeeklyPeriods,
                   }) &&
                   canTeacherTakeBlockOnDay(occL.teacherId, altDay, [altP], classLevel, false, MAX_TEACHER_DAILY_PERIODS, true)
                 ) {

@@ -1,12 +1,11 @@
 import {
   isTeacherBusyInTimeRange,
-  scoreDoubleSlotCandidate,
   TimeInterval,
   generateAutoSchedule,
   detectScheduleClashes,
 } from '../src/components/Timetable/autoScheduler';
 import { buildDefaultCurriculumMatrix, getDefaultClassTeachers } from '../src/constants/defaultCurriculumMatrix';
-import { isTimetableConflict, runTimetableEngine } from '../src/utils/timetableEngine';
+import { isTimetableConflict, runTimetableEngine, scoreDoubleSlotCandidate } from '../src/utils/timetableEngine';
 
 function assert(desc: string, condition: boolean) {
   if (condition) {
@@ -106,13 +105,13 @@ assert(
 });
 
 
-// Verify Year 1 PKAR daily slots
+// Verify Year 1 W5 Klinik+PKAR daily locked slots (09:15-09:45)
 const pkarDays = ['ISNIN', 'SELASA', 'RABU', 'KHAMIS', 'JUMAAT'] as const;
-pkarDays.forEach((day, idx) => {
-  const pkarCell = result.grid[1][day]['PKAR'];
+pkarDays.forEach((day) => {
+  const pkarCell = result.grid[1][day]['W5'];
   assert(
-    `3D: Year 1 has PKAR_${idx + 1} locked on ${day} 09:30-09:45`,
-    Boolean(pkarCell && pkarCell.subjectCode.startsWith('PKAR') && pkarCell.isLocked)
+    `3D: Year 1 has locked Klinik+PKAR in W5 on ${day} 09:15-09:45`,
+    Boolean(pkarCell && pkarCell.subjectCode.includes('PKAR') && pkarCell.isLocked && pkarCell.isAutoPKAR)
   );
 });
 
