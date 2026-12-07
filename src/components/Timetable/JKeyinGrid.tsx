@@ -1193,7 +1193,10 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                 </span>
 
                 {/* 1-Click Auto-Repair Button */}
-                {(hasHardViolations || consecutive5Count > 0) && (
+                {(hasHardViolations ||
+                  consecutive5Count > 0 ||
+                  workloadAudit.pmPaiBlockViolations > 0 ||
+                  workloadAudit.pmPaiFragmentedDays > 0) && (
                   <button
                     type="button"
                     onClick={handleAutoRepairViolations}
@@ -1202,7 +1205,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                         ? 'bg-rose-600 hover:bg-rose-500 shadow-rose-900/40'
                         : 'bg-amber-600 hover:bg-amber-500 shadow-amber-900/40'
                     }`}
-                    title="Susun semula secara automatik untuk mengisi slot kosong, membaiki pelanggaran Rehat, mengurangkan ≥5 waktu berturutan, dan pertembungan guru"
+                    title="Susun semula secara automatik untuk mengisi slot kosong, membaiki pelanggaran Rehat, blok 2+3 Moral/BI, mengurangkan ≥5 waktu berturutan, dan pertembungan guru"
                   >
                     <Wrench className="w-3.5 h-3.5" />
                     <span>Auto-Baiki 1-Klik</span>
@@ -1338,11 +1341,11 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
               PJ Selang/W1–W2: {workloadAudit.pjConsecutiveViolations + workloadAudit.pjSlotViolations === 0 ? 'Patuh' : `${workloadAudit.pjConsecutiveViolations + workloadAudit.pjSlotViolations} kes`}
             </span>
             <span className={`px-2 py-0.5 rounded-lg border ${
-              workloadAudit.pmPaiBlockViolations === 0
+              workloadAudit.pmPaiBlockViolations === 0 && workloadAudit.pmPaiFragmentedDays === 0
                 ? 'bg-emerald-950/60 border-emerald-700/50 text-emerald-300'
                 : 'bg-amber-950/70 border-amber-700 text-amber-300'
             }`}>
-              PM/PAI Kembar 2+2: {workloadAudit.pmPaiBlockViolations === 0 ? 'Patuh' : `${workloadAudit.pmPaiBlockViolations} kes`}
+              PM/PAI (2+2 / 3+2): {workloadAudit.pmPaiBlockViolations + workloadAudit.pmPaiFragmentedDays === 0 ? 'Patuh' : `${workloadAudit.pmPaiBlockViolations + workloadAudit.pmPaiFragmentedDays} kes`}
             </span>
           </div>
         </div>

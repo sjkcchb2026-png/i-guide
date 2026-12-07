@@ -98,38 +98,18 @@ export async function testFirestoreConnection(): Promise<boolean> {
 testFirestoreConnection();
 
 const QUOTA_EXHAUSTED_STORAGE_KEY = `isepadu_fs_write_quota_exhausted_until_${firebaseConfig.firestoreDatabaseId || 'default'}`;
-const DEFAULT_QUOTA_COOLDOWN_MS = 60 * 60 * 1000; // 1 hour fallback if Intl timeZone lookup fails
+const DEFAULT_QUOTA_COOLDOWN_MS = 60 * 1000; // Short 60s in-memory backoff for background auto-saves only
 let memoryQuotaExhaustedUntil = 0;
 
-function computeNextMidnightPacificMs(): number {
-  const now = Date.now();
-  try {
-    const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone: 'America/Los_Angeles',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false,
-    }).formatToParts(new Date(now));
-
-    const getNum = (type: string) =>
-      Number(parts.find((p) => p.type === type)?.value || '0');
-    const hour = getNum('hour') % 24;
-    const minute = getNum('minute');
-    const second = getNum('second');
-
-    const elapsedTodayMs = ((hour * 60 + minute) * 60 + second) * 1000;
-    const remainingUntilMidnightMs = 24 * 60 * 60 * 1000 - elapsedTodayMs + 60 * 1000; // +1 min buffer
-    if (remainingUntilMidnightMs > 5 * 60 * 1000 && remainingUntilMidnightMs <= 25 * 60 * 60 * 1000) {
-      return now + remainingUntilMidnightMs;
+// Clear any legacy 25-hour sticky storage lockout left by older builds
+if (typeof window !== 'undefined') {
+  for (const storage of [window.localStorage, window.sessionStorage]) {
+    try {
+      storage.removeItem(QUOTA_EXHAUSTED_STORAGE_KEY);
+    } catch {
+      // Ignore storage access errors
     }
-  } catch {
-    // Fallback below
   }
-  return now + DEFAULT_QUOTA_COOLDOWN_MS;
 }
 
 export function isQuotaExhaustedError(error: unknown): boolean {
@@ -148,23 +128,7 @@ export function isQuotaExhaustedError(error: unknown): boolean {
 export function isFirestoreWriteQuotaExhausted(): boolean {
   const now = Date.now();
   if (memoryQuotaExhaustedUntil > now) return true;
-  if (typeof window !== 'undefined') {
-    for (const storage of [window.localStorage, window.sessionStorage]) {
-      try {
-        const raw = storage.getItem(QUOTA_EXHAUSTED_STORAGE_KEY);
-        const until = raw ? Number(raw) : 0;
-        if (until > now) {
-          memoryQuotaExhaustedUntil = until;
-          return true;
-        }
-        if (raw) {
-          storage.removeItem(QUOTA_EXHAUSTED_STORAGE_KEY);
-        }
-      } catch {
-        // Ignore storage access errors
-      }
-    }
-  }
+  memoryQuotaExhaustedUntil = 0;
   return false;
 }
 
@@ -172,17 +136,7 @@ export function markFirestoreWriteQuotaExhausted(error?: unknown): boolean {
   if (error !== undefined && !isQuotaExhaustedError(error)) {
     return false;
   }
-  const until = computeNextMidnightPacificMs();
-  memoryQuotaExhaustedUntil = until;
-  if (typeof window !== 'undefined') {
-    for (const storage of [window.localStorage, window.sessionStorage]) {
-      try {
-        storage.setItem(QUOTA_EXHAUSTED_STORAGE_KEY, String(until));
-      } catch {
-        // Ignore storage access errors
-      }
-    }
-  }
+  memoryQuotaExhaustedUntil = Date.now() + DEFAULT_QUOTA_COOLDOWN_MS;
   return true;
 }
 

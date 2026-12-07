@@ -288,7 +288,7 @@ export async function saveNewTimetableVersion(
   };
 
   let savedToFirestore = false;
-  if (auth.currentUser && !isFirestoreWriteQuotaExhausted()) {
+  if (auth.currentUser) {
     const path = `school_timetables/${docId}`;
     try {
       const firestorePayload = sanitizeForFirestore({
@@ -296,6 +296,7 @@ export async function saveNewTimetableVersion(
         storageSource: 'FIRESTORE',
       });
       await setDoc(doc(db, 'school_timetables', docId), firestorePayload);
+      clearFirestoreWriteQuotaExhausted();
       baseRecord.storageSource = 'FIRESTORE';
       savedToFirestore = true;
     } catch (err) {
@@ -376,7 +377,7 @@ export async function updateTimetableVersion(
   };
 
   let savedToFirestore = false;
-  if (auth.currentUser && !isFirestoreWriteQuotaExhausted()) {
+  if (auth.currentUser) {
     const path = `school_timetables/${nextRecord.id}`;
     try {
       const firestorePayload = sanitizeForFirestore({
@@ -386,6 +387,7 @@ export async function updateTimetableVersion(
       await setDoc(doc(db, 'school_timetables', nextRecord.id), firestorePayload, {
         merge: true,
       });
+      clearFirestoreWriteQuotaExhausted();
       nextRecord.storageSource = 'FIRESTORE';
       savedToFirestore = true;
     } catch (err) {
@@ -424,10 +426,11 @@ export async function deleteTimetableVersion(
   const normalizedSchool = normalizeActiveSchoolCode(schoolCode);
   let deletedFromFirestore = false;
 
-  if (auth.currentUser && !isFirestoreWriteQuotaExhausted()) {
+  if (auth.currentUser) {
     const path = `school_timetables/${versionId}`;
     try {
       await deleteDoc(doc(db, 'school_timetables', versionId));
+      clearFirestoreWriteQuotaExhausted();
       deletedFromFirestore = true;
     } catch (err) {
       if (isQuotaExhaustedError(err)) {

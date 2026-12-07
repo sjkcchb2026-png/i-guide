@@ -161,7 +161,7 @@ async function parseResponseSafely(res: Response, defaultError: string): Promise
   return { text: cleanText };
 }
 
-type MDSubTab = 'config' | 'academic_years' | 'personnel' | 'mysg_jawatankuasa' | 'classes' | 'subject_allocations' | 'students' | 'import' | 'history' | 'audit' | 'visitor_pass';
+type MDSubTab = 'config' | 'academic_years' | 'personnel' | 'mysg_jawatankuasa' | 'classes' | 'subject_allocations' | 'students' | 'import' | 'history' | 'audit';
 
 interface MasterDataDashboardProps {
   schoolCode?: string;
@@ -222,6 +222,7 @@ export default function MasterDataDashboard({
   const [selectedAcademicYear, setSelectedAcademicYear] = useState<string>('2026');
   const [showQuickYearCreator, setShowQuickYearCreator] = useState<boolean>(false);
   const [quickYearInput, setQuickYearInput] = useState<string>('');
+  const [showVisitorPassModal, setShowVisitorPassModal] = useState<boolean>(false);
 
   // Initial Fetching scoped to activeSchoolCode
   useEffect(() => {
@@ -2616,9 +2617,6 @@ export default function MasterDataDashboard({
           <SubTabBtn active={activeSubTab === 'import'} onClick={() => setActiveSubTab('import')} icon={<UploadCloud size={16} />} label="Import Pintar (IDS)" />
           <SubTabBtn active={activeSubTab === 'history'} onClick={() => setActiveSubTab('history')} icon={<FolderOpen size={16} />} label="Sejarah Import & Rollback" />
           <SubTabBtn active={activeSubTab === 'audit'} onClick={() => setActiveSubTab('audit')} icon={<ShieldCheck size={16} />} label="Log Audit SSOT" />
-          {isGuruBesarOrAdmin && (
-            <SubTabBtn active={activeSubTab === 'visitor_pass'} onClick={() => setActiveSubTab('visitor_pass')} icon={<Key size={16} />} label="Pas Pelawat" />
-          )}
         </div>
       </div>
 
@@ -2653,12 +2651,24 @@ export default function MasterDataDashboard({
                     </p>
                   </div>
                   {!editingConfig ? (
-                    <button
-                      onClick={() => setEditingConfig(true)}
-                      className="flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-xs uppercase px-4 py-2.5 rounded-xl transition-all self-start cursor-pointer"
-                    >
-                      <Edit3 size={14} /> Kemas Kini Profil
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2 self-start">
+                      {isGuruBesarOrAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => setShowVisitorPassModal(true)}
+                          className="flex items-center gap-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 font-extrabold text-xs uppercase px-4 py-2.5 rounded-xl transition-all cursor-pointer"
+                          title="Buka panel pengurusan Pas Pelawat Sementara pegawai pemantau (PPD / JPN / Nazir)"
+                        >
+                          <Key size={14} /> Pas Pelawat
+                        </button>
+                      )}
+                      <button
+                        onClick={() => setEditingConfig(true)}
+                        className="flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-xs uppercase px-4 py-2.5 rounded-xl transition-all cursor-pointer"
+                      >
+                        <Edit3 size={14} /> Kemas Kini Profil
+                      </button>
+                    </div>
                   ) : (
                     <div className="flex gap-2 self-start">
                       <button
@@ -4856,17 +4866,6 @@ export default function MasterDataDashboard({
                 </div>
               </div>
             )}
-
-            {/* ======================================================== */}
-            {/* SUB-TAB 10: PAS PELAWAT SEMENTARA PPD / JPN / NAZIR */}
-            {/* ======================================================== */}
-            {activeSubTab === 'visitor_pass' && isGuruBesarOrAdmin && (
-              <VisitorPassGeneratorCard
-                currentUser={currentUser}
-                schoolCode={activeSchoolCode}
-                schoolName={schoolConfig?.schoolName || schoolSettings?.schoolName}
-              />
-            )}
           </div>
         )}
       </div>
@@ -4874,6 +4873,35 @@ export default function MasterDataDashboard({
       {/* ======================================================== */}
       {/* DIALOG MODALS */}
       {/* ======================================================== */}
+
+      {/* ON-DEMAND VISITOR PASS MODAL (PPD / JPN / NAZIR) */}
+      {showVisitorPassModal && isGuruBesarOrAdmin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-md p-4 animate-in fade-in duration-200">
+          <div className="bg-white rounded-3xl border border-slate-200 max-w-4xl w-full max-h-[92vh] overflow-y-auto shadow-2xl p-6 sm:p-8 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2 text-slate-800">
+                <Key size={18} className="text-amber-600" />
+                <h3 className="text-sm font-black uppercase tracking-wider">
+                  Pengurusan Pas Pelawat Sementara (PPD / JPN / Nazir)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowVisitorPassModal(false)}
+                className="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+                title="Tutup"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <VisitorPassGeneratorCard
+              currentUser={currentUser}
+              schoolCode={activeSchoolCode}
+              schoolName={schoolConfig?.schoolName || schoolSettings?.schoolName}
+            />
+          </div>
+        </div>
+      )}
 
       {/* MODAL 0: APPLICATION-NATIVE GURU COMMIT CONFIRMATION MODAL */}
       {showGuruCommitModal && guruPreviewResponse && (

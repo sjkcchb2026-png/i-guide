@@ -509,7 +509,7 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
 
         if (decision.source === 'LOCAL') {
           onMatrixSaved?.(resolvedMatrix, resolvedTeachers, selectedYear);
-          if (decision.needsCloudSync && !isFirestoreWriteQuotaExhausted()) {
+          if (decision.needsCloudSync) {
             const syncTs = localMat?.updatedAtMs || Date.now();
             const syncPayload = JSON.parse(
               JSON.stringify({
@@ -784,14 +784,6 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
       updatedAtMs: nowMs,
     });
     onMatrixSaved?.(matrixData, classTeachers, selectedYear);
-
-    if (isFirestoreWriteQuotaExhausted()) {
-      setSaveStatus(
-        'Agihan disimpan secara tempatan (kuota tulis harian pangkalan data penuh sehingga reset tengah malam Pacific).'
-      );
-      setTimeout(() => setSaveStatus(null), 4500);
-      return;
-    }
 
     try {
       setSaveStatus('Menyimpan ke pangkalan data...');
