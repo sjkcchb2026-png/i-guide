@@ -439,12 +439,22 @@ export function hydrateSchedulePemulihanLinks(
           }
           if (cell.teacherCode) {
             const parts = parseTeacherCodes(cell.teacherCode);
-            if (parts.length > 1 && parts.some((c) => isPaiOrGpiTeacher({ code: c }))) {
+            if (parts.some((c) => isPaiOrGpiTeacher({ code: c }))) {
               const nonGpiParts = parts.filter((c) => !isPaiOrGpiTeacher({ code: c }));
-              if (nonGpiParts.length > 0) {
-                cell.teacherCode = nonGpiParts.join('/');
+              cell.teacherCode = nonGpiParts.join('/');
+              if (cell.teacherName && parseTeacherCodes(cell.teacherName).some((c) => isPaiOrGpiTeacher({ code: c }))) {
+                cell.teacherName = nonGpiParts.join('/');
               }
             }
+          }
+          if (Array.isArray(cell.klinikHalfEntries) && cell.klinikHalfEntries.length > 0) {
+            cell.klinikHalfEntries.forEach((entry) => {
+              if (!entry.teacherCode) return;
+              const eParts = parseTeacherCodes(entry.teacherCode);
+              if (eParts.some((c) => isPaiOrGpiTeacher({ code: c }))) {
+                entry.teacherCode = eParts.filter((c) => !isPaiOrGpiTeacher({ code: c })).join('/');
+              }
+            });
           }
         }
 

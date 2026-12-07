@@ -773,9 +773,8 @@ function parseTimetableCellContent(
       subjectToken === 'TAS' ||
       subjectToken === 'MEMBACA' ||
       subjectToken === 'KEROHANIAN';
-    if (!isPaiTeachingSubj && tParts.length > 1) {
-      const nonGpi = tParts.filter((c) => !isPaiOrGpiTeacher({ code: c }));
-      if (nonGpi.length > 0) tParts = nonGpi;
+    if (!isPaiTeachingSubj && tParts.some((c) => isPaiOrGpiTeacher({ code: c }))) {
+      tParts = tParts.filter((c) => !isPaiOrGpiTeacher({ code: c }));
     }
     resolvedTeacherCode = Array.from(new Set(tParts)).join('/');
   }

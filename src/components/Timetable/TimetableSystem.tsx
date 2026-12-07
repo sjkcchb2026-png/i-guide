@@ -298,17 +298,53 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
     };
   }, []);
 
+  const sanitizeLoadedGrid = (
+    rawGrid: ScheduleGrid,
+    mat: SubjectAllocationRow[],
+    year: string,
+    pemCode?: string
+  ): ScheduleGrid => {
+    const cleaned = hydrateSchedulePemulihanLinks(JSON.parse(JSON.stringify(rawGrid)), pemCode);
+    const effectiveMat =
+      isLegacySchool && !hasAnyTeacherAssigned(mat)
+        ? hydrateMatrixTeachers(mat, year, true)
+        : mat;
+    if (effectiveMat.length > 0 && hasAnyTeacherAssigned(effectiveMat)) {
+      let hasMissingOrGpi = false;
+      [1, 2, 3, 4, 5, 6].forEach((g) => {
+        DAYS_OF_WEEK.forEach((d) => {
+          Object.entries(cleaned[g]?.[d] || {}).forEach(([sid, c]) => {
+            if (!c || sid === 'REHAT' || sid === 'MEMBACA' || sid === 'TASMIK' || sid === 'PKAR') return;
+            const sc = (c.subjectCode || '').trim().toUpperCase();
+            if (!sc || sc === 'PN' || sc === 'PM' || sc === 'PAI' || sc === 'PM/PAI') return;
+            if (!c.teacherCode?.trim() || isPaiOrGpiTeacher({ code: c.teacherCode })) {
+              hasMissingOrGpi = true;
+            }
+          });
+        });
+      });
+      if (hasMissingOrGpi) {
+        return hydrateSchedulePemulihanLinks(
+          reconcileGridTeachersWithMatrix(cleaned, effectiveMat, year, true),
+          pemCode
+        );
+      }
+    }
+    return cleaned;
+  };
+
   // Immediately hydrate local backup when school/year changes before Firestore snapshot arrives
   useEffect(() => {
+    const localMat = readLocalMatrixBackup(activeSchoolCode, selectedYear);
+    const activeMat = localMat && localMat.matrixData.length > 0 ? [...localMat.matrixData] : matrixData;
     const localSched = readLocalScheduleBackup(activeSchoolCode, selectedYear);
     if (localSched && localSched.schedule) {
-      setSchedule(JSON.parse(JSON.stringify(localSched.schedule)));
+      setSchedule(sanitizeLoadedGrid(localSched.schedule, activeMat, selectedYear, guruPemulihanCode));
       if (localSched.classTeachers && Object.keys(localSched.classTeachers).length > 0) {
         setClassTeachers(JSON.parse(JSON.stringify(localSched.classTeachers)));
       }
       loadedSavedScheduleFromFirestoreRef.current = true;
     }
-    const localMat = readLocalMatrixBackup(activeSchoolCode, selectedYear);
     if (localMat && localMat.matrixData.length > 0) {
       setMatrixData([...localMat.matrixData]);
       if (localMat.classTeachers && Object.values(localMat.classTeachers).filter(Boolean).length > 0) {
@@ -492,7 +528,12 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
             });
 
             if (decision.source === 'LOCAL' && decision.schedule) {
-              const recoveredGrid: ScheduleGrid = JSON.parse(JSON.stringify(decision.schedule));
+              const recoveredGrid: ScheduleGrid = sanitizeLoadedGrid(
+                decision.schedule,
+                resolvedMatrix,
+                selectedYear,
+                loadedPemCode
+              );
               const recoveredTeachers =
                 decision.classTeachers && Object.keys(decision.classTeachers).length > 0
                   ? JSON.parse(JSON.stringify(decision.classTeachers))
@@ -567,7 +608,12 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
                   });
               }
             } else if (decision.source === 'SERVER' && decision.schedule) {
-              const loadedGrid: ScheduleGrid = JSON.parse(JSON.stringify(decision.schedule));
+              const loadedGrid: ScheduleGrid = sanitizeLoadedGrid(
+                decision.schedule,
+                resolvedMatrix,
+                selectedYear,
+                loadedPemCode
+              );
               const loadedTeachers = decision.classTeachers || serverTeachers;
               activeServerScheduleRef.current = {
                 schedule: loadedGrid,

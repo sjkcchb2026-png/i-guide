@@ -37,6 +37,11 @@ import {
   importTimetableFromExcelFile,
   validateScheduleConsecutiveAndFatigue,
 } from '../../utils/timetableExcelAndValidator';
+import {
+  getDefaultClassTeachers,
+  hasAnyTeacherAssigned,
+  hydrateMatrixTeachers,
+} from '../../constants/defaultCurriculumMatrix';
 import { 
   Sparkles, 
   AlertTriangle, 
@@ -160,10 +165,22 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
   );
 
   const handleAutoRepairViolations = () => {
+    const looksLikeLegacyRoster = teacherMapping.list.some((t) => {
+      const c = (t.code || '').trim().toUpperCase();
+      return c === 'MFA' || c === 'SW' || c === 'LSC' || c === 'LCI';
+    });
+    const effectiveMatrix =
+      looksLikeLegacyRoster && !hasAnyTeacherAssigned(matrixData)
+        ? hydrateMatrixTeachers(matrixData, academicYear, true)
+        : matrixData;
+    const effectiveClassTeachers =
+      looksLikeLegacyRoster && Object.values(classTeachers || {}).filter(Boolean).length === 0
+        ? getDefaultClassTeachers(true)
+        : classTeachers;
     const res = smartAutoRepairSchedule({
       schedule,
-      matrixData,
-      classTeachers,
+      matrixData: effectiveMatrix,
+      classTeachers: effectiveClassTeachers,
       academicYear,
       guruPemulihanCode,
     });
