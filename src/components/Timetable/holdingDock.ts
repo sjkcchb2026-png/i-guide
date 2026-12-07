@@ -159,7 +159,7 @@ export function computeUnscheduledLessons(
       const isKli = code.startsWith('KLI');
       if (!code || code.startsWith('PKAR')) continue;
       if (isKli) {
-        if (grade !== 2 && grade !== 3) continue;
+        if (grade < 2) continue;
       } else if (handledCodes.has(code)) {
         continue;
       }
@@ -197,7 +197,7 @@ export function computeUnscheduledLessons(
         if (!cell || !cell.subjectCode) continue;
 
         // Count paired Klinik 0.5+0.5 entries inside a shared slot
-        if (Array.isArray(cell.klinikHalfEntries) && cell.klinikHalfEntries.length > 0 && (grade === 2 || grade === 3)) {
+        if (Array.isArray(cell.klinikHalfEntries) && cell.klinikHalfEntries.length > 0 && grade >= 2) {
           cell.klinikHalfEntries.forEach((entry) => {
             const eCode = (entry.code || '').toUpperCase().trim();
             if (eCode) {
@@ -208,7 +208,7 @@ export function computeUnscheduledLessons(
         }
 
         // Count overflow Klinik attached onto a mainstream lesson
-        if (cell.isPemulihan && cell.pemulihanSubjectCode && (grade === 2 || grade === 3)) {
+        if (cell.isPemulihan && cell.pemulihanSubjectCode && grade >= 2) {
           const pemCode = cell.pemulihanSubjectCode.toUpperCase().trim();
           if (pemCode.startsWith('KLI')) {
             scheduledCounts.set(
@@ -230,7 +230,7 @@ export function computeUnscheduledLessons(
           continue;
         }
         if (code.startsWith('KLI')) {
-          if (grade === 2 || grade === 3) {
+          if (grade >= 2) {
             scheduledCounts.set(code, (scheduledCounts.get(code) || 0) + (cell.periodLength ?? 1));
           }
           continue;
@@ -401,9 +401,8 @@ export function evaluateSlotDropRadar(
     };
   }
 
-  // Strictly reserve Wednesday & Thursday W11 (12:45-13:15 TASMIK slot) and Friday Tahun 4-6 W9 (11:45-12:15 TASMIK slot) for TASMIK only
+  // Strictly reserve TASMIK slot (Isnin–Khamis 14:00–15:00) for TASMIK only
   if (
-    (targetDay === 'RABU' || targetDay === 'KHAMIS') &&
     targetSlotId === 'TASMIK' &&
     candidate.subjectCode.toUpperCase() !== 'TASMIK'
   ) {
@@ -412,22 +411,7 @@ export function evaluateSlotDropRadar(
       locked: true,
       hasTeacherClash: false,
       workloadExceeded: false,
-      reason: 'Waktu W11 (12:45–13:15) pada hari Rabu & Khamis dikhaskan untuk TASMIK sahaja',
-    };
-  }
-
-  if (
-    targetDay === 'JUMAAT' &&
-    targetGrade >= 4 &&
-    targetSlotId === 'TASMIK' &&
-    candidate.subjectCode.toUpperCase() !== 'TASMIK'
-  ) {
-    return {
-      valid: false,
-      locked: true,
-      hasTeacherClash: false,
-      workloadExceeded: false,
-      reason: 'Waktu W9 (11:45–12:15) pada hari Jumaat bagi Tahun 4–6 dikhaskan untuk TASMIK sahaja',
+      reason: 'Slot TASMIK (Isnin–Khamis, 14:00–15:00) dikhaskan untuk TASMIK sahaja',
     };
   }
 
@@ -457,12 +441,11 @@ export function evaluateSlotDropRadar(
   let movedCell: TimetableCell;
 
   if (candidate.fromSlot) {
-    const { grade: fGrade, day: fDay, slotId: fSlot } = candidate.fromSlot;
+    const { slotId: fSlot } = candidate.fromSlot;
     if (
       existingTargetCell &&
       existingTargetCell.subjectCode?.toUpperCase() !== 'TASMIK' &&
-      (((fDay === 'RABU' || fDay === 'KHAMIS') && fSlot === 'TASMIK') ||
-        (fDay === 'JUMAAT' && fGrade >= 4 && fSlot === 'TASMIK'))
+      fSlot === 'TASMIK'
     ) {
       return {
         valid: false,

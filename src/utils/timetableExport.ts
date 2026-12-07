@@ -165,16 +165,14 @@ export function buildJadualIndukSheet(
     if (h === 'W6') return 'W6\n10:15 - 10:45';
     if (h === 'W7') return 'W7\n10:45 - 11:15';
     if (h === 'W8') {
-      return day === 'JUMAAT' ? 'W8\n11:15 - 11:45\n(T1-3 TASMIK)' : 'W8\n11:15 - 11:45';
+      return day === 'JUMAAT' ? 'W8\n11:15 - 11:45\n(T2-3 Klinik)' : 'W8\n11:15 - 11:45';
     }
-    if (h === 'W9') {
-      return day === 'JUMAAT' ? 'W9\n11:45 - 12:15\n(T4-6 TASMIK)' : 'W9\n11:45 - 12:15';
-    }
+    if (h === 'W9') return 'W9\n11:45 - 12:15';
     if (h === 'W10') return 'W10\n12:15 - 12:45';
     if (h === 'W11') {
-      return day === 'RABU' || day === 'KHAMIS' ? 'W11\n12:45 - 13:15\n(TASMIK)' : 'W11\n12:45 - 13:15';
+      return day === 'ISNIN' || day === 'SELASA' ? 'W11\n12:45 - 13:15\n(T2-3 Klinik)' : 'W11\n12:45 - 13:15';
     }
-    if (h === 'TASMIK') return 'TASMIK\n13:15 - 13:45';
+    if (h === 'TASMIK') return 'TASMIK\n14:00 - 15:00';
     return h;
   };
 
@@ -208,24 +206,19 @@ export function buildJadualIndukSheet(
     if (colHeader === 'REHAT') return 'REHAT';
     if (['W1', 'W2', 'W3', 'W4', 'W5', 'W6', 'W7'].includes(colHeader)) return colHeader;
     if (colHeader === 'W8') {
-      if (day === 'JUMAAT' && g <= 3) return 'TASMIK';
+      if (day === 'JUMAAT' && g === 1) return null;
       return 'W8';
     }
-    if (colHeader === 'W9') {
-      if (day === 'JUMAAT') return g >= 4 ? 'TASMIK' : null;
-      return 'W9';
-    }
-    if (colHeader === 'W10') {
+    if (colHeader === 'W9' || colHeader === 'W10') {
       if (day === 'JUMAAT') return null;
-      return 'W10';
+      return colHeader;
     }
     if (colHeader === 'W11') {
-      if (day === 'JUMAAT') return null;
-      if (day === 'RABU' || day === 'KHAMIS') return 'TASMIK';
+      if (day === 'JUMAAT' || day === 'RABU' || day === 'KHAMIS') return null;
       return 'W11';
     }
     if (colHeader === 'TASMIK') {
-      return day === 'ISNIN' || day === 'SELASA' ? 'TASMIK' : null;
+      return day === 'JUMAAT' ? null : 'TASMIK';
     }
     return null;
   };
@@ -235,10 +228,10 @@ export function buildJadualIndukSheet(
     const dayBanner = ws.getCell(rowCursor, 1);
     dayBanner.value =
       day === 'RABU' || day === 'KHAMIS'
-        ? `HARI : ${day}  (07:00-07:15 MEMBACA | W11: 12:45–13:15 TASMIK)`
+        ? `HARI : ${day}  (07:00-07:15 MEMBACA | W1–W10 TAMAT 12:45 | TASMIK 14:00–15:00)`
         : day === 'JUMAAT'
-        ? `HARI : ${day}  (07:00-07:15 KEROHANIAN | W8 T1–3 & W9 T4–6: TASMIK)`
-        : `HARI : ${day}  (07:00-07:15 MEMBACA | W1–W11 HINGGA 13:15)`;
+        ? `HARI : ${day}  (07:00-07:15 KEROHANIAN | T1 TAMAT 11:15 / T2–T6 W8 11:45 KLINIK)`
+        : `HARI : ${day}  (07:00-07:15 MEMBACA | W1–W11 TAMAT 13:15 (W11 KLINIK) | TASMIK 14:00–15:00)`;
     dayBanner.font = { bold: true, size: 11, color: { argb: 'FF800020' } };
     dayBanner.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFF99' } };
     dayBanner.alignment = { horizontal: 'left', vertical: 'middle' };
@@ -258,10 +251,11 @@ export function buildJadualIndukSheet(
               ? 'FFB8CCE4'
               : h === 'PAGI (07:00)'
               ? 'FFE0E7FF'
-              : ((day === 'RABU' || day === 'KHAMIS') && h === 'W11') ||
-                (day === 'JUMAAT' && (h === 'W8' || h === 'W9')) ||
-                ((day === 'ISNIN' || day === 'SELASA') && h === 'TASMIK')
+              : h === 'TASMIK' && day !== 'JUMAAT'
               ? 'FFBBF7D0'
+              : ((day === 'ISNIN' || day === 'SELASA') && h === 'W11') ||
+                (day === 'JUMAAT' && h === 'W8')
+              ? 'FFD1FAE5'
               : 'FFCCFFCC',
         },
       };
@@ -472,9 +466,9 @@ export function buildLampiranBTeacherSheet(
         return;
       }
 
-      // Disabled tail columns on Friday (W9 active for T4-6 TASMIK; W11 on Wed/Thu active for TASMIK)
+      // Disabled tail columns on Friday (W8 active for T2-6 + Klinik)
       const isOffHours =
-        day === 'JUMAAT' && ['W10', 'W11'].includes(col.slotId);
+        day === 'JUMAAT' && ['W9', 'W10', 'W11'].includes(col.slotId);
 
       const entry = bundle.grid[day]?.[col.slotId];
 
@@ -546,8 +540,19 @@ export function buildLampiranBTeacherSheet(
   const lastGridRow = firstDayRow + DAYS_OF_WEEK.length - 1;
   applyGridOuterDoubleBorders(ws, headerRow, lastGridRow, 1, totalCols);
 
-  // Bottom Analysis Table: ANALISIS JADUAL WAKTU PERIBADI
   let curRow = lastGridRow + 2;
+  if ((bundle.tasmikSessions?.length || 0) > 0) {
+    ws.mergeCells(curRow, 1, curRow, totalCols);
+    const tasmikNote = ws.getCell(curRow, 1);
+    tasmikNote.value = `SLOT KHAS TASMIK (ISNIN–KHAMIS 14:00–15:00): ${bundle.tasmikSessions
+      .map((ts) => `${ts.day} (${ts.time}) Tahun ${ts.grade}`)
+      .join(' | ')}`;
+    tasmikNote.font = { bold: true, size: 9, color: { argb: 'FF065F46' } };
+    tasmikNote.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFECFDF5' } };
+    curRow += 2;
+  }
+
+  // Bottom Analysis Table: ANALISIS JADUAL WAKTU PERIBADI
   ws.mergeCells(curRow, 1, curRow, 8);
   const analysisTitle = ws.getCell(curRow, 1);
   analysisTitle.value = 'ANALISIS JADUAL WAKTU PERIBADI';
@@ -805,7 +810,10 @@ export function buildLampiranAClassSheet(
             pemCode ? ` (${resolveTeacherDisplay(pemCode, displayMode, teacherMapping.list)})` : ''
           }`
         : '';
-      cell.value = (tDisplay ? `${entry.subjectCode}\n${tDisplay}` : entry.subjectCode) + pemTag;
+      cell.value =
+        (tDisplay ? `${entry.subjectCode}\n${tDisplay}` : entry.subjectCode) +
+        (matchedSlot.slotId === 'TASMIK' ? `\n${entry.customTime || '14:00-15:00'}` : '') +
+        pemTag;
       cell.font = { bold: true, size: 9.5, color: { argb: 'FF000000' } };
 
       if (grade === 1 && matchedSlot.slotId === 'W5') {

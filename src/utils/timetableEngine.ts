@@ -125,7 +125,7 @@ export function isKlinikSubject(code?: string, name?: string): boolean {
 // --------------------------------------------------------------------------
 // 1. 根据星期与年级 (level: 1~6) 动态返回正课节数与放学后 Tasmik 专属格位置
 export function getDayPeriodConfig(day: string, classLevel: number = 2, _academicYear: string = '2027') {
-  const isUpperPrimary = classLevel >= 4; // 四年级至六年级 (Tahun 4 - 6)
+  const isTahun1 = classLevel === 1;
 
   switch (day.toUpperCase()) {
     case 'ISNIN':
@@ -144,10 +144,10 @@ export function getDayPeriodConfig(day: string, classLevel: number = 2, _academi
       };
     case 'JUMAAT':
       return {
-        // 星期五：一至三年级 7 节课，四至六年级 8 节课
-        teachingPeriods: isUpperPrimary ? 8 : 7,
+        // 星期五：一年级 7 节课 (tamat 11:15)，二至六年级 8 节课 (tamat 11:45，W8 Dikhaskan Klinik T2-T3)
+        teachingPeriods: isTahun1 ? 7 : 8,
         preRecessPeriod: 5,
-        tasmikManualPeriod: isUpperPrimary ? 9 : 8,
+        tasmikManualPeriod: 0, // 星期五不设 TASMIK；TASMIK 在拜一至拜四 14:00-15:00
       };
     default:
       return {
@@ -719,31 +719,16 @@ export function canAssignYear1Period4(
 }
 
 // --------------------------------------------------------------------------
-// 星期五放学后手动排 Tasmik 时刻配置：
-// 一至三年级星期五 11:15 - 11:45 (第 8 节, 与高年级第 8 节时刻同步) 放学后手动排 Tasmik
-// 四至六年级星期五 11:45 - 12:15 (第 9 节) 放学后手动排 Tasmik
+// 放学后手动排 Tasmik 时刻配置 (拜一至拜四 14:00 - 15:00；拜五不排 Tasmik):
 // --------------------------------------------------------------------------
 export function getFridayTasmikSlotMeta(classLevel: number) {
-  const isTahap2 = classLevel >= 4;
-  if (!isTahap2) {
-    // 一至三年级 (Tahap 1): 第 8 节, 11:15 - 11:45 (与高年级第 8 节时刻同步)
-    return {
-      periodNumber: 8,
-      timeLabel: '11:15 - 11:45',
-      startMinutes: 675,
-      endMinutes: 705,
-      isManualTasmik: true,
-    };
-  } else {
-    // 四至六年级 (Tahap 2): 第 9 节, 11:45 - 12:15
-    return {
-      periodNumber: 9,
-      timeLabel: '11:45 - 12:15',
-      startMinutes: 705,
-      endMinutes: 735,
-      isManualTasmik: true,
-    };
-  }
+  return {
+    periodNumber: classLevel === 1 ? 8 : 9,
+    timeLabel: 'TIADA TASMIK (拜五不设)',
+    startMinutes: 840,
+    endMinutes: 900,
+    isManualTasmik: false,
+  };
 }
 
 // --------------------------------------------------------------------------
@@ -871,14 +856,14 @@ export function seedYear1ProgramMembaca(classes: any[], days: string[], lessons:
 }
 
 // 4. 放学后专属 TASMIK 槽位（Slot Khas Tasmik）100% 手动指派（预设放空，严禁自动排入）
-// 星期一/二: 第 12 节 (13:45-14:15), 星期三/四: 第 11 节 (13:15-13:45), 星期五: 一至三年级第 8 节 (11:45-12:15) / 四至六年级第 9 节 (12:15-12:45)
+// 拜一至拜四 14:00 - 15:00；拜五不设 TASMIK
 export function seedManualTasmikSlots(classes: any[], days: string[], lessons: any[]) {
   classes.forEach((cls) => {
     const classLevel = resolveClassLevel(cls);
     days.forEach((day) => {
-      const { tasmikManualPeriod: defaultPeriod } = getDayPeriodConfig(day, classLevel);
-      const fridayMeta = getFridayTasmikSlotMeta(classLevel);
-      const tasmikManualPeriod = day === 'JUMAAT' ? fridayMeta.periodNumber : defaultPeriod;
+      if (String(day).toUpperCase() === 'JUMAAT') return;
+      const { tasmikManualPeriod } = getDayPeriodConfig(day, classLevel);
+      if (tasmikManualPeriod <= 0) return;
 
       if (
         lessons.some(
@@ -891,22 +876,15 @@ export function seedManualTasmikSlots(classes: any[], days: string[], lessons: a
         return;
       }
 
-      const timeSlotLabel =
-        day === 'JUMAAT'
-          ? fridayMeta.timeLabel
-          : day === 'ISNIN' || day === 'SELASA'
-          ? '13:15 - 13:45'
-          : '12:45 - 13:15';
-
       lessons.push({
         id: `manual_tasmik_${cls.classId}_${day}_P${tasmikManualPeriod}`,
         day,
         periodNumber: tasmikManualPeriod,
-        timeSlotLabel,
+        timeSlotLabel: '14:00 - 15:00',
         classId: cls.classId,
         className: cls.className,
         subjectCode: 'TASMIK',
-        subjectName: 'Slot Khas Tasmik (Selepas Sekolah)',
+        subjectName: 'Slot Khas Tasmik (14:00–15:00)',
         teacherId: '', // 100% 手动点击指派，严禁系统自动预占
         teacherName: 'Klik untuk pilih Ustaz/Ustazah',
         isManualSlot: true,
@@ -1200,12 +1178,12 @@ export function isTimetableConflict(
 }
 
 // --------------------------------------------------------------------------
-// 5. PROGRAM TASMIK 放学后节次与候选组合
+// 5. PROGRAM TASMIK 放学后节次与候选组合 (拜一至拜四 14:00 - 15:00)
 // --------------------------------------------------------------------------
-export const tasmikCandidateDays = ['RABU', 'KHAMIS', 'JUMAAT'] as const;
+export const tasmikCandidateDays = ['ISNIN', 'SELASA', 'RABU', 'KHAMIS'] as const;
 
 export const getPostDismissalSlotForTasmik = (
-  day: 'RABU' | 'KHAMIS' | 'JUMAAT' | string,
+  day: 'ISNIN' | 'SELASA' | 'RABU' | 'KHAMIS' | string,
   yearLevelStr?: string | number,
   _acadYearStr?: string
 ): number => {
@@ -1218,10 +1196,14 @@ export const getPostDismissalSlotForTasmik = (
   return getDayPeriodConfig(day, level).tasmikManualPeriod;
 };
 
-export const tasmikDayPairs: Array<['RABU' | 'KHAMIS' | 'JUMAAT', 'RABU' | 'KHAMIS' | 'JUMAAT']> = [
-  ['RABU', 'KHAMIS'],   // 拜三 + 拜四
-  ['RABU', 'JUMAAT'],   // 拜三 + 拜五
-  ['KHAMIS', 'JUMAAT'], // 拜四 + 拜五
+export const tasmikDayPairs: Array<[
+  'ISNIN' | 'SELASA' | 'RABU' | 'KHAMIS',
+  'ISNIN' | 'SELASA' | 'RABU' | 'KHAMIS'
+]> = [
+  ['ISNIN', 'RABU'],
+  ['SELASA', 'KHAMIS'],
+  ['RABU', 'KHAMIS'],
+  ['ISNIN', 'SELASA'],
 ];
 
 export interface RepairEmptyClassSlotsParams {

@@ -38,6 +38,7 @@ export interface TimetableCell {
   pemulihanManualOverride?: boolean;
   isManualSlot?: boolean;
   isAutoPKAR?: boolean;
+  customTime?: string;  // Custom clock range e.g. '14:00-14:30', '14:30-15:00', '14:00-15:00' for TASMIK
   klinikSubjectCode?: string; // Tahun 1 W5 Klinik code (KLIBM..KLIBC) paired with PKAR
   klinikHalfEntries?: Array<{
     code: string;
@@ -73,14 +74,13 @@ export function isKP2027Year1Active(academicYear?: string): boolean {
  * - 07:00 - 07:15: Program Membaca (Isnin-Khamis) / Kelas Kerohanian (Jumaat), semua tahun, 0 waktu PdP
  * - 07:15 - 09:45 (W1-W5): Seragam Tahun 1-6 (Tahun 1 W5 dikunci sebagai Klinik 15m + PKAR 15m)
  * - 09:45 - 10:15: REHAT seragam Tahun 1-6
- * - 10:15 - 13:15 (W6-W11): Seragam Tahun 1-6
- *   * Isnin & Selasa: W6-W11 (tamat 13:15) + TASMIK 13:15-13:45
- *   * Rabu & Khamis: W6-W10 (tamat 12:45) + TASMIK 12:45-13:15
- *   * Jumaat: T1-T3 W6-W7 (tamat 11:15) + TASMIK 11:15-11:45 | T4-T6 W6-W8 (tamat 11:45) + TASMIK 11:45-12:15
+ * - 10:15 - 13:15 (W6-W11):
+ *   * Isnin & Selasa: W6-W11 (tamat 13:15, W11 Klinik 12:45-13:15) + TASMIK 14:00-15:00
+ *   * Rabu & Khamis: W6-W10 (tamat 12:45) + TASMIK 14:00-15:00
+ *   * Jumaat: T1 W6-W7 (tamat 11:15) | T2-T6 W6-W8 (tamat 11:45, W8 Klinik 11:15-11:45)
  */
 export function getGradeDaySlots(grade: number, day: DayOfWeek, _academicYear?: string): SlotTimeInfo[] {
   const isT1 = grade === 1;
-  const isT1To3 = grade >= 1 && grade <= 3;
   const isFriday = day === 'JUMAAT';
   const isMonTue = day === 'ISNIN' || day === 'SELASA';
 
@@ -122,29 +122,15 @@ export function getGradeDaySlots(grade: number, day: DayOfWeek, _academicYear?: 
   ];
 
   if (isFriday) {
-    if (isT1To3) {
+    if (!isT1) {
       slots.push({
-        slotId: 'TASMIK',
-        label: 'TASMIK',
+        slotId: 'W8',
+        label: 'W8',
         startTime: '11:15',
         endTime: '11:45',
         startMinutes: 675,
         endMinutes: 705,
-        isSpecialLocked: false,
       });
-    } else {
-      slots.push(
-        { slotId: 'W8', label: 'W8', startTime: '11:15', endTime: '11:45', startMinutes: 675, endMinutes: 705 },
-        {
-          slotId: 'TASMIK',
-          label: 'TASMIK',
-          startTime: '11:45',
-          endTime: '12:15',
-          startMinutes: 705,
-          endMinutes: 735,
-          isSpecialLocked: false,
-        }
-      );
     }
   } else if (isMonTue) {
     slots.push(
@@ -155,10 +141,10 @@ export function getGradeDaySlots(grade: number, day: DayOfWeek, _academicYear?: 
       {
         slotId: 'TASMIK',
         label: 'TASMIK',
-        startTime: '13:15',
-        endTime: '13:45',
-        startMinutes: 795,
-        endMinutes: 825,
+        startTime: '14:00',
+        endTime: '15:00',
+        startMinutes: 840,
+        endMinutes: 900,
         isSpecialLocked: false,
       }
     );
@@ -171,10 +157,10 @@ export function getGradeDaySlots(grade: number, day: DayOfWeek, _academicYear?: 
       {
         slotId: 'TASMIK',
         label: 'TASMIK',
-        startTime: '12:45',
-        endTime: '13:15',
-        startMinutes: 765,
-        endMinutes: 795,
+        startTime: '14:00',
+        endTime: '15:00',
+        startMinutes: 840,
+        endMinutes: 900,
         isSpecialLocked: false,
       }
     );

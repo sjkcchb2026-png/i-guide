@@ -603,7 +603,10 @@ function classifyHeaderSlotColumn(rawHeader: string): string | null {
   if (/\bW(?:AKTU)?\s*11\b/.test(upper) || upper.includes('12:40') || upper.includes('12.40') || upper.includes('12:45')) {
     return 'W11';
   }
-  if (upper.includes('TASMIK') && !/\bW(?:AKTU)?\s*\d+\b/.test(upper)) {
+  if (upper.includes('TASMIK') && (upper.includes('14:00') || upper.includes('14.00') || !/\bW(?:AKTU)?\s*\d+\b/.test(upper))) {
+    return 'TASMIK';
+  }
+  if (upper.includes('14:00') || upper.includes('14.00')) {
     return 'TASMIK';
   }
 
@@ -855,23 +858,18 @@ export async function importTimetableFromExcelFile(params: {
     if (colSlot === 'PKAR') return grade === 1 ? 'W5' : null;
     if (['W1', 'W2', 'W3', 'W4', 'W5', 'W6', 'W7'].includes(colSlot)) return colSlot;
     if (colSlot === 'W8') {
-      if (day === 'JUMAAT' && grade <= 3) return 'TASMIK';
+      if (day === 'JUMAAT' && grade === 1) return null;
       return 'W8';
     }
-    if (colSlot === 'W9') {
-      if (day === 'JUMAAT') return grade >= 4 ? 'TASMIK' : null;
-      return 'W9';
-    }
-    if (colSlot === 'W10') {
+    if (colSlot === 'W9' || colSlot === 'W10') {
       if (day === 'JUMAAT') return null;
-      return 'W10';
+      return colSlot;
     }
     if (colSlot === 'W11') {
-      if (day === 'JUMAAT') return null;
-      if (day === 'RABU' || day === 'KHAMIS') return 'TASMIK';
+      if (day === 'JUMAAT' || day === 'RABU' || day === 'KHAMIS') return null;
       return 'W11';
     }
-    if (colSlot === 'TASMIK') return 'TASMIK';
+    if (colSlot === 'TASMIK') return day === 'JUMAAT' ? null : 'TASMIK';
     return colSlot;
   };
 
@@ -1040,6 +1038,7 @@ export async function downloadStandardBellExcelTemplate(params: {
     'W9\n11:45 - 12:15',
     'W10\n12:15 - 12:45',
     'W11\n12:45 - 13:15',
+    'TASMIK\n14:00 - 15:00',
   ];
 
   ws.columns = headers.map((_, idx) => ({
@@ -1055,13 +1054,13 @@ export async function downloadStandardBellExcelTemplate(params: {
   ws.mergeCells(2, 1, 2, headers.length);
   const sub = ws.getCell(2, 1);
   sub.value =
-    'Pagi (07:00–07:15) | Waktu 1–5 (07:15–09:45, T1 W5: Klinik+PKAR) | Rehat (09:45–10:15) | Waktu 6–11 (10:15–13:15)';
+    'Pagi (07:00–07:15) | W1–W5 (07:15–09:45, T1 W5: Klinik+PKAR) | Rehat (09:45–10:15) | W6–W11 (10:15–13:15) | Klinik: Isn/Sel W11 & Jum W8 | Tasmik: Isn–Kha 14:00–15:00';
   sub.font = { bold: true, size: 10, color: { argb: 'FF1E3A8A' } };
   sub.alignment = { horizontal: 'center', vertical: 'middle' };
 
   let rowCursor = 4;
 
-  const slotCols = ['MEMBACA', 'W1', 'W2', 'W3', 'W4', 'W5', 'REHAT', 'W6', 'W7', 'W8', 'W9', 'W10', 'W11'];
+  const slotCols = ['MEMBACA', 'W1', 'W2', 'W3', 'W4', 'W5', 'REHAT', 'W6', 'W7', 'W8', 'W9', 'W10', 'W11', 'TASMIK'];
 
   DAYS_OF_WEEK.forEach((day) => {
     ws.mergeCells(rowCursor, 1, rowCursor, headers.length);
@@ -1081,7 +1080,7 @@ export async function downloadStandardBellExcelTemplate(params: {
       c.fill = {
         type: 'pattern',
         pattern: 'solid',
-        fgColor: { argb: i === 2 ? 'FFE0E7FF' : i === 8 ? 'FFB8CCE4' : 'FFCCFFCC' },
+        fgColor: { argb: i === 2 ? 'FFE0E7FF' : i === 8 ? 'FFB8CCE4' : i === 15 ? 'FFDCFCE7' : 'FFCCFFCC' },
       };
     });
     rowCursor++;
@@ -1103,15 +1102,15 @@ export async function downloadStandardBellExcelTemplate(params: {
           cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
           return;
         }
-        const mappedSlotId =
-          sc === 'W11' && (day === 'RABU' || day === 'KHAMIS')
-            ? 'TASMIK'
-            : sc === 'W8' && day === 'JUMAAT' && grade <= 3
-            ? 'TASMIK'
-            : sc === 'W9' && day === 'JUMAAT' && grade >= 4
-            ? 'TASMIK'
-            : sc;
-        const item = schedule[grade]?.[day]?.[mappedSlotId];
+        const isDisabledSlot =
+          (day === 'JUMAAT' && (['W9', 'W10', 'W11', 'TASMIK'].includes(sc) || (sc === 'W8' && grade === 1))) ||
+          ((day === 'RABU' || day === 'KHAMIS') && sc === 'W11');
+        if (isDisabledSlot) {
+          cell.value = '-';
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+          return;
+        }
+        const item = schedule[grade]?.[day]?.[sc];
         if (item && item.subjectCode) {
           cell.value = item.teacherCode
             ? `${item.subjectCode}\n${item.teacherCode}`

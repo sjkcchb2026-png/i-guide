@@ -507,6 +507,13 @@ export interface LampiranBAnalysisRow {
   minit: number;
 }
 
+export interface TeacherTasmikSessionEntry {
+  day: DayOfWeek;
+  grade: number;
+  time: string;
+  periodLength: number;
+}
+
 export interface TeacherOptionABundle {
   grid: Record<DayOfWeek, Record<string, OptionACellEntry | null>>;
   daily: Record<DayOfWeek, number>;
@@ -517,6 +524,7 @@ export interface TeacherOptionABundle {
   daysOver7: number;
   daysOver8: number;
   analysisRows: LampiranBAnalysisRow[];
+  tasmikSessions: TeacherTasmikSessionEntry[];
 }
 
 function resolveTeacherSubjectForCell(
@@ -641,6 +649,7 @@ export function buildTeacherOptionAMatrix(
   };
 
   const taughtGrades = new Set<number>();
+  const tasmikSessions: TeacherTasmikSessionEntry[] = [];
 
   DAYS_OF_WEEK.forEach((day) => {
     // Initialize all unified columns (MEMBACA, W1..W5, W6..W11) cleanly
@@ -777,8 +786,9 @@ export function buildTeacherOptionAMatrix(
           ? (cell.pemulihanPeriodLength ?? cell.periodLength ?? 1)
           : (cell.periodLength ?? 1);
 
-        // Handle Tasmik (post-school or Friday slot)
+        // Handle Tasmik (Mon–Thu 14:00–15:00 post-school slot)
         if (gs.slotId === 'TASMIK' || subjCode === 'TASMIK') {
+          const slotTime = cell.customTime || `${gs.startTime}-${gs.endTime}`;
           const tasmikKey = `${day}_${gs.startMinutes}_${subjCode}`;
           if (!extraTasmikRecordedToday.has(tasmikKey)) {
             extraTasmikRecordedToday.add(tasmikKey);
@@ -786,6 +796,12 @@ export function buildTeacherOptionAMatrix(
           }
           taughtGrades.add(grade);
           recordAnalysis('TASMIK', 'PROGRAM TASMIK', grade, `Tahun ${grade}`, len);
+          tasmikSessions.push({
+            day,
+            grade,
+            time: slotTime,
+            periodLength: len,
+          });
 
           const matchedCol = OPTION_A_COLUMNS.find(
             (c) => !c.isRecess && c.t2To6Time === `${gs.startTime}-${gs.endTime}`
@@ -795,7 +811,7 @@ export function buildTeacherOptionAMatrix(
               grade,
               subjectCode: 'TASMIK',
               subjectName: 'PROGRAM TASMIK',
-              time: `${gs.startTime}-${gs.endTime}`,
+              time: slotTime,
               periodLength: len,
               isTasmik: true,
             };
@@ -872,6 +888,7 @@ export function buildTeacherOptionAMatrix(
     daysOver7,
     daysOver8,
     analysisRows,
+    tasmikSessions,
   };
 }
 

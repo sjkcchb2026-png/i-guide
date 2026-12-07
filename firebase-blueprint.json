@@ -383,13 +383,23 @@
     },
     "SchoolTimetable": {
       "title": "SchoolTimetable",
-      "description": "School timetable subject allocation matrix and master schedule grids.",
+      "description": "School timetable subject allocation matrix, master schedule grids, and saved schedule version snapshots.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
         "schoolCode": { "type": "string", "maxLength": 30 },
         "academicYear": { "type": "string", "maxLength": 20 },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "docType": { "type": "string", "maxLength": 40 },
+        "versionNumber": { "type": "number" },
+        "versionLabel": { "type": "string", "maxLength": 120 },
+        "note": { "type": "string", "maxLength": 300 },
+        "clashesCount": { "type": "number" },
+        "emptySlotsCount": { "type": "number" },
+        "summaryText": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdByName": { "type": "string", "maxLength": 100 },
+        "createdByEmail": { "type": "string", "maxLength": 100 }
       }
     },
     "AcademicOPRReport": {

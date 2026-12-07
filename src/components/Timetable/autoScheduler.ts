@@ -132,6 +132,7 @@ interface SchedBlock {
   adminTier: AdminRoleTier;
   teacherWeeklyLoad: number;
   fromSplit?: boolean;
+  isLocked?: boolean;
 }
 
 const CORE_SUBJECTS = new Set(['BC', 'BM', 'BI', 'MT', 'SN', 'AM']);
@@ -781,6 +782,7 @@ function buildCellFromBlock(b: SchedBlock): TimetableCell {
     if (b.pemulihanPeriodLength !== undefined) cell.pemulihanPeriodLength = b.pemulihanPeriodLength;
   }
   if (b.klinikHalfEntries) cell.klinikHalfEntries = b.klinikHalfEntries;
+  if (b.isLocked) cell.isLocked = true;
   return cell;
 }
 
@@ -1121,13 +1123,20 @@ function runSingleScheduleAttempt(
   const handledRowIds = new Set<string>();
   pmpaiRows.forEach((r) => handledRowIds.add(r.id));
 
-  // Track overflow Klinik (only when Tahun 2/3 regular + Klinik exceeds 49 weekly class slots)
+  // Track fixed-slot Klinik blocks (strictly ISNIN W11 12:45-13:15, SELASA W11 12:45-13:15, JUMAAT W8 11:15-11:45)
+  // and overflow Klinik (only when regular + Klinik exceeds open weekly class slots)
   interface PendingOverflowKlinik {
     code: 'KLIBM' | 'KLIBI' | 'KLIMT' | 'KLISN' | 'KLIBC';
     teacherCode: string;
     len: number;
   }
-  const overflowKlinikByGrade: Record<number, PendingOverflowKlinik[]> = { 2: [], 3: [] };
+  const fixedKlinikBlocks: SchedBlock[] = [];
+  const overflowKlinikByGrade: Record<number, PendingOverflowKlinik[]> = { 2: [], 3: [], 4: [], 5: [], 6: [] };
+  const KLINIK_FIXED_TARGETS: Array<{ day: DayOfWeek; slotId: string }> = [
+    { day: 'ISNIN', slotId: 'W11' },
+    { day: 'SELASA', slotId: 'W11' },
+    { day: 'JUMAAT', slotId: 'W8' },
+  ];
 
   [1, 2, 3, 4, 5, 6].forEach((grade) => {
     const activePmPai = pmpaiRows.filter((r) => (r.periods?.[grade] || 0) > 0);
@@ -1165,11 +1174,14 @@ function runSingleScheduleAttempt(
     });
   });
 
-  // Tahun 2 & 3 Klinik scheduling:
-  // 100% of configured periods[2] and periods[3] MUST count into class schedule & teacher workload!
-  // Fill free class slots first (pairing 0.5 + 0.5 into 1-slot units or placing 1-period Klinik blocks).
-  // Only if total class periods exceed available weekly slots (> 49) does the excess attach cleanly onto a different teacher's lesson with exact pemulihanPeriodLength.
-  [2, 3].forEach((grade) => {
+  // Tahun 2..6 Klinik scheduling:
+  // 100% of configured periods[2..6] MUST count into class schedule & teacher workload!
+  // Standalone Klinik blocks (1p or paired 0.5+0.5) are pre-locked strictly into:
+  //   1. ISNIN W11 (12:45-13:15)
+  //   2. SELASA W11 (12:45-13:15)
+  //   3. JUMAAT W8 (11:15-11:45)
+  // Excess beyond available open/fixed slots attaches cleanly onto a different teacher's lesson.
+  [2, 3, 4, 5, 6].forEach((grade) => {
     const totalOpenClassSlots = DAYS_OF_WEEK.reduce((acc, d) => acc + getRegSlots(grade, d).length, 0) - 1; // minus SELASA W1 PN
     let nonKlinikPeriods = 0;
     const activePmPai = pmpaiRows.filter((r) => (r.periods?.[grade] || 0) > 0);
@@ -1183,7 +1195,10 @@ function runSingleScheduleAttempt(
       nonKlinikPeriods += Number(row.periods?.[grade] || 0);
     });
 
-    let freeSlotsRemaining = Math.max(0, totalOpenClassSlots - nonKlinikPeriods);
+    let fixedSlotsRemaining = Math.min(
+      KLINIK_FIXED_TARGETS.length,
+      Math.max(0, totalOpenClassSlots - nonKlinikPeriods)
+    );
     const fullUnits: Array<{ code: 'KLIBM' | 'KLIBI' | 'KLIMT' | 'KLISN' | 'KLIBC'; name: string; teacherCode: string; rowId: string }> = [];
     const halfUnits: Array<{ code: 'KLIBM' | 'KLIBI' | 'KLIMT' | 'KLISN' | 'KLIBC'; name: string; teacherCode: string; rowId: string; len: number }> = [];
 
@@ -1230,15 +1245,16 @@ function runSingleScheduleAttempt(
         ],
         adminTier: 'REGULAR',
         teacherWeeklyLoad: Math.max(getPrimaryTeacherLoad(a.teacherCode), getPrimaryTeacherLoad(b.teacherCode)),
+        isLocked: true,
       });
     }
     const oddHalf = halfUnits.length % 2 === 1 ? halfUnits[halfUnits.length - 1] : null;
 
-    // Schedule standalone full Klinik units first, then paired 0.5+0.5 blocks, then odd half into free class slots
+    // Assign standalone full Klinik units first, then paired 0.5+0.5 blocks, then odd half strictly to the 3 fixed slots
     fullUnits.forEach((u, idx) => {
-      if (freeSlotsRemaining >= 1) {
-        freeSlotsRemaining -= 1;
-        allBlocks.push({
+      if (fixedSlotsRemaining >= 1) {
+        fixedSlotsRemaining -= 1;
+        fixedKlinikBlocks.push({
           id: `klinik_${u.code}_${grade}_${idx}`,
           grade,
           subjectId: u.rowId,
@@ -1250,6 +1266,7 @@ function runSingleScheduleAttempt(
           periodLength: 1,
           adminTier: getTeacherAdminTier(u.teacherCode),
           teacherWeeklyLoad: getPrimaryTeacherLoad(u.teacherCode),
+          isLocked: true,
         });
       } else {
         overflowKlinikByGrade[grade].push({ code: u.code, teacherCode: u.teacherCode, len: 1 });
@@ -1257,9 +1274,9 @@ function runSingleScheduleAttempt(
     });
 
     pairedBlocks.forEach((pb) => {
-      if (freeSlotsRemaining >= 1) {
-        freeSlotsRemaining -= 1;
-        allBlocks.push(pb);
+      if (fixedSlotsRemaining >= 1) {
+        fixedSlotsRemaining -= 1;
+        fixedKlinikBlocks.push(pb);
       } else if (pb.klinikHalfEntries) {
         pb.klinikHalfEntries.forEach((e) => {
           overflowKlinikByGrade[grade].push({
@@ -1272,9 +1289,9 @@ function runSingleScheduleAttempt(
     });
 
     if (oddHalf) {
-      if (freeSlotsRemaining >= 1) {
-        freeSlotsRemaining -= 1;
-        allBlocks.push({
+      if (fixedSlotsRemaining >= 1) {
+        fixedSlotsRemaining -= 1;
+        fixedKlinikBlocks.push({
           id: `klinik_half_${oddHalf.code}_${grade}`,
           grade,
           subjectId: oddHalf.rowId,
@@ -1286,6 +1303,7 @@ function runSingleScheduleAttempt(
           periodLength: oddHalf.len,
           adminTier: getTeacherAdminTier(oddHalf.teacherCode),
           teacherWeeklyLoad: getPrimaryTeacherLoad(oddHalf.teacherCode),
+          isLocked: true,
         });
       } else {
         overflowKlinikByGrade[grade].push({ code: oddHalf.code, teacherCode: oddHalf.teacherCode, len: oddHalf.len });
@@ -1321,8 +1339,8 @@ function runSingleScheduleAttempt(
     });
   });
 
-  // Attach any overflow Klinik (only when regular + Klinik > 49 slots in T2/T3) onto a different teacher's block so 100% is preserved
-  [2, 3].forEach((grade) => {
+  // Attach any overflow Klinik onto a different teacher's block so 100% is preserved
+  [2, 3, 4, 5, 6].forEach((grade) => {
     const queue = overflowKlinikByGrade[grade] || [];
     queue.forEach((ov) => {
       if (!ov.teacherCode) return;
@@ -1348,10 +1366,60 @@ function runSingleScheduleAttempt(
     });
   });
 
+  // Pre-Lock Fixed Klinik Anchors (T.2–T.6) strictly in ISNIN W11 (12:45–13:15), SELASA W11 (12:45–13:15), JUMAAT W8 (11:15–11:45)
+  // via conflict-free backtracking solver BEFORE Step 1 PJ runs.
+  if (fixedKlinikBlocks.length > 0) {
+    const orderedKlinik = shuffleWithPrng(fixedKlinikBlocks, rand).sort((a, b) => a.grade - b.grade);
+    const solveFixedKlinik = (idx: number, dailyCap: number): boolean => {
+      if (idx >= orderedKlinik.length) return true;
+      const blk = orderedKlinik[idx];
+      const cell = buildCellFromBlock(blk);
+      const targetOrder = shuffleWithPrng([...KLINIK_FIXED_TARGETS], rand);
+      for (const target of targetOrder) {
+        const slot = getRegSlots(blk.grade, target.day).find((s) => s.slotId === target.slotId);
+        if (!slot) continue;
+        if (canPlaceAt(blk.grade, target.day, [slot], cell, 99, dailyCap)) {
+          bookSlots(blk.grade, target.day, [slot], cell);
+          if (solveFixedKlinik(idx + 1, dailyCap)) return true;
+          unbookSlots(blk.grade, target.day, [slot]);
+        }
+      }
+      return false;
+    };
+
+    if (!solveFixedKlinik(0, 8.0) && !solveFixedKlinik(0, 99)) {
+      // Partial greedy fallback onto empty fixed Klinik targets (still locked strictly in ISNIN W11 / SELASA W11 / JUMAAT W8)
+      for (const blk of orderedKlinik) {
+        const cell = buildCellFromBlock(blk);
+        let placed = false;
+        for (const target of shuffleWithPrng([...KLINIK_FIXED_TARGETS], rand)) {
+          const slot = getRegSlots(blk.grade, target.day).find((s) => s.slotId === target.slotId);
+          if (slot && canPlaceAt(blk.grade, target.day, [slot], cell, 99, 99)) {
+            bookSlots(blk.grade, target.day, [slot], cell);
+            placed = true;
+            break;
+          }
+        }
+        if (!placed) {
+          for (const target of KLINIK_FIXED_TARGETS) {
+            const slot = getRegSlots(blk.grade, target.day).find((s) => s.slotId === target.slotId);
+            if (slot && grid[blk.grade]?.[target.day]?.[target.slotId] === null) {
+              bookSlots(blk.grade, target.day, [slot], cell);
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+
   // ============================================================================
   // PARTITION INTO EXACT 6-STEP SCHEDULING ORDER
   // ============================================================================
-  // Fixed Anchors (pre-locked above): SELASA W1 PN & Tahun 1 W5 (09:15–09:45) Klinik + PKAR (+ MEMBACA, TASMIK).
+  // Fixed Anchors (pre-locked above):
+  //   - SELASA W1 PN (T.1–T.6)
+  //   - Tahun 1 W5 (09:15–09:45) Klinik + PKAR
+  //   - Fixed Klinik (T.2–T.6): ISNIN W11 (12:45–13:15), SELASA W11 (12:45–13:15), JUMAAT W8 (11:15–11:45)
   // Step 1: School-wide T.1–T.6 PJ (W1 first, then W2; Tahap 2 strictly non-consecutive days).
   // Step 2: School-wide T.1–T.6 PM/PAI parallel synchronized blocks (2p -> 1p, no cross-recess, <=4 consecutive, 0 clashes).
   // Step 3: Regular teachers' core multi-period blocks (BC, BM, BI, MT, SN, AM; highest weekly load first, 3p -> 2p).

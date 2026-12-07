@@ -55,8 +55,8 @@ const { grid } = generateAutoSchedule(matrix, classTeachers, '2027', 0);
   assert.ok(t1Card, 'Parked Tahun 1 subject should appear in Holding Dock');
   assert.ok(t4Card, 'Parked Tahun 4 subject should appear in Holding Dock');
 
-  // Swap: drop t1Card onto an occupied Tahun 1 slot with a different subject
-  const swapTargetSlotId = ['W5', 'W6', 'W7', 'W8'].find(
+  // Swap: drop t1Card onto an occupied unlocked Tahun 1 slot (exclude locked W5 Klinik+PKAR) with a different subject
+  const swapTargetSlotId = ['W6', 'W7', 'W8', 'W9'].find(
     (sid) => cloned[1]['RABU'][sid] && cloned[1]['RABU'][sid]!.subjectCode !== t1Card.subjectCode
   )!;
   const displacedCell = cloned[1]['RABU'][swapTargetSlotId]!;
@@ -76,10 +76,10 @@ const { grid } = generateAutoSchedule(matrix, classTeachers, '2027', 0);
   console.log('✓ 2. Grid -> Dock parking & Dock -> Occupied slot swap round-trip verified');
 }
 
-// 3. Real-Time Drag Hover Radar: Dual-Bell Minute-Level Overlap & Hard Locks
+// 3. Real-Time Drag Hover Radar: Unified Minute-Level Overlap & Hard Locks
 {
   const simGrid = createEmptyScheduleGrid('2027');
-  // Tahun 4 has DT teaching BI on ISNIN W2 (07:45 - 08:15)
+  // Tahun 4 has DT teaching BI on ISNIN W2 (07:45 - 08:15) and MT on W5 (09:15 - 09:45)
   simGrid[4]['ISNIN']['W2'] = {
     subjectId: 'bi',
     subjectCode: 'BI',
@@ -88,10 +88,10 @@ const { grid } = generateAutoSchedule(matrix, classTeachers, '2027', 0);
     periodLength: 1,
   };
 
-  // Dragging Tahun 1 BI (DT) card:
-  // - Tahun 1 W1 (07:30-08:00) overlaps T4 W2 (07:45-08:15) -> RED clash!
-  // - Tahun 1 W2 (08:00-08:30) overlaps T4 W2 (07:45-08:15) -> RED clash!
-  // - Tahun 1 W3 (08:30-09:00) does NOT overlap -> GREEN valid!
+  // Dragging Tahun 1 BI (DT) card under Unified Bell (07:15-09:45 aligned across T1-T6):
+  // - Tahun 1 W1 (07:15-07:45) does NOT overlap T4 W2 (07:45-08:15) -> GREEN valid!
+  // - Tahun 1 W2 (07:45-08:15) overlaps T4 W2 (07:45-08:15) -> RED clash!
+  // - Tahun 1 W3 (08:15-08:45) does NOT overlap -> GREEN valid!
   // - Tahun 1 SELASA W1 (PN locked) -> locked!
   // - Tahun 2 W3 (different grade for Dock card) -> differentGrade!
   const cand = {
@@ -101,16 +101,15 @@ const { grid } = generateAutoSchedule(matrix, classTeachers, '2027', 0);
   };
 
   const rW1 = evaluateSlotDropRadar(simGrid, cand, 1, 'ISNIN', 'W1', '2027');
-  assert.equal(rW1.valid, false);
-  assert.equal(rW1.hasTeacherClash, true, 'T1 W1 (07:30-08:00) must clash with T4 W2 (07:45-08:15)');
-  assert.ok(rW1.clashLabel?.includes('Tahun 4'), `Expected Tahun 4 in clashLabel, got ${rW1.clashLabel}`);
+  assert.equal(rW1.valid, true, 'T1 W1 (07:15-07:45) must be clash-free vs T4 W2 (07:45-08:15)');
 
   const rW2 = evaluateSlotDropRadar(simGrid, cand, 1, 'ISNIN', 'W2', '2027');
   assert.equal(rW2.valid, false);
-  assert.equal(rW2.hasTeacherClash, true, 'T1 W2 (08:00-08:30) must clash with T4 W2 (07:45-08:15)');
+  assert.equal(rW2.hasTeacherClash, true, 'T1 W2 (07:45-08:15) must clash with T4 W2 (07:45-08:15)');
+  assert.ok(rW2.clashLabel?.includes('Tahun 4'), `Expected Tahun 4 in clashLabel, got ${rW2.clashLabel}`);
 
   const rW3 = evaluateSlotDropRadar(simGrid, cand, 1, 'ISNIN', 'W3', '2027');
-  assert.equal(rW3.valid, true, 'T1 W3 (08:30-09:00) must be clash-free GREEN');
+  assert.equal(rW3.valid, true, 'T1 W3 (08:15-08:45) must be clash-free GREEN');
   assert.equal(rW3.hasTeacherClash, false);
 
   const rLocked = evaluateSlotDropRadar(simGrid, cand, 1, 'SELASA', 'W1', '2027');
@@ -121,14 +120,14 @@ const { grid } = generateAutoSchedule(matrix, classTeachers, '2027', 0);
   assert.equal(rDiffGrade.valid, false);
   assert.equal(rDiffGrade.differentGrade, true, 'Dock card must not light up other grades');
 
-  console.log('✓ 3. Dual-Bell minute-level Drag Radar (T1 07:30 vs T4 07:45 clash & green free slots) verified');
+  console.log('✓ 3. Unified Bell minute-level Drag Radar (T1 vs T4 aligned clash & green free slots) verified');
 }
 
-// 4. Radar blocks drops exceeding 8.0 periods/day (including Year 1 W4 +0.5 PKAR)
+// 4. Radar blocks drops exceeding 8.0 periods/day (and keeps Year 1 W5 Klinik+PKAR locked)
 {
   const simGrid = createEmptyScheduleGrid('2027');
-  // Fill 7 periods for teacher SW on ISNIN across Tahun 2 (W1..W7)
-  ['W1', 'W2', 'W3', 'W4', 'W5', 'W6', 'W7'].forEach((sid) => {
+  // Fill 7 periods for teacher SW on ISNIN across Tahun 2 (W1, W2, W3, W6, W7, W8, W9)
+  ['W1', 'W2', 'W3', 'W6', 'W7', 'W8', 'W9'].forEach((sid) => {
     simGrid[2]['ISNIN'][sid] = {
       subjectId: 'bc',
       subjectCode: 'BC',
@@ -138,34 +137,28 @@ const { grid } = generateAutoSchedule(matrix, classTeachers, '2027', 0);
     };
   });
 
-  // Dropping SW into Tahun 1 ISNIN W8 (11:45-12:15, free of T2 W7 10:45-11:15) -> 7 + 1 = 8.0 <= 8.0 -> VALID
+  // Dropping SW into Tahun 1 ISNIN W10 (12:15-12:45) -> 7 + 1 = 8.0 <= 8.0 -> VALID
   const cand = { grade: 1, subjectCode: 'BC', teacherCode: 'SW' };
-  const rW8 = evaluateSlotDropRadar(simGrid, cand, 1, 'ISNIN', 'W8', '2027');
-  assert.equal(rW8.valid, true, '7.0 + 1.0 = 8.0 must be allowed');
+  const rW10 = evaluateSlotDropRadar(simGrid, cand, 1, 'ISNIN', 'W10', '2027');
+  assert.equal(rW10.valid, true, '7.0 + 1.0 = 8.0 must be allowed');
 
-  // Dropping SW into Tahun 1 ISNIN W4 (09:00-09:30, overlaps T2 W4/W5 if on same day, so move T2 W4/W5 to W8/W9)
-  delete simGrid[2]['ISNIN']['W4'];
-  delete simGrid[2]['ISNIN']['W5'];
-  simGrid[2]['ISNIN']['W8'] = {
+  // Tahun 1 W5 (09:15-09:45 Klinik+PKAR) is strictly locked
+  const rW5 = evaluateSlotDropRadar(simGrid, cand, 1, 'ISNIN', 'W5', '2027');
+  assert.equal(rW5.valid, false);
+  assert.equal(rW5.locked, true, 'T1 W5 Klinik+PKAR anchor must remain locked');
+
+  // Fill 8th period for SW on W10, then dropping into W11 reaches 9.0 > 8.0 -> MUST BE RED (workloadExceeded)!
+  simGrid[2]['ISNIN']['W10'] = {
     subjectId: 'bc',
     subjectCode: 'BC',
     subjectName: 'BAHASA CINA',
     teacherCode: 'SW',
     periodLength: 1,
   };
-  simGrid[2]['ISNIN']['W9'] = {
-    subjectId: 'bc',
-    subjectCode: 'BC',
-    subjectName: 'BAHASA CINA',
-    teacherCode: 'SW',
-    periodLength: 1,
-  };
-  // Now SW has 7.0 periods on ISNIN and is FREE at 09:00-09:30 (T1 W4)!
-  // Placing SW into T1 W4 triggers +1.0 + 0.5 PKAR = 8.5 > 8.0 -> MUST BE RED (workloadExceeded)!
-  const rW4 = evaluateSlotDropRadar(simGrid, cand, 1, 'ISNIN', 'W4', '2027');
-  assert.equal(rW4.valid, false);
-  assert.equal(rW4.workloadExceeded, true, '7.0 + 1.0 (W4) + 0.5 (PKAR) = 8.5 > 8.0 must trigger workloadExceeded');
-  console.log('✓ 4. Drag Radar strictly enforces <= 8.0 daily hard cap including Year 1 W4 +0.5 PKAR');
+  const rW11Over = evaluateSlotDropRadar(simGrid, cand, 1, 'ISNIN', 'W11', '2027');
+  assert.equal(rW11Over.valid, false);
+  assert.equal(rW11Over.workloadExceeded, true, '8.0 + 1.0 (W11) = 9.0 > 8.0 must trigger workloadExceeded');
+  console.log('✓ 4. Drag Radar strictly enforces <= 8.0 daily hard cap & T1 W5 Klinik+PKAR lock');
 }
 
 // 5. TASMIK gabung kelas exemption
@@ -265,8 +258,8 @@ const { grid } = generateAutoSchedule(matrix, classTeachers, '2027', 0);
   assert.equal(rBlockedMembaca.valid, false);
   assert.equal(rBlockedMembaca.locked, true, 'Regular subject drop onto MEMBACA morning slot must be locked');
 
-  // Guard: regular lesson cannot be dropped onto RABU/KHAMIS W11 (TASMIK slot 12:45-13:15)
-  const rBlockedWedW11 = evaluateSlotDropRadar(
+  // Guard: regular lesson cannot be dropped onto Mon-Thu 14:00-15:00 TASMIK slot
+  const rBlockedWedTasmik = evaluateSlotDropRadar(
     simGrid,
     { grade: 3, subjectCode: 'BM', teacherCode: 'LMI' },
     3,
@@ -274,10 +267,10 @@ const { grid } = generateAutoSchedule(matrix, classTeachers, '2027', 0);
     'TASMIK',
     '2027'
   );
-  assert.equal(rBlockedWedW11.valid, false);
-  assert.equal(rBlockedWedW11.locked, true, 'Regular subject drop onto RABU W11 (TASMIK slot) must be locked');
+  assert.equal(rBlockedWedTasmik.valid, false);
+  assert.equal(rBlockedWedTasmik.locked, true, 'Regular subject drop onto RABU TASMIK (14:00-15:00) must be locked');
 
-  const rBlockedThuW11 = evaluateSlotDropRadar(
+  const rBlockedThuTasmik = evaluateSlotDropRadar(
     simGrid,
     { grade: 4, subjectCode: 'MT', teacherCode: 'KL' },
     4,
@@ -285,11 +278,11 @@ const { grid } = generateAutoSchedule(matrix, classTeachers, '2027', 0);
     'TASMIK',
     '2027'
   );
-  assert.equal(rBlockedThuW11.valid, false);
-  assert.equal(rBlockedThuW11.locked, true, 'Regular subject drop onto KHAMIS W11 (TASMIK slot) must be locked');
+  assert.equal(rBlockedThuTasmik.valid, false);
+  assert.equal(rBlockedThuTasmik.locked, true, 'Regular subject drop onto KHAMIS TASMIK (14:00-15:00) must be locked');
 
-  // TASMIK dropped onto KHAMIS W11 (TASMIK slot) must be GREEN
-  const rAllowThuW11Tasmik = evaluateSlotDropRadar(
+  // TASMIK dropped onto KHAMIS TASMIK (14:00-15:00) must be GREEN
+  const rAllowThuTasmik = evaluateSlotDropRadar(
     simGrid,
     { grade: 0, subjectCode: 'TASMIK', subjectName: 'PROGRAM TASMIK', teacherCode: 'MFA' },
     4,
@@ -297,22 +290,11 @@ const { grid } = generateAutoSchedule(matrix, classTeachers, '2027', 0);
     'TASMIK',
     '2027'
   );
-  assert.equal(rAllowThuW11Tasmik.valid, true, 'TASMIK drop onto KHAMIS W11 (TASMIK slot) must be allowed');
+  assert.equal(rAllowThuTasmik.valid, true, 'TASMIK drop onto KHAMIS TASMIK (14:00-15:00) must be allowed');
 
-  // Guard: regular lesson cannot be dropped onto JUMAAT W9 (TASMIK slot 11:45-12:15) for Tahun 4-6
-  for (const grade of [4, 5, 6]) {
-    const rBlockedFriW9 = evaluateSlotDropRadar(
-      simGrid,
-      { grade, subjectCode: 'BM', teacherCode: 'LMI' },
-      grade,
-      'JUMAAT',
-      'TASMIK',
-      '2027'
-    );
-    assert.equal(rBlockedFriW9.valid, false, `Tahun ${grade} JUMAAT W9 must block non-TASMIK drop`);
-    assert.equal(rBlockedFriW9.locked, true, `Tahun ${grade} JUMAAT W9 must report locked=true for non-TASMIK`);
-
-    const rAllowFriW9Tasmik = evaluateSlotDropRadar(
+  // Guard: JUMAAT has no TASMIK (Friday is 07:15-11:15 T1 / 11:45 T2-T6, W8 regular for T2-T6)
+  for (const grade of [1, 4, 5, 6]) {
+    const rBlockedFriTasmik = evaluateSlotDropRadar(
       simGrid,
       { grade: 0, subjectCode: 'TASMIK', subjectName: 'PROGRAM TASMIK', teacherCode: 'MFA' },
       grade,
@@ -320,43 +302,11 @@ const { grid } = generateAutoSchedule(matrix, classTeachers, '2027', 0);
       'TASMIK',
       '2027'
     );
-    assert.equal(rAllowFriW9Tasmik.valid, true, `Tahun ${grade} JUMAAT W9 must allow TASMIK drop`);
+    assert.equal(rBlockedFriTasmik.valid, false, `Tahun ${grade} JUMAAT must disallow TASMIK`);
+    assert.equal(rBlockedFriTasmik.locked, true, `Tahun ${grade} JUMAAT TASMIK must report locked=true`);
   }
 
-  // Guard: dragging out of reserved JUMAAT Tahun 5 W9 TASMIK cannot swap with an occupied non-TASMIK cell
-  simGrid[5]['JUMAAT']['TASMIK'] = {
-    subjectId: 'tasmik_t5',
-    subjectCode: 'TASMIK',
-    subjectName: 'PROGRAM TASMIK',
-    teacherCode: 'MFA',
-    periodLength: 1,
-    isManualSlot: true,
-  };
-  simGrid[5]['JUMAAT']['W6'] = {
-    subjectId: 'bm',
-    subjectCode: 'BM',
-    subjectName: 'BAHASA MELAYU',
-    teacherCode: 'JW',
-    periodLength: 1,
-  };
-  const rBlockedSwapOutFriW9 = evaluateSlotDropRadar(
-    simGrid,
-    {
-      grade: 5,
-      subjectCode: 'TASMIK',
-      subjectName: 'PROGRAM TASMIK',
-      teacherCode: 'MFA',
-      fromSlot: { grade: 5, day: 'JUMAAT', slotId: 'TASMIK' },
-    },
-    5,
-    'JUMAAT',
-    'W6',
-    '2027'
-  );
-  assert.equal(rBlockedSwapOutFriW9.valid, false);
-  assert.equal(rBlockedSwapOutFriW9.locked, true, 'Swapping out of reserved JUMAAT W9 TASMIK into non-TASMIK cell must be locked');
-
-  console.log('✓ 6. Universal TASMIK drag, Grid->Grid TASMIK relocation, Wed/Thu W11 & Fri T4-6 W9 TASMIK-only lock verified');
+  console.log('✓ 6. Universal TASMIK drag, Grid->Grid TASMIK relocation, Mon-Thu 14:00-15:00 TASMIK-only & Friday no-TASMIK lock verified');
 }
 
 console.log('\n================================================================');

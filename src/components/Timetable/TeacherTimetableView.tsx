@@ -296,7 +296,7 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
                   }
 
                   const isOffHours =
-                    day === 'JUMAAT' && ['W10', 'W11'].includes(col.slotId);
+                    day === 'JUMAAT' && ['W9', 'W10', 'W11'].includes(col.slotId);
 
                   const entry = bundle.grid[day]?.[col.slotId];
 
@@ -397,6 +397,25 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
             ))}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {/* Mon–Thu 14:00–15:00 Tasmik Sessions Strip when teacher has TASMIK blocks */}
+      {(bundle.tasmikSessions?.length || 0) > 0 && (
+        <div className="mt-3 p-2.5 rounded border border-emerald-700 bg-emerald-50/70">
+          <div className="text-[10px] font-black uppercase tracking-wide text-emerald-900 mb-1">
+            JADUAL SLOT KHAS TASMIK (ISNIN – KHAMIS · 14:00 – 15:00)
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {bundle.tasmikSessions.map((ts, idx) => (
+              <span
+                key={`tasmik_${ts.day}_${ts.grade}_${idx}`}
+                className="px-2 py-0.5 rounded bg-white border border-emerald-400 text-[9px] font-bold text-black"
+              >
+                {ts.day} ({ts.time}) — Tahun {ts.grade} ({ts.periodLength}w)
+              </span>
+            ))}
+          </div>
         </div>
       )}
 

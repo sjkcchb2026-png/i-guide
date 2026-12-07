@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   db,
   auth,
@@ -74,6 +74,7 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
   const [personnelList, setPersonnelList] = useState<PersonnelProfile[]>([]);
   const [, setLoading] = useState<boolean>(true);
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
+  const loadedSavedMatrixFromFirestoreRef = useRef<boolean>(false);
 
   // Sync with prop if parent changes
   useEffect(() => {
@@ -468,46 +469,15 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
 
         if (isMounted) setPersonnelList(teachers);
 
+        loadedSavedMatrixFromFirestoreRef.current = false;
         const matrixDocRef = doc(db, 'school_timetables', scopedDocId(activeSchoolCode, `matrix_${selectedYear}`));
         const matrixDocSnap = await getDoc(matrixDocRef);
         if (matrixDocSnap.exists()) {
           const data = matrixDocSnap.data();
-          if (data.matrixData && Array.isArray(data.matrixData) && isMounted) {
-            let rows: SubjectAllocationRow[] = data.matrixData;
-            const preset = buildPresetRows(selectedYear);
-            const legacyPkarTeachers = rows
-              .filter((r) => r.subjectCode.toUpperCase().startsWith('PKAR'))
-              .map((r) => r.teachers?.[1]?.trim())
-              .filter(Boolean);
-            // Strip legacy PKAR* rows (now auto-linked from Tahun 1 Klinik W5 09:15–09:45)
-            rows = rows.filter((r) => !r.subjectCode.toUpperCase().startsWith('PKAR'));
-            // Ensure all 5 Klinik subjects exist for T1-T3
-            const klinikCodes = ['KLIBM', 'KLIBI', 'KLIMT', 'KLISN', 'KLIBC'];
-            klinikCodes.forEach((kCode, kIdx) => {
-              const existingIdx = rows.findIndex((r) => r.subjectCode.toUpperCase() === kCode);
-              if (existingIdx < 0) {
-                const presetK = preset.find((r) => r.subjectCode.toUpperCase() === kCode);
-                if (presetK) {
-                  const seeded = { ...presetK, periods: { ...presetK.periods }, teachers: { ...presetK.teachers } };
-                  if (!seeded.teachers[1] && legacyPkarTeachers[kIdx]) {
-                    seeded.teachers[1] = legacyPkarTeachers[kIdx]!;
-                  }
-                  rows.push(seeded);
-                }
-              } else {
-                const existing = rows[existingIdx];
-                if (!existing.periods?.[1] || existing.periods[1] <= 0) {
-                  rows[existingIdx] = {
-                    ...existing,
-                    periods: { ...existing.periods, 1: 1, 2: existing.periods?.[2] ?? 0.5, 3: existing.periods?.[3] ?? 0.5 },
-                  };
-                }
-              }
-            });
-            if (!hasAnyTeacherAssigned(rows) && isLegacySchool) {
-              rows = hydrateMatrixTeachers(rows, selectedYear, true);
-            }
-            setMatrixData(rows);
+          if (data.matrixData && Array.isArray(data.matrixData) && data.matrixData.length > 0 && isMounted) {
+            // Preserve saved Firestore matrixData verbatim without overwriting periods, teachers, or stripping rows
+            loadedSavedMatrixFromFirestoreRef.current = true;
+            setMatrixData([...data.matrixData]);
           } else if (isMounted) {
             setMatrixData(buildPresetRows(selectedYear));
           }
@@ -613,9 +583,9 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
     [dynamicTeacherMapping.list]
   );
 
-  // Auto-link unassigned Klinik BM (KLIBM) & Klinik MT (KLIMT) to the designated Guru Pemulihan Khas
+  // Auto-link unassigned KLIBM & KLIMT ONLY for unsaved/new matrices (never mutate saved Firestore matrix)
   useEffect(() => {
-    if (!guruPemulihanCode) return;
+    if (!guruPemulihanCode || loadedSavedMatrixFromFirestoreRef.current) return;
     setMatrixData((prev) => {
       let changed = false;
       const next = prev.map((row) => {
@@ -805,11 +775,11 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
             Matriks Agihan Mengajar (Sesi {selectedYear})
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Jadual Seragam T.1–T.6 (07:00–07:15 Membaca/Kerohanian · W1–W5 07:15–09:45 · Rehat 09:45–10:15 · W6–W11 10:15–13:15):{' '}
+            Jadual Seragam T.1–T.6 (07:00–07:15 Membaca/Kerohanian · W1–W5 07:15–09:45 · Rehat 09:45–10:15 · W6–W11 10:15–13:15 · Jumaat T1 11:15 / T2–T6 11:45):{' '}
             <strong className="text-emerald-400">
-              T1: 44 Teras + 5 W5 (Klinik+PKAR) = 49 | T2–T3: 49 waktu | T4–T6: 50 waktu
+              T1: 44 Teras + 5 W5 (Klinik+PKAR) = 49 | T2–T6: 50 waktu
             </strong>
-            . Pilih 5 guru Klinik T.1 (KLIBM, KLIBI, KLIMT, KLISN, KLIBC) — PKAR W5 dipasangkan automatik!
+            . Klinik T.2–T.3 dikunci di Isnin W11, Selasa W11 &amp; Jumaat W8 · TASMIK Isnin–Khamis 14:00–15:00!
           </p>
         </div>
 
@@ -1181,12 +1151,12 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
                           : ''}
                       </div>
                       <div className="text-[10px] font-sans text-slate-300 font-bold mt-0.5">
-                        Sasaran: {g <= 3 ? '49' : '50'} Waktu
+                        Sasaran: {g === 1 ? '49' : '50'} Waktu
                       </div>
                       <div className="text-[9px] font-sans text-slate-500 font-normal">
                         {g === 1
                           ? 'W5 = Klinik + PKAR (1 Waktu/Hari, Auto)'
-                          : '(Tasmik: Pascawaktu · 07:00 Membaca)'}
+                          : '(Tasmik: Isn–Kha 14:00–15:00 · 07:00 Membaca)'}
                       </div>
                     </td>
                   ))}
