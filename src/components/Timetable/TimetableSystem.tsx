@@ -986,29 +986,21 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
       setClassTeachers(currentClassTeachers);
     }
 
-    if (guruPemulihanCode) {
-      currentMatrix = currentMatrix.map((row) => {
-        const sCode = (row.subjectCode || '').toUpperCase();
-        if (sCode !== 'KLIBM' && sCode !== 'KLIMT') return row;
-        const updatedTeachers = { ...row.teachers };
-        [1, 2, 3, 4, 5, 6].forEach((g) => {
-          if ((row.periods[g] || 0) > 0 && !updatedTeachers[g]?.trim()) {
-            updatedTeachers[g] = guruPemulihanCode;
-          }
-        });
-        return { ...row, teachers: updatedTeachers };
-      });
-    }
-
     try {
       setSaveStatus('Sedang menjana jadual waktu secara automatik...');
       const variationSeed = Math.floor(Math.random() * 10000) + 1;
+      const teacherPositions = Object.fromEntries(
+        teacherMapping.list
+          .filter((t) => t.code && (t.position || t.role))
+          .map((t) => [t.code.trim().toUpperCase(), String(t.position || t.role || '')])
+      );
       const generated = generateAutoSchedule(
         currentMatrix,
         currentClassTeachers,
         selectedYear,
         variationSeed,
-        guruPemulihanCode
+        guruPemulihanCode,
+        teacherPositions
       );
       let grid = generated.grid;
       const unplaced = generated.unplaced;
@@ -1762,12 +1754,18 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
                   isLegacySchool && Object.values(classTeachers || {}).filter(Boolean).length === 0
                     ? getDefaultClassTeachers(true)
                     : classTeachers;
+                const teacherPositions = Object.fromEntries(
+                  teacherMapping.list
+                    .filter((t) => t.code && (t.position || t.role))
+                    .map((t) => [t.code.trim().toUpperCase(), String(t.position || t.role || '')])
+                );
                 const repaired = smartAutoRepairSchedule({
                   schedule,
                   matrixData: effectiveMatrix,
                   classTeachers: effectiveClassTeachers,
                   academicYear: selectedYear,
                   guruPemulihanCode,
+                  teacherPositions,
                 });
                 handleUpdateSchedule(repaired.grid);
                 if (!previewingVersionIdRef.current) {

@@ -371,7 +371,8 @@ export function resolveCellPemulihanTeacher(
 
 export function getAllCellTeacherCodes(
   cell: TimetableCell | null | undefined,
-  designatedPemulihanCode?: string
+  designatedPemulihanCode?: string,
+  includePemulihanOverlay: boolean = false
 ): string[] {
   if (!cell) return [];
   const codes = new Set<string>();
@@ -388,11 +389,13 @@ export function getAllCellTeacherCodes(
       });
     });
   }
-  const pemCode = resolveCellPemulihanTeacher(cell, designatedPemulihanCode);
-  if (pemCode) {
-    parseTeacherCodes(pemCode).forEach((c) => {
-      if (c && c !== '-' && !isPaiOrGpiTeacher({ code: c })) codes.add(c);
-    });
+  if (includePemulihanOverlay || (cell.isPemulihan && cell.pemulihanPeriodLength !== undefined)) {
+    const pemCode = resolveCellPemulihanTeacher(cell, designatedPemulihanCode);
+    if (pemCode) {
+      parseTeacherCodes(pemCode).forEach((c) => {
+        if (c && c !== '-' && !isPaiOrGpiTeacher({ code: c })) codes.add(c);
+      });
+    }
   }
   return Array.from(new Set(codes));
 }

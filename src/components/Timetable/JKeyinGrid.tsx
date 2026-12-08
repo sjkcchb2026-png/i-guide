@@ -177,12 +177,18 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
       looksLikeLegacyRoster && Object.values(classTeachers || {}).filter(Boolean).length === 0
         ? getDefaultClassTeachers(true)
         : classTeachers;
+    const teacherPositions = Object.fromEntries(
+      teacherMapping.list
+        .filter((t) => t.code && (t.position || t.role))
+        .map((t) => [t.code.trim().toUpperCase(), String(t.position || t.role || '')])
+    );
     const res = smartAutoRepairSchedule({
       schedule,
       matrixData: effectiveMatrix,
       classTeachers: effectiveClassTeachers,
       academicYear,
       guruPemulihanCode,
+      teacherPositions,
     });
     onUpdateSchedule(res.grid);
     if (res.validation.isValid && res.remainingViolations.length === 0) {
@@ -767,9 +773,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
 
     const affectedTeachers = [
       cellA?.teacherCode || '',
-      resolveCellPemulihanTeacher(cellA, guruPemulihanCode),
       cellB?.teacherCode || '',
-      resolveCellPemulihanTeacher(cellB, guruPemulihanCode),
     ].filter(Boolean);
     const violationMsg = checkDailyHardCapViolation(newGrid, affectedTeachers, [srcDay, targetDay]);
     if (violationMsg) {
