@@ -10,6 +10,7 @@ import {
 } from 'firebase/firestore';
 import {
   auth,
+  clearFirestoreWriteQuotaExhausted,
   db,
   handleFirestoreError,
   isFirestoreWriteQuotaExhausted,
