@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { 
   DayOfWeek, 
   DAYS_OF_WEEK, 
@@ -25,6 +25,7 @@ import {
 } from './holdingDock';
 import {
   TeacherDirectoryEntry,
+  getCanonicalCellDisplayTeacherCode,
   getDesignatedPemulihanTeacherCode,
   isPaiOrGpiTeacher,
   resolveCellPemulihanTeacher,
@@ -117,8 +118,6 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
   const [editTeacherCode, setEditTeacherCode] = useState<string>('');
   const [editMembacaTeachers, setEditMembacaTeachers] = useState<[string, string, string]>(['', '', '']);
   const [applyMembacaNameAllDays, setApplyMembacaNameAllDays] = useState<boolean>(true);
-  const [editIsPemulihan, setEditIsPemulihan] = useState<boolean>(false);
-  const [editPemulihanTeacherCode, setEditPemulihanTeacherCode] = useState<string>('');
   const [editCustomTime, setEditCustomTime] = useState<string>('14:00-15:00');
 
   const guruPemulihanCode = useMemo(
@@ -143,6 +142,10 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
   const [workloadAlert, setWorkloadAlert] = useState<string | null>(null);
 
   const [repairFeedback, setRepairFeedback] = useState<{ type: 'SUCCESS' | 'WARN'; text: string } | null>(null);
+
+  useEffect(() => {
+    setRepairFeedback(null);
+  }, [academicYear]);
 
   const teacherCodesList = useMemo(
     () => teacherMapping.list.map((t) => t.code).filter(Boolean),
@@ -236,6 +239,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
       if (onUpdateClassTeachers) {
         onUpdateClassTeachers(res.classTeachers);
       }
+      setRepairFeedback(null);
       onUpdateSchedule(importedSchedule);
       if (res.importedCellsCount > 0) {
         setExcelImportMessage({
@@ -369,14 +373,10 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
       setEditSubjectName(
         current?.subjectName || (slotId === 'TASMIK' ? 'Slot Khas Tasmik (Isnin–Khamis 14:00–15:00)' : '')
       );
-      setEditTeacherCode(current?.teacherCode || '');
+      setEditTeacherCode(getCanonicalCellDisplayTeacherCode(current));
       setEditCustomTime(current?.customTime || '14:00-15:00');
       setEditMembacaTeachers(['', '', '']);
     }
-    setEditIsPemulihan(current?.isPemulihan || false);
-    setEditPemulihanTeacherCode(
-      current?.pemulihanManualOverride ? current.pemulihanTeacherCode || '' : ''
-    );
   };
 
   const deriveShortCodeFromProgramName = (name: string): string => {
@@ -450,6 +450,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
       }
 
       setWorkloadAlert(null);
+      setRepairFeedback(null);
       onUpdateSchedule(newGrid);
       setEditingCell(null);
       return;
@@ -469,23 +470,26 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
       return;
     }
 
+    const editUpper = editSubjectCode.trim().toUpperCase();
+    const isEditKlinik = editUpper === 'KLINIK' || editUpper.startsWith('KLI');
+    const isFixedT23KlinikTarget =
+      (day === 'ISNIN' && slotId === 'W11') ||
+      (day === 'SELASA' && slotId === 'W11') ||
+      (day === 'JUMAAT' && slotId === 'W8');
+    if ((grade === 2 || grade === 3) && isEditKlinik && !isFixedT23KlinikTarget) {
+      setWorkloadAlert('Klinik Tahun 2 & 3 hanya dibenarkan pada Isnin/Selasa W11 (12:45–13:15) dan Jumaat W8 (11:15–11:45).');
+      return;
+    }
+
     const matchedRow = matrixData.find((r) => r.subjectCode === editSubjectCode);
-    const isPemulihanEligible = ['BM', 'BI', 'MT', 'SN', 'AM', 'EST', 'BC'].includes(
-      editSubjectCode.toUpperCase()
-    );
-    const pemTag = isPemulihanEligible ? resolvePemulihanTagFromSubject(editSubjectCode) : null;
-    const safeManualPemCode =
-      editPemulihanTeacherCode.trim() && !isPaiOrGpiTeacher({ code: editPemulihanTeacherCode.trim() })
-        ? editPemulihanTeacherCode.trim()
-        : '';
-    const isManualPemOverride = Boolean(
-      isPemulihanEligible && editIsPemulihan && safeManualPemCode
-    );
-    const resolvedPemTeacher =
-      isPemulihanEligible && editIsPemulihan
-        ? (safeManualPemCode || guruPemulihanCode || '')
-        : '';
     const isYear1W5KlinikPkar = grade === 1 && slotId === 'W5';
+    const editTeacherParts = editTeacherCode
+      .split('/')
+      .map((c) => c.trim().toUpperCase())
+      .filter(Boolean);
+    const allowEditSecondary =
+      editTeacherParts.length > 1 &&
+      (editUpper === 'AM' || editUpper === 'PM/PAI' || editUpper === 'PM' || editUpper === 'PAI');
 
     const newCell: TimetableCell | null = editSubjectCode
       ? {
@@ -495,11 +499,14 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
             matchedRow?.subjectName ||
             (isTasmik ? 'PROGRAM TASMIK' : editSubjectName || editSubjectCode),
           teacherCode: editTeacherCode,
+          ...(allowEditSecondary
+            ? {
+                secondaryTeacherCode: editTeacherParts.slice(1).join('/'),
+                isCoTeaching: editUpper === 'AM',
+              }
+            : {}),
           periodLength: 1,
-          isPemulihan: isPemulihanEligible ? editIsPemulihan : false,
-          ...(isPemulihanEligible && editIsPemulihan && pemTag ? { pemulihanSubjectCode: pemTag.code } : {}),
-          ...(resolvedPemTeacher ? { pemulihanTeacherCode: resolvedPemTeacher } : {}),
-          ...(isManualPemOverride ? { pemulihanManualOverride: true } : {}),
+          isPemulihan: false,
           ...(isYear1W5KlinikPkar ? { isAutoPKAR: true, isLocked: true } : {}),
           ...(isTasmik && editCustomTime ? { customTime: editCustomTime } : {}),
           isManualSlot: isTasmik,
@@ -514,7 +521,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
 
     const violationMsg = checkDailyHardCapViolation(
       newGrid,
-      [editTeacherCode, resolvedPemTeacher].filter(Boolean),
+      [editTeacherCode].filter(Boolean),
       [day]
     );
     if (violationMsg) {
@@ -523,6 +530,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
     }
 
     setWorkloadAlert(null);
+    setRepairFeedback(null);
     onUpdateSchedule(newGrid);
     setEditingCell(null);
   };
@@ -537,6 +545,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
     autoPairPKARInGrid(newGrid, academicYear, matrixData);
 
     setWorkloadAlert(null);
+    setRepairFeedback(null);
     onUpdateSchedule(newGrid);
     setEditingCell(null);
   };
@@ -551,11 +560,14 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
         teacherCode: '',
         teacherName: slotId === 'MEMBACA' ? 'Klik untuk pilih guru' : 'Klik untuk pilih Ustaz/Ustazah',
       };
+      delete newGrid[grade][day][slotId]!.secondaryTeacherCode;
+      delete newGrid[grade][day][slotId]!.secondaryTeacherId;
     } else {
       newGrid[grade][day][slotId] = null;
     }
     autoPairPKARInGrid(newGrid, academicYear, matrixData);
     setWorkloadAlert(null);
+    setRepairFeedback(null);
     onUpdateSchedule(newGrid);
   };
 
@@ -655,6 +667,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
       }
 
       setWorkloadAlert(null);
+      setRepairFeedback(null);
       onUpdateSchedule(newGrid);
       return;
     }
@@ -683,10 +696,27 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
           }
         }
         const newGrid: ScheduleGrid = JSON.parse(JSON.stringify(schedule));
-        newGrid[targetGrade][targetDay][targetSlotId] = {
+        const updatedCell: TimetableCell = {
           ...currentCell,
           teacherCode: nextTeacherCode,
+          teacherName: nextTeacherCode,
         };
+        if (targetSlotId === 'MEMBACA') {
+          const membParts = nextTeacherCode.split('/').map((c) => c.trim()).filter(Boolean);
+          if (membParts[1]) {
+            updatedCell.secondaryTeacherCode = membParts[1];
+          } else {
+            delete updatedCell.secondaryTeacherCode;
+          }
+          delete updatedCell.secondaryTeacherId;
+          updatedCell.isCoTeaching = false;
+        } else {
+          delete updatedCell.secondaryTeacherCode;
+          delete updatedCell.secondaryTeacherId;
+          delete updatedCell.teacherId;
+          updatedCell.isCoTeaching = false;
+        }
+        newGrid[targetGrade][targetDay][targetSlotId] = updatedCell;
         if (!(targetGrade === 1 && targetSlotId === 'W5')) {
           autoPairPKARInGrid(newGrid, academicYear, matrixData);
         }
@@ -698,6 +728,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
         }
 
         setWorkloadAlert(null);
+        setRepairFeedback(null);
         onUpdateSchedule(newGrid);
       }
       return;
@@ -782,10 +813,12 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
     }
 
     setWorkloadAlert(null);
+    setRepairFeedback(null);
     onUpdateSchedule(newGrid);
   };
 
   const handleTriggerAutoSchedule = () => {
+    setRepairFeedback(null);
     setIsScheduling(true);
     setTimeout(() => {
       try {
@@ -1235,7 +1268,8 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
               </div>
             </div>
 
-            {repairFeedback && (
+            {repairFeedback &&
+              !(repairFeedback.type === 'SUCCESS' && (clashes.length > 0 || timetableValidation.emptyRegularSlots.length > 0)) && (
               <div
                 className={`rounded-xl px-3 py-2 text-xs font-bold flex items-center justify-between gap-2 border ${
                   repairFeedback.type === 'SUCCESS'
@@ -1751,9 +1785,10 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                                 `${grade}_${day}_${targetSlotId}`
                               );
 
-                            const teacherLabel = getTeacherLabel(cell?.teacherCode);
+                            const displayTeacherCode = getCanonicalCellDisplayTeacherCode(cell);
+                            const teacherLabel = getTeacherLabel(displayTeacherCode);
                             const teacherNameOnly = resolveTeacherNameOnly(
-                              cell?.teacherCode,
+                              displayTeacherCode,
                               teacherMapping.list
                             );
 
@@ -2034,9 +2069,10 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                           `${selectedGrade}_${day}_${slot.slotId}`
                         );
 
-                      const teacherLabel = getTeacherLabel(cell?.teacherCode);
+                      const displayTeacherCode = getCanonicalCellDisplayTeacherCode(cell);
+                      const teacherLabel = getTeacherLabel(displayTeacherCode);
                       const teacherNameOnly = resolveTeacherNameOnly(
-                        cell?.teacherCode,
+                        displayTeacherCode,
                         teacherMapping.list
                       );
 
@@ -2421,6 +2457,10 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                       className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold outline-none focus:border-blue-500 cursor-pointer"
                     >
                       <option value="">-- Kosongkan Guru --</option>
+                      {editTeacherCode &&
+                        !teacherMapping.list.some((t) => t.code === editTeacherCode) && (
+                          <option value={editTeacherCode}>{editTeacherCode}</option>
+                        )}
                       {teacherMapping.list.map((t, idx) => (
                         <option key={`${t.code}_${t.id}_${idx}`} value={t.code}>
                           [{t.num}] {t.code} - {t.name}
@@ -2428,56 +2468,6 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                       ))}
                     </select>
                   </div>
-
-                  {['BM', 'BI', 'MT', 'SN', 'AM', 'EST', 'BC'].includes(editSubjectCode.toUpperCase()) && (() => {
-                    const pemTag = resolvePemulihanTagFromSubject(editSubjectCode);
-                    return (
-                    <div className="p-2.5 rounded-xl bg-emerald-950/40 border border-emerald-800/60 space-y-2.5">
-                      <label className="flex items-center gap-2.5 text-emerald-300 cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={editIsPemulihan}
-                          onChange={(e) => setEditIsPemulihan(e.target.checked)}
-                          className="w-4 h-4 rounded text-emerald-500 focus:ring-emerald-400 bg-slate-900 border-slate-700 cursor-pointer"
-                        />
-                        <div className="text-xs">
-                          <span className="font-bold text-white block">
-                            Lampirkan Klinik / Pemulihan ({pemTag.code})
-                          </span>
-                          <span className="text-[10px] text-emerald-400/80">
-                            Murid Klinik / Pemulihan ({pemTag.name}) dibimbing semasa waktu mata pelajaran ini
-                          </span>
-                        </div>
-                      </label>
-
-                      {editIsPemulihan && (
-                        <div className="pt-2 border-t border-emerald-800/50">
-                          <label className="block text-[10px] font-bold uppercase text-emerald-300 mb-1">
-                            Guru Klinik / Pemulihan Bertugas ({pemTag.code}):
-                          </label>
-                          <select
-                            value={editPemulihanTeacherCode}
-                            onChange={(e) => setEditPemulihanTeacherCode(e.target.value)}
-                            className="w-full p-2 rounded-xl bg-slate-950 border border-emerald-700/70 text-white text-xs font-bold outline-none focus:border-emerald-400 cursor-pointer"
-                          >
-                            <option value="">
-                              {guruPemulihanCode
-                                ? `Auto — Guru Pemulihan Master Data (${guruPemulihanCode})`
-                                : '-- Auto (Tiada Guru Pemulihan ditetapkan dalam Master Data) --'}
-                            </option>
-                            {teacherMapping.list
-                              .filter((t) => !isPaiOrGpiTeacher(t))
-                              .map((t, idx) => (
-                                <option key={`${t.code}_${t.id}_pem_${idx}`} value={t.code}>
-                                  [{t.num}] {t.code} - {t.name}{t.isGuruPemulihan ? ' ★ Guru Pemulihan' : ''}
-                                </option>
-                              ))}
-                          </select>
-                        </div>
-                      )}
-                    </div>
-                    );
-                  })()}
                 </>
               )}
             </div>

@@ -415,6 +415,23 @@ export function evaluateSlotDropRadar(
     };
   }
 
+  // Strictly restrict Tahun 2 & 3 Klinik subjects to ISNIN W11 (12:45-13:15), SELASA W11 (12:45-13:15), and JUMAAT W8 (11:15-11:45)
+  const candUpper = candidate.subjectCode.trim().toUpperCase();
+  const isCandKlinik = candUpper === 'KLINIK' || candUpper.startsWith('KLI');
+  const isFixedT23KlinikTarget =
+    (targetDay === 'ISNIN' && targetSlotId === 'W11') ||
+    (targetDay === 'SELASA' && targetSlotId === 'W11') ||
+    (targetDay === 'JUMAAT' && targetSlotId === 'W8');
+  if ((targetGrade === 2 || targetGrade === 3) && isCandKlinik && !isFixedT23KlinikTarget) {
+    return {
+      valid: false,
+      locked: true,
+      hasTeacherClash: false,
+      workloadExceeded: false,
+      reason: 'Klinik Tahun 2 & 3 hanya dibenarkan pada Isnin/Selasa W11 (12:45–13:15) & Jumaat W8 (11:15–11:45)',
+    };
+  }
+
   // Same slot noop
   if (
     candidate.fromSlot &&

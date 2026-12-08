@@ -8,6 +8,7 @@ import {
   TeacherDirectoryEntry,
   formatKemaskiniDate,
   formatPenggalSesi,
+  getCanonicalCellDisplayTeacherCode,
   getDesignatedPemulihanTeacherCode,
   parseTeacherCodes,
   resolveCellPemulihanTeacher,
@@ -337,22 +338,25 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
                                         {cell.customTime || '14:00-15:00'}
                                       </div>
                                     )}
-                                    {cell.subjectCode !== 'PN' && (
-                                      <div className="leading-tight">
-                                        {cell.teacherCode?.trim() ? (
-                                          <>
-                                            <div className="text-[9px] text-blue-800 font-bold leading-tight">
-                                              {getTeacherLabel(cell.teacherCode)}
-                                            </div>
-                                            <div className="text-[7.5px] text-slate-800 font-semibold leading-tight break-words">
-                                              {resolveTeacherNameOnly(cell.teacherCode, teacherMapping.list)}
-                                            </div>
-                                          </>
-                                        ) : targetSlotId === 'MEMBACA' ? (
-                                          <div className="text-[7.5px] text-slate-400 font-semibold">-</div>
-                                        ) : null}
-                                      </div>
-                                    )}
+                                    {cell.subjectCode !== 'PN' && (() => {
+                                      const canonicalTeacher = getCanonicalCellDisplayTeacherCode(cell);
+                                      return (
+                                        <div className="leading-tight">
+                                          {canonicalTeacher ? (
+                                            <>
+                                              <div className="text-[9px] text-blue-800 font-bold leading-tight">
+                                                {getTeacherLabel(canonicalTeacher)}
+                                              </div>
+                                              <div className="text-[7.5px] text-slate-800 font-semibold leading-tight break-words">
+                                                {resolveTeacherNameOnly(canonicalTeacher, teacherMapping.list)}
+                                              </div>
+                                            </>
+                                          ) : targetSlotId === 'MEMBACA' ? (
+                                            <div className="text-[7.5px] text-slate-400 font-semibold">-</div>
+                                          ) : null}
+                                        </div>
+                                      );
+                                    })()}
                                     {cell.isPemulihan && pemTag && (
                                       <div
                                         className="text-[7.5px] font-black leading-tight"

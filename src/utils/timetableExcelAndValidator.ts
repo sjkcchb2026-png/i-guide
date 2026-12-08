@@ -10,6 +10,7 @@ import { SubjectAllocationRow } from '../components/Timetable/SchoolTimetableMat
 import {
   SUBJECT_FULL_NAMES,
   TeacherDirectoryEntry,
+  getCanonicalCellDisplayTeacherCode,
   isPaiOrGpiTeacher,
   parseTeacherCodes,
 } from './lampiranData';
@@ -407,10 +408,7 @@ export function validateScheduleConsecutiveAndFatigue(
           return;
         }
         const codes = Array.from(
-          new Set([
-            ...parseTeacherCodes(cell.teacherCode),
-            ...parseTeacherCodes(cell.secondaryTeacherCode),
-          ])
+          new Set(parseTeacherCodes(getCanonicalCellDisplayTeacherCode(cell)))
         );
         codes.forEach((tc) => {
           const clean = tc.trim().toUpperCase();
@@ -800,8 +798,6 @@ function parseTimetableCellContent(
     subjectName,
     teacherCode: subjectToken === 'PN' ? '' : resolvedTeacherCode,
     periodLength: colSlotKey === 'MEMBACA' ? 0 : 1,
-    ...(hasPemulihan ? { isPemulihan: true } : {}),
-    ...(pemulihanTeacherCode ? { pemulihanTeacherCode } : {}),
   };
 }
 

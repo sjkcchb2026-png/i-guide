@@ -36,6 +36,7 @@ import {
 } from './types';
 import {
   TeacherDirectoryEntry,
+  getCanonicalCellDisplayTeacherCode,
   getDesignatedPemulihanTeacherCode,
   isKP2027Year1Active,
   parseTeacherCodes,
@@ -2127,10 +2128,10 @@ export const BilikGuruReliefView: React.FC<BilikGuruReliefViewProps> = ({
                                   : 'text-indigo-300 print:text-black'
                               }`}
                             >
-                              <div>{cell.teacherCode}</div>
+                              <div>{getCanonicalCellDisplayTeacherCode(cell)}</div>
                               {cell.subjectCode !== 'PN' && (
                                 <div className="text-[8.5px] font-semibold text-slate-300 print:text-black leading-tight break-words">
-                                  {resolveTeacherNameOnly(cell.teacherCode, uniqueTeacherMapping.list)}
+                                  {resolveTeacherNameOnly(getCanonicalCellDisplayTeacherCode(cell), uniqueTeacherMapping.list)}
                                 </div>
                               )}
                             </div>

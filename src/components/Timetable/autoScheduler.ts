@@ -1286,14 +1286,8 @@ function runSingleScheduleAttempt(
   pmpaiRows.forEach((r) => handledRowIds.add(r.id));
 
   // Track fixed-slot Klinik blocks (strictly ISNIN W11 12:45-13:15, SELASA W11 12:45-13:15, JUMAAT W8 11:15-11:45)
-  // and overflow Klinik (only when regular + Klinik exceeds open weekly class slots)
-  interface PendingOverflowKlinik {
-    code: 'KLIBM' | 'KLIBI' | 'KLIMT' | 'KLISN' | 'KLIBC';
-    teacherCode: string;
-    len: number;
-  }
+  // Tahun 2 & 3 Klinik must NEVER attach onto regular lessons (W1..W10).
   const fixedKlinikBlocks: SchedBlock[] = [];
-  const overflowKlinikByGrade: Record<number, PendingOverflowKlinik[]> = { 2: [], 3: [], 4: [], 5: [], 6: [] };
   const KLINIK_FIXED_TARGETS: Array<{ day: DayOfWeek; slotId: string }> = [
     { day: 'ISNIN', slotId: 'W11' },
     { day: 'SELASA', slotId: 'W11' },
@@ -1384,18 +1378,36 @@ function runSingleScheduleAttempt(
       }
     });
 
-    // Pair half-units (0.5 + 0.5) by grouping same-teacher entries first so shared Klinik teachers (e.g. VY)
-    // do not waste multiple fixed Klinik slots across T.2–T.6.
-    const groupedHalfUnits = [...halfUnits].sort((a, b) => a.teacherCode.localeCompare(b.teacherCode));
-    const pairedBlocks: SchedBlock[] = [];
-    for (let i = 0; i + 1 < groupedHalfUnits.length; i += 2) {
-      const a = groupedHalfUnits[i];
-      const b = groupedHalfUnits[i + 1];
+    // Pair half-units (0.5 + 0.5): match same-teacher pairs first so shared Klinik teachers
+    // use 1 fixed slot instead of 2, then pair remaining entries.
+    const sameTeacherGroups = new Map<string, typeof halfUnits>();
+    halfUnits.forEach((hu) => {
+      const k = hu.teacherCode || '';
+      const arr = sameTeacherGroups.get(k) || [];
+      arr.push(hu);
+      sameTeacherGroups.set(k, arr);
+    });
+    const pairQueue: Array<[typeof halfUnits[number], typeof halfUnits[number]]> = [];
+    const leftoverHalfUnits: typeof halfUnits = [];
+    sameTeacherGroups.forEach((arr) => {
+      for (let i = 0; i + 1 < arr.length; i += 2) {
+        pairQueue.push([arr[i], arr[i + 1]]);
+      }
+      if (arr.length % 2 === 1) {
+        leftoverHalfUnits.push(arr[arr.length - 1]);
+      }
+    });
+    for (let i = 0; i + 1 < leftoverHalfUnits.length; i += 2) {
+      pairQueue.push([leftoverHalfUnits[i], leftoverHalfUnits[i + 1]]);
+    }
+    const oddHalf = leftoverHalfUnits.length % 2 === 1 ? leftoverHalfUnits[leftoverHalfUnits.length - 1] : null;
+
+    const pairedBlocks: SchedBlock[] = pairQueue.map(([a, b], i) => {
       const sameTeacher = a.teacherCode && a.teacherCode === b.teacherCode;
       const combinedTeacher = sameTeacher
         ? a.teacherCode
         : [a.teacherCode, b.teacherCode].filter(Boolean).join('/');
-      pairedBlocks.push({
+      return {
         id: `klinik_pair_${grade}_${a.code}_${b.code}_${i}`,
         grade,
         subjectId: `${a.rowId}_${b.rowId}`,
@@ -1412,13 +1424,9 @@ function runSingleScheduleAttempt(
         adminTier: 'REGULAR',
         teacherWeeklyLoad: Math.max(getPrimaryTeacherLoad(a.teacherCode), getPrimaryTeacherLoad(b.teacherCode)),
         isLocked: true,
-      });
-    }
-    const oddHalf = groupedHalfUnits.length % 2 === 1 ? groupedHalfUnits[groupedHalfUnits.length - 1] : null;
+      };
+    });
 
-    // Track per-teacher capacity across the 3 global fixed Klinik slots (ISNIN W11, SELASA W11, JUMAAT W8).
-    // Any excess block beyond a teacher's 3 fixed-slot capacity spills cleanly into overflowKlinikByGrade
-    // instead of triggering a guaranteed Pigeonhole clash across T.2–T.6.
     const getFixedTeacherList = (raw: string): string[] =>
       Array.from(
         new Set(
@@ -1444,68 +1452,61 @@ function runSingleScheduleAttempt(
       });
     };
 
-    // Assign standalone full Klinik units first, then paired 0.5+0.5 blocks, then odd half strictly to the 3 fixed slots
-    fullUnits.forEach((u, idx) => {
-      if (fixedSlotsRemaining >= 1 && canFitFixedTeacherCapacity(u.teacherCode)) {
+    const candidateGradeKlinikBlocks: SchedBlock[] = [
+      ...fullUnits.map((u, idx) => ({
+        id: `klinik_${u.code}_${grade}_${idx}`,
+        grade,
+        subjectId: u.rowId,
+        subjectCode: u.code,
+        subjectName: u.name,
+        teacherCode: u.teacherCode,
+        teacherName: u.teacherCode,
+        length: 1,
+        periodLength: 1,
+        adminTier: getTeacherAdminTier(u.teacherCode, teacherPositions),
+        teacherWeeklyLoad: getPrimaryTeacherLoad(u.teacherCode),
+        isLocked: true,
+      })),
+      ...pairedBlocks,
+      ...(oddHalf
+        ? [
+            {
+              id: `klinik_half_${oddHalf.code}_${grade}`,
+              grade,
+              subjectId: oddHalf.rowId,
+              subjectCode: oddHalf.code,
+              subjectName: oddHalf.name,
+              teacherCode: oddHalf.teacherCode,
+              teacherName: oddHalf.teacherCode,
+              length: 1,
+              periodLength: oddHalf.len,
+              adminTier: getTeacherAdminTier(oddHalf.teacherCode, teacherPositions),
+              teacherWeeklyLoad: getPrimaryTeacherLoad(oddHalf.teacherCode),
+              isLocked: true,
+            } as SchedBlock,
+          ]
+        : []),
+    ];
+
+    // Place Klinik blocks strictly into the 3 fixed Klinik slots (ISNIN W11, SELASA W11, JUMAAT W8),
+    // never overflowing onto regular academic periods.
+    const deferredSameTeacherBlocks: SchedBlock[] = [];
+    candidateGradeKlinikBlocks.forEach((blk) => {
+      if (fixedSlotsRemaining >= 1 && canFitFixedTeacherCapacity(blk.teacherCode)) {
         fixedSlotsRemaining -= 1;
-        recordFixedTeacherCapacity(u.teacherCode);
-        fixedKlinikBlocks.push({
-          id: `klinik_${u.code}_${grade}_${idx}`,
-          grade,
-          subjectId: u.rowId,
-          subjectCode: u.code,
-          subjectName: u.name,
-          teacherCode: u.teacherCode,
-          teacherName: u.teacherCode,
-          length: 1,
-          periodLength: 1,
-          adminTier: getTeacherAdminTier(u.teacherCode, teacherPositions),
-          teacherWeeklyLoad: getPrimaryTeacherLoad(u.teacherCode),
-          isLocked: true,
-        });
+        recordFixedTeacherCapacity(blk.teacherCode);
+        fixedKlinikBlocks.push(blk);
       } else {
-        overflowKlinikByGrade[grade].push({ code: u.code, teacherCode: u.teacherCode, len: 1 });
+        deferredSameTeacherBlocks.push(blk);
       }
     });
-
-    pairedBlocks.forEach((pb) => {
-      if (fixedSlotsRemaining >= 1 && canFitFixedTeacherCapacity(pb.teacherCode)) {
+    deferredSameTeacherBlocks.forEach((blk) => {
+      if (fixedSlotsRemaining >= 1) {
         fixedSlotsRemaining -= 1;
-        recordFixedTeacherCapacity(pb.teacherCode);
-        fixedKlinikBlocks.push(pb);
-      } else if (pb.klinikHalfEntries) {
-        pb.klinikHalfEntries.forEach((e) => {
-          overflowKlinikByGrade[grade].push({
-            code: e.code as any,
-            teacherCode: e.teacherCode,
-            len: e.len,
-          });
-        });
+        recordFixedTeacherCapacity(blk.teacherCode);
+        fixedKlinikBlocks.push(blk);
       }
     });
-
-    if (oddHalf) {
-      if (fixedSlotsRemaining >= 1 && canFitFixedTeacherCapacity(oddHalf.teacherCode)) {
-        fixedSlotsRemaining -= 1;
-        recordFixedTeacherCapacity(oddHalf.teacherCode);
-        fixedKlinikBlocks.push({
-          id: `klinik_half_${oddHalf.code}_${grade}`,
-          grade,
-          subjectId: oddHalf.rowId,
-          subjectCode: oddHalf.code,
-          subjectName: oddHalf.name,
-          teacherCode: oddHalf.teacherCode,
-          teacherName: oddHalf.teacherCode,
-          length: 1,
-          periodLength: oddHalf.len,
-          adminTier: getTeacherAdminTier(oddHalf.teacherCode, teacherPositions),
-          teacherWeeklyLoad: getPrimaryTeacherLoad(oddHalf.teacherCode),
-          isLocked: true,
-        });
-      } else {
-        overflowKlinikByGrade[grade].push({ code: oddHalf.code, teacherCode: oddHalf.teacherCode, len: oddHalf.len });
-      }
-    }
   });
 
   matrixData.forEach((row) => {
@@ -1539,35 +1540,6 @@ function runSingleScheduleAttempt(
           teacherWeeklyLoad: Math.max(getPrimaryTeacherLoad(tCode), getPrimaryTeacherLoad(secCode)),
         });
       });
-    });
-  });
-
-  // Attach any overflow Klinik onto a different teacher's regular academic block so 100% is preserved
-  // without ever attaching Pemulihan onto PJ, PK, or PM/PAI blocks.
-  [2, 3, 4, 5, 6].forEach((grade) => {
-    const queue = overflowKlinikByGrade[grade] || [];
-    queue.forEach((ov) => {
-      if (!ov.teacherCode) return;
-      const candidateBlocks = allBlocks.filter(
-        (b) =>
-          b.grade === grade &&
-          !b.hasPemulihan &&
-          !KLINIK_CODES.has(b.subjectCode) &&
-          !b.subjectCode.includes('+') &&
-          b.subjectCode !== 'PM/PAI' &&
-          b.subjectCode !== 'PJ' &&
-          b.subjectCode !== 'PK'
-      );
-      const diffTeacherBlock = candidateBlocks.find(
-        (b) => b.teacherCode.toUpperCase() !== ov.teacherCode && b.secondaryTeacherCode?.toUpperCase() !== ov.teacherCode
-      );
-      const targetBlock = diffTeacherBlock || candidateBlocks[0];
-      if (targetBlock) {
-        targetBlock.hasPemulihan = true;
-        targetBlock.pemulihanSubjectCode = ov.code;
-        targetBlock.pemulihanTeacherCode = ov.teacherCode;
-        targetBlock.pemulihanPeriodLength = ov.len;
-      }
     });
   });
 
@@ -4543,6 +4515,65 @@ export function repairScheduleViolations(
   let grid: ScheduleGrid = JSON.parse(JSON.stringify(inputGrid));
   const normalizedPemCode = sanitizePemulihanCode(guruPemulihanCode);
   let fixedCount = 0;
+
+  // 0. Strip any spurious Klinik/Pemulihan overlays from all cells, and ensure Tahun 2-3 Klinik
+  // sits strictly in ISNIN W11 (12:45-13:15), SELASA W11 (12:45-13:15), or JUMAAT W8 (11:15-11:45).
+  const fixedKlinikTargetsRepair: Array<{ day: DayOfWeek; slotId: string }> = [
+    { day: 'ISNIN', slotId: 'W11' },
+    { day: 'SELASA', slotId: 'W11' },
+    { day: 'JUMAAT', slotId: 'W8' },
+  ];
+  const isFixedKlinikTarget = (d: DayOfWeek, sid: string) =>
+    fixedKlinikTargetsRepair.some((t) => t.day === d && t.slotId === sid);
+  const isKlinikCell = (c: TimetableCell | null | undefined): boolean =>
+    Boolean(
+      c &&
+        (isKlinikAnchorCode(c.subjectCode) ||
+          (Array.isArray(c.klinikHalfEntries) && c.klinikHalfEntries.length > 0))
+    );
+
+  [1, 2, 3, 4, 5, 6].forEach((g) => {
+    DAYS_OF_WEEK.forEach((d) => {
+      const daySlots = grid[g]?.[d];
+      if (!daySlots) return;
+      Object.values(daySlots).forEach((c) => {
+        if (!c) return;
+        if (c.isPemulihan || c.pemulihanSubjectCode || c.pemulihanTeacherCode) {
+          delete c.isPemulihan;
+          delete c.pemulihanSubjectCode;
+          delete c.pemulihanTeacherCode;
+          delete c.pemulihanPeriodLength;
+          delete c.pemulihanManualOverride;
+          fixedCount++;
+        }
+      });
+    });
+    if (g >= 2 && g <= 3) {
+      for (const d of DAYS_OF_WEEK) {
+        const reg = getGradeDaySlots(g, d, academicYear).filter(
+          (s) => !s.isRecess && s.slotId !== 'MEMBACA' && s.slotId !== 'TASMIK' && s.slotId !== 'PKAR'
+        );
+        for (const s of reg) {
+          const c = grid[g]?.[d]?.[s.slotId];
+          if (!isKlinikCell(c) || isFixedKlinikTarget(d, s.slotId)) continue;
+          const dest = fixedKlinikTargetsRepair.find((t) => !isKlinikCell(grid[g]?.[t.day]?.[t.slotId]));
+          if (dest && grid[g]?.[dest.day]) {
+            const displaced = grid[g][dest.day][dest.slotId] || null;
+            if (displaced) displaced.isLocked = false;
+            c!.isLocked = true;
+            grid[g][dest.day][dest.slotId] = c!;
+            grid[g][d][s.slotId] = displaced;
+            fixedCount++;
+          }
+        }
+      }
+      for (const t of fixedKlinikTargetsRepair) {
+        const kc = grid[g]?.[t.day]?.[t.slotId];
+        if (isKlinikCell(kc)) kc!.isLocked = true;
+      }
+    }
+  });
+
   const repairStart = Date.now();
   const initialClashesCount = detectScheduleClashes(grid, academicYear, normalizedPemCode).length;
   const REPAIR_TIME_BUDGET_MS = initialClashesCount > 30 ? 4500 : 2800;
@@ -10758,7 +10789,21 @@ export function reconcileGridTeachersWithMatrix(
         }
 
         if (sc === 'PM/PAI') {
-          if (onlyFixInvalidOrGpi) return;
+          if (onlyFixInvalidOrGpi) {
+            const existingCombined = Array.from(
+              new Set([
+                ...(cell.teacherCode || '').split(/[\/,&+]/).map((x) => x.trim().toUpperCase()).filter(Boolean),
+                ...(cell.secondaryTeacherCode || '').split(/[\/,&+]/).map((x) => x.trim().toUpperCase()).filter(Boolean),
+              ])
+            );
+            if (existingCombined.length > 0) {
+              cell.teacherCode = existingCombined.join('/');
+              cell.teacherName = existingCombined.join('/');
+              cell.secondaryTeacherCode = existingCombined.slice(1).join('/') || undefined;
+              cell.isCoTeaching = false;
+            }
+            return;
+          }
           const pmT = (pmRow?.teachers?.[grade] || '').trim();
           const paiT = (paiRow?.teachers?.[grade] || '').trim();
           const combined = Array.from(
@@ -10770,9 +10815,10 @@ export function reconcileGridTeachersWithMatrix(
             )
           );
           if (combined.length > 0) {
-            cell.teacherCode = combined[0];
-            cell.teacherName = combined[0];
+            cell.teacherCode = combined.join('/');
+            cell.teacherName = combined.join('/');
             cell.secondaryTeacherCode = combined.slice(1).join('/') || undefined;
+            cell.isCoTeaching = false;
           }
           return;
         }
@@ -10799,18 +10845,20 @@ export function reconcileGridTeachersWithMatrix(
               nextTeachers.push(entry.teacherCode.trim().toUpperCase());
             }
           });
-          if (changed || hasAnyGpi(cell.teacherCode)) {
+          if (changed || hasAnyGpi(cell.teacherCode) || cell.secondaryTeacherCode) {
             const combined = Array.from(new Set(nextTeachers)).join('/');
             cell.teacherCode = combined;
             cell.teacherName = combined;
-            cell.secondaryTeacherCode = undefined;
+            delete cell.secondaryTeacherCode;
+            delete cell.secondaryTeacherId;
+            cell.isCoTeaching = false;
           }
           return;
         }
 
         const matched = rowByCode.get(sc);
         const t1 = matched ? stripGpiParts((matched.teachers?.[grade] || '').trim()) : '';
-        const t2 = matched ? stripGpiParts((matched.secondaryTeachers?.[grade] || '').trim()) : '';
+        const t2 = matched && sc === 'AM' ? stripGpiParts((matched.secondaryTeachers?.[grade] || '').trim()) : '';
 
         const curHasGpi = !isPaiTeaching && (hasAnyGpi(cell.teacherCode) || hasAnyGpi(cell.secondaryTeacherCode));
         const curEmpty = !cell.teacherCode?.trim();
@@ -10818,13 +10866,25 @@ export function reconcileGridTeachersWithMatrix(
         if (t1 && (!onlyFixInvalidOrGpi || curHasGpi || curEmpty)) {
           cell.teacherCode = t2 && t2 !== t1 ? `${t1}/${t2}` : t1;
           cell.teacherName = cell.teacherCode;
-          cell.secondaryTeacherCode = t2 && t2 !== t1 ? t2 : undefined;
-          cell.isCoTeaching = Boolean(t2 && sc === 'AM');
+          if (t2 && t2 !== t1) {
+            cell.secondaryTeacherCode = t2;
+            cell.isCoTeaching = true;
+          } else {
+            delete cell.secondaryTeacherCode;
+            delete cell.secondaryTeacherId;
+            cell.isCoTeaching = false;
+          }
         } else if (curHasGpi) {
           const cleaned = stripGpiParts(cell.teacherCode);
           cell.teacherCode = cleaned;
           cell.teacherName = cleaned;
-          cell.secondaryTeacherCode = undefined;
+          delete cell.secondaryTeacherCode;
+          delete cell.secondaryTeacherId;
+          cell.isCoTeaching = false;
+        } else if (matched && !t2 && (cell.secondaryTeacherCode || cell.isCoTeaching)) {
+          delete cell.secondaryTeacherCode;
+          delete cell.secondaryTeacherId;
+          cell.isCoTeaching = false;
         }
       });
     });

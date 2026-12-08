@@ -369,6 +369,26 @@ export function resolveCellPemulihanTeacher(
   return stored && !isPaiOrGpiTeacher({ code: stored }) ? stored : '';
 }
 
+export function getCanonicalCellDisplayTeacherCode(
+  cell: TimetableCell | null | undefined
+): string {
+  if (!cell) return '';
+  const primary = parseTeacherCodes(cell.teacherCode);
+  const sCode = (cell.subjectCode || '').trim().toUpperCase();
+  const allowSecondary =
+    Boolean(cell.isCoTeaching) ||
+    sCode === 'PM/PAI' ||
+    sCode === 'PM' ||
+    sCode === 'PAI' ||
+    sCode === 'MEMBACA' ||
+    sCode === 'KEROHANIAN' ||
+    cell.subjectId === 'membaca';
+  const secondary = allowSecondary ? parseTeacherCodes(cell.secondaryTeacherCode) : [];
+  return Array.from(new Set([...primary, ...secondary]))
+    .filter((c) => c && c !== '-')
+    .join('/');
+}
+
 export function getAllCellTeacherCodes(
   cell: TimetableCell | null | undefined,
   designatedPemulihanCode?: string,
@@ -376,10 +396,7 @@ export function getAllCellTeacherCodes(
 ): string[] {
   if (!cell) return [];
   const codes = new Set<string>();
-  parseTeacherCodes(cell.teacherCode).forEach((c) => {
-    if (c && c !== '-') codes.add(c);
-  });
-  parseTeacherCodes(cell.secondaryTeacherCode).forEach((c) => {
+  parseTeacherCodes(getCanonicalCellDisplayTeacherCode(cell)).forEach((c) => {
     if (c && c !== '-') codes.add(c);
   });
   if (Array.isArray(cell.klinikHalfEntries)) {
@@ -424,21 +441,33 @@ export function hydrateSchedulePemulihanLinks(
           sCode === 'PBM' ||
           sCode === 'PMT';
 
-        const isPaiTeachingSubject =
+        const isPmPaiSubject =
           sCode === 'PM' ||
           sCode === 'PAI' ||
-          sCode === 'PM/PAI' ||
+          sCode === 'PM/PAI';
+
+        const isMembacaSubject =
+          sCode === 'MEMBACA' ||
+          sCode === 'KEROHANIAN' ||
+          cell.subjectId === 'membaca';
+
+        const isPaiTeachingSubject =
+          isPmPaiSubject ||
           sCode === 'TASMIK' ||
           sCode === 'TAS' ||
-          sCode === 'MEMBACA' ||
-          sCode === 'KEROHANIAN';
+          isMembacaSubject;
 
         if (!isPaiTeachingSubject) {
           if (cell.secondaryTeacherCode) {
             const cleanedSec = parseTeacherCodes(cell.secondaryTeacherCode)
               .filter((c) => !isPaiOrGpiTeacher({ code: c }))
               .join('/');
-            cell.secondaryTeacherCode = cleanedSec || undefined;
+            if (cleanedSec) {
+              cell.secondaryTeacherCode = cleanedSec;
+            } else {
+              delete cell.secondaryTeacherCode;
+              delete cell.secondaryTeacherId;
+            }
           }
           if (cell.teacherCode) {
             const parts = parseTeacherCodes(cell.teacherCode);
@@ -461,22 +490,92 @@ export function hydrateSchedulePemulihanLinks(
           }
         }
 
-        if (cell.pemulihanTeacherCode && isPaiOrGpiTeacher({ code: cell.pemulihanTeacherCode })) {
-          cell.pemulihanTeacherCode = '';
-          cell.pemulihanManualOverride = false;
-          cell.isPemulihan = false;
-        }
-
-        if (!designated) {
-          if (cell.isPemulihan && !cell.pemulihanManualOverride) {
-            cell.pemulihanTeacherCode = '';
+        const hasKlinikHalves = Array.isArray(cell.klinikHalfEntries) && cell.klinikHalfEntries.length > 0;
+        if (isPmPaiSubject) {
+          const combined = Array.from(
+            new Set([
+              ...parseTeacherCodes(cell.teacherCode),
+              ...parseTeacherCodes(cell.secondaryTeacherCode),
+            ])
+          ).filter((c) => c && c !== '-');
+          cell.teacherCode = combined.join('/');
+          cell.teacherName = combined.join('/');
+          if (combined.length > 1) {
+            cell.secondaryTeacherCode = combined.slice(1).join('/');
+          } else {
+            delete cell.secondaryTeacherCode;
+            delete cell.secondaryTeacherId;
           }
-          return;
+          cell.isCoTeaching = false;
+        } else if (isMembacaSubject) {
+          const combined = Array.from(
+            new Set([
+              ...parseTeacherCodes(cell.teacherCode),
+              ...parseTeacherCodes(cell.secondaryTeacherCode),
+            ])
+          )
+            .filter((c) => c && c !== '-')
+            .slice(0, 3);
+          cell.teacherCode = combined.join('/');
+          cell.teacherName = combined.join('/');
+          if (combined[1]) {
+            cell.secondaryTeacherCode = combined[1];
+          } else {
+            delete cell.secondaryTeacherCode;
+            delete cell.secondaryTeacherId;
+          }
+          cell.isCoTeaching = false;
+        } else if (hasKlinikHalves) {
+          const combined = Array.from(
+            new Set(
+              cell.klinikHalfEntries!.flatMap((entry) => parseTeacherCodes(entry.teacherCode))
+            )
+          ).filter((c) => c && c !== '-');
+          if (combined.length > 0) {
+            cell.teacherCode = combined.join('/');
+            cell.teacherName = combined.join('/');
+          }
+          delete cell.secondaryTeacherCode;
+          delete cell.secondaryTeacherId;
+          cell.isCoTeaching = false;
+        } else if (
+          Boolean(cell.isCoTeaching) ||
+          (sCode === 'AM' && parseTeacherCodes(cell.teacherCode).length > 1)
+        ) {
+          const combined = Array.from(
+            new Set([
+              ...parseTeacherCodes(cell.teacherCode),
+              ...parseTeacherCodes(cell.secondaryTeacherCode),
+            ])
+          ).filter((c) => c && c !== '-' && !isPaiOrGpiTeacher({ code: c }));
+          cell.teacherCode = combined.join('/');
+          cell.teacherName = combined.join('/');
+          if (combined.length >= 2) {
+            cell.secondaryTeacherCode = combined.slice(1).join('/');
+            cell.isCoTeaching = true;
+          } else {
+            delete cell.secondaryTeacherCode;
+            delete cell.secondaryTeacherId;
+            cell.isCoTeaching = false;
+          }
+        } else {
+          const primaryOnly = parseTeacherCodes(cell.teacherCode).filter((c) => c && c !== '-');
+          if (cell.teacherCode && primaryOnly.length > 0) {
+            const cleanCode = primaryOnly.join('/');
+            if (cell.teacherCode !== cleanCode) cell.teacherCode = cleanCode;
+          }
+          delete cell.secondaryTeacherCode;
+          delete cell.secondaryTeacherId;
+          cell.isCoTeaching = false;
         }
 
-        if (cell.isPemulihan && !cell.pemulihanManualOverride) {
-          cell.pemulihanTeacherCode = designated;
-        } else if (isPurePemOrKlinik && !cell.teacherCode?.trim()) {
+        delete cell.isPemulihan;
+        delete cell.pemulihanSubjectCode;
+        delete cell.pemulihanTeacherCode;
+        delete cell.pemulihanPeriodLength;
+        delete cell.pemulihanManualOverride;
+
+        if (isPurePemOrKlinik && designated && !cell.teacherCode?.trim()) {
           cell.teacherCode = designated;
         }
       });

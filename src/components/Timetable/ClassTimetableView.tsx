@@ -11,6 +11,7 @@ import {
   buildClassLampiranAAnalysis,
   formatKemaskiniDate,
   formatPenggalSesi,
+  getCanonicalCellDisplayTeacherCode,
   getDesignatedPemulihanTeacherCode,
   isKP2027Year1Active,
   parseTeacherCodes,
@@ -219,34 +220,6 @@ export const LampiranAPrintableSheet: React.FC<LampiranAPrintableSheetProps> = (
                     }
 
                     const cell = schedule[grade]?.[day]?.[slot.slotId];
-                    const isPemulihanEligible = Boolean(
-                      cell &&
-                        ['BM', 'BI', 'MT', 'SN', 'AM', 'EST', 'BC'].includes(
-                          cell.subjectCode.toUpperCase()
-                        )
-                    );
-
-                    const handleCellClick = () => {
-                      if (isPemulihanEligible && onUpdateSchedule) {
-                        const newSchedule = JSON.parse(JSON.stringify(schedule)) as ScheduleGrid;
-                        const target = newSchedule[grade]?.[day]?.[slot.slotId];
-                        if (target) {
-                          target.isPemulihan = !target.isPemulihan;
-                          if (target.isPemulihan) {
-                            const pemTag = resolvePemulihanTagFromSubject(target.subjectCode);
-                            target.pemulihanSubjectCode = pemTag.code;
-                            if (guruPemulihanCode && !target.pemulihanManualOverride) {
-                              target.pemulihanTeacherCode = guruPemulihanCode;
-                            }
-                          } else {
-                            target.pemulihanTeacherCode = '';
-                            target.pemulihanSubjectCode = undefined;
-                            target.pemulihanManualOverride = false;
-                          }
-                          onUpdateSchedule(newSchedule);
-                        }
-                      }
-                    };
 
                     const pemulihanTeacher = cell?.isPemulihan
                       ? resolveCellPemulihanTeacher(cell, guruPemulihanCode)
@@ -269,16 +242,8 @@ export const LampiranAPrintableSheet: React.FC<LampiranAPrintableSheetProps> = (
                     return (
                       <td
                         key={headerSlot.slotId}
-                        onClick={handleCellClick}
-                        title={
-                          isPemulihanEligible && onUpdateSchedule
-                            ? 'Klik untuk aktifkan / nyahaktifkan lampiran Klinik / Pemulihan (KLIBM / KLIBI / KLIMT / KLISN / KLIBC)'
-                            : undefined
-                        }
                         style={{ backgroundColor: cellBg }}
-                        className={`p-1 align-middle transition ${
-                          isPemulihanEligible && onUpdateSchedule ? 'cursor-pointer hover:opacity-85' : ''
-                        }`}
+                        className="p-1 align-middle transition"
                       >
                         {cell ? (
                           <div className="space-y-0.5">
@@ -313,22 +278,25 @@ export const LampiranAPrintableSheet: React.FC<LampiranAPrintableSheetProps> = (
                                     {cell.customTime || '14:00-15:00'}
                                   </div>
                                 )}
-                                {cell.subjectCode !== 'PN' && (
-                                  <div className="leading-tight">
-                                    {cell.teacherCode?.trim() ? (
-                                      <>
-                                        <div className="text-[9px] font-bold text-blue-800 leading-tight">
-                                          {getTeacherDisplay(cell.teacherCode)}
-                                        </div>
-                                        <div className="text-[8px] font-semibold text-black leading-tight break-words">
-                                          {resolveTeacherNameOnly(cell.teacherCode, teacherMapping.list)}
-                                        </div>
-                                      </>
-                                    ) : slot.slotId === 'MEMBACA' ? (
-                                      <div className="text-[8px] text-slate-400 font-semibold">-</div>
-                                    ) : null}
-                                  </div>
-                                )}
+                                {cell.subjectCode !== 'PN' && (() => {
+                                  const canonicalTeacher = getCanonicalCellDisplayTeacherCode(cell);
+                                  return (
+                                    <div className="leading-tight">
+                                      {canonicalTeacher ? (
+                                        <>
+                                          <div className="text-[9px] font-bold text-blue-800 leading-tight">
+                                            {getTeacherDisplay(canonicalTeacher)}
+                                          </div>
+                                          <div className="text-[8px] font-semibold text-black leading-tight break-words">
+                                            {resolveTeacherNameOnly(canonicalTeacher, teacherMapping.list)}
+                                          </div>
+                                        </>
+                                      ) : slot.slotId === 'MEMBACA' ? (
+                                        <div className="text-[8px] text-slate-400 font-semibold">-</div>
+                                      ) : null}
+                                    </div>
+                                  );
+                                })()}
                               </>
                             )}
                             {grade === 1 && slot.slotId === 'W5' && (

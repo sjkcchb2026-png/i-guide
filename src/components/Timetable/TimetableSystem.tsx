@@ -317,7 +317,12 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
             if (!c || sid === 'REHAT' || sid === 'MEMBACA' || sid === 'TASMIK' || sid === 'PKAR') return;
             const sc = (c.subjectCode || '').trim().toUpperCase();
             if (!sc || sc === 'PN' || sc === 'PM' || sc === 'PAI' || sc === 'PM/PAI') return;
-            if (!c.teacherCode?.trim() || isPaiOrGpiTeacher({ code: c.teacherCode })) {
+            if (
+              !c.teacherCode?.trim() ||
+              isPaiOrGpiTeacher({ code: c.teacherCode }) ||
+              (c.secondaryTeacherCode?.trim() && sc !== 'AM') ||
+              (c.isCoTeaching && sc !== 'AM')
+            ) {
               hasMissingOrGpi = true;
             }
           });
