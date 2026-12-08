@@ -1382,11 +1382,13 @@ function runSingleScheduleAttempt(
       }
     });
 
-    // Pair half-units (0.5 + 0.5) into 1-slot blocks first so class slots stay integer & tidy
+    // Pair half-units (0.5 + 0.5) by grouping same-teacher entries first so shared Klinik teachers (e.g. VY)
+    // do not waste multiple fixed Klinik slots across T.2–T.6.
+    const groupedHalfUnits = [...halfUnits].sort((a, b) => a.teacherCode.localeCompare(b.teacherCode));
     const pairedBlocks: SchedBlock[] = [];
-    for (let i = 0; i + 1 < halfUnits.length; i += 2) {
-      const a = halfUnits[i];
-      const b = halfUnits[i + 1];
+    for (let i = 0; i + 1 < groupedHalfUnits.length; i += 2) {
+      const a = groupedHalfUnits[i];
+      const b = groupedHalfUnits[i + 1];
       const sameTeacher = a.teacherCode && a.teacherCode === b.teacherCode;
       const combinedTeacher = sameTeacher
         ? a.teacherCode
@@ -1410,12 +1412,41 @@ function runSingleScheduleAttempt(
         isLocked: true,
       });
     }
-    const oddHalf = halfUnits.length % 2 === 1 ? halfUnits[halfUnits.length - 1] : null;
+    const oddHalf = groupedHalfUnits.length % 2 === 1 ? groupedHalfUnits[groupedHalfUnits.length - 1] : null;
+
+    // Track per-teacher capacity across the 3 global fixed Klinik slots (ISNIN W11, SELASA W11, JUMAAT W8).
+    // Any excess block beyond a teacher's 3 fixed-slot capacity spills cleanly into overflowKlinikByGrade
+    // instead of triggering a guaranteed Pigeonhole clash across T.2–T.6.
+    const getFixedTeacherList = (raw: string): string[] =>
+      Array.from(
+        new Set(
+          (raw || '')
+            .split(/[\/,&+]/)
+            .map((t) => t.trim().toUpperCase())
+            .filter(Boolean)
+        )
+      );
+    const fixedTeacherCounts: Record<string, number> = {};
+    fixedKlinikBlocks.forEach((fb) => {
+      getFixedTeacherList(fb.teacherCode).forEach((t) => {
+        fixedTeacherCounts[t] = (fixedTeacherCounts[t] || 0) + 1;
+      });
+    });
+    const canFitFixedTeacherCapacity = (rawTeacher: string): boolean => {
+      const ts = getFixedTeacherList(rawTeacher);
+      return ts.every((t) => (fixedTeacherCounts[t] || 0) < KLINIK_FIXED_TARGETS.length);
+    };
+    const recordFixedTeacherCapacity = (rawTeacher: string) => {
+      getFixedTeacherList(rawTeacher).forEach((t) => {
+        fixedTeacherCounts[t] = (fixedTeacherCounts[t] || 0) + 1;
+      });
+    };
 
     // Assign standalone full Klinik units first, then paired 0.5+0.5 blocks, then odd half strictly to the 3 fixed slots
     fullUnits.forEach((u, idx) => {
-      if (fixedSlotsRemaining >= 1) {
+      if (fixedSlotsRemaining >= 1 && canFitFixedTeacherCapacity(u.teacherCode)) {
         fixedSlotsRemaining -= 1;
+        recordFixedTeacherCapacity(u.teacherCode);
         fixedKlinikBlocks.push({
           id: `klinik_${u.code}_${grade}_${idx}`,
           grade,
@@ -1436,8 +1467,9 @@ function runSingleScheduleAttempt(
     });
 
     pairedBlocks.forEach((pb) => {
-      if (fixedSlotsRemaining >= 1) {
+      if (fixedSlotsRemaining >= 1 && canFitFixedTeacherCapacity(pb.teacherCode)) {
         fixedSlotsRemaining -= 1;
+        recordFixedTeacherCapacity(pb.teacherCode);
         fixedKlinikBlocks.push(pb);
       } else if (pb.klinikHalfEntries) {
         pb.klinikHalfEntries.forEach((e) => {
@@ -1451,8 +1483,9 @@ function runSingleScheduleAttempt(
     });
 
     if (oddHalf) {
-      if (fixedSlotsRemaining >= 1) {
+      if (fixedSlotsRemaining >= 1 && canFitFixedTeacherCapacity(oddHalf.teacherCode)) {
         fixedSlotsRemaining -= 1;
+        recordFixedTeacherCapacity(oddHalf.teacherCode);
         fixedKlinikBlocks.push({
           id: `klinik_half_${oddHalf.code}_${grade}`,
           grade,
@@ -1507,7 +1540,8 @@ function runSingleScheduleAttempt(
     });
   });
 
-  // Attach any overflow Klinik onto a different teacher's block so 100% is preserved
+  // Attach any overflow Klinik onto a different teacher's regular academic block so 100% is preserved
+  // without ever attaching Pemulihan onto PJ, PK, or PM/PAI blocks.
   [2, 3, 4, 5, 6].forEach((grade) => {
     const queue = overflowKlinikByGrade[grade] || [];
     queue.forEach((ov) => {
@@ -1519,7 +1553,8 @@ function runSingleScheduleAttempt(
           !KLINIK_CODES.has(b.subjectCode) &&
           !b.subjectCode.includes('+') &&
           b.subjectCode !== 'PM/PAI' &&
-          b.subjectCode !== 'PJ'
+          b.subjectCode !== 'PJ' &&
+          b.subjectCode !== 'PK'
       );
       const diffTeacherBlock = candidateBlocks.find(
         (b) => b.teacherCode.toUpperCase() !== ov.teacherCode && b.secondaryTeacherCode?.toUpperCase() !== ov.teacherCode
@@ -1943,6 +1978,26 @@ function runSingleScheduleAttempt(
           }
           if (existingSameSub > 0) {
             score -= wouldCreateCrossRecessSplit(block.grade, day, candSlots, block.subjectCode) ? 100000 : 4000;
+          }
+          // Preserve Tahun 1 JUMAAT's two 2-slot windows (W3-4, W6-7) for 10w+ daily subjects (BC/BM) first
+          if (block.grade === 1 && day === 'JUMAAT' && block.length === 2) {
+            const scW = gradeSubjectWeeklyMap.get(`1_${block.subjectCode}`) || 0;
+            if (scW > 0 && scW < 10) {
+              const missingHeavyJumaat = ['BC', 'BM'].some(
+                (hSc) => (gradeSubjectWeeklyMap.get(`1_${hSc}`) || 0) >= 10 && countSubjectPeriodsOnDay(1, 'JUMAAT', hSc) === 0
+              );
+              if (missingHeavyJumaat) score -= 45000;
+            }
+          }
+          // In Step 2, prefer placing a 3p PM/PAI block on a non-Friday day where W2 is PJ so W3-5 / W8-10 absorbs the 3p run cleanly
+          if (
+            block.length === 3 &&
+            block.subjectCode === 'PM/PAI' &&
+            block.grade >= 2 &&
+            day !== 'JUMAAT' &&
+            grid[block.grade]?.[day]?.['W2']?.subjectCode === 'PJ'
+          ) {
+            score += 5500;
           }
 
           const simStreak = getSimulatedMaxHalfDayStreak(day, candSlots, cell);
@@ -2931,7 +2986,8 @@ function runSingleScheduleAttempt(
       tryPlaceWithChainOrCrossGradeSwap(single, 4, true, false, true, maxTeacherDailyLoad) ||
       tryPlaceBlockIntact(single, minSameSubDaysPref, true, 5, false, true, maxTeacherDailyLoad) ||
       tryPlaceWithOneHopSwap(single, true, true, 5, false, true, maxTeacherDailyLoad) ||
-      tryPlaceWithChainOrCrossGradeSwap(single, 5, true, false, true, maxTeacherDailyLoad)
+      tryPlaceWithChainOrCrossGradeSwap(single, 5, true, false, true, maxTeacherDailyLoad) ||
+      tryCrossGradeUnblock(single, maxTeacherDailyLoad, undefined, undefined, false)
     ) {
       return true;
     }
@@ -3474,6 +3530,97 @@ function runSingleScheduleAttempt(
           });
       });
     });
+
+    // Pre-pass: ensure any heavy >=26w PM/PAI co-teacher (e.g. LSC 31w on T.6) gets at least one PM/PAI block on JUMAAT
+    // by swapping a matching-length block onto JUMAAT with a lighter PM/PAI grade (keeps MFA's JUMAAT load unchanged!)
+    const coTeacherGradesMap = new Map<string, number[]>();
+    step2PmPaiBlocks.forEach((b) => {
+      [b.teacherCode, b.secondaryTeacherCode].forEach((raw) => {
+        (raw || '')
+          .split(/[\/,&+]/)
+          .map((t) => t.trim().toUpperCase())
+          .filter((t) => Boolean(t) && (teacherWeeklyLoadMap[t] || 0) + 1 >= 26 && step2TeacherLoad[t] * 2 < (teacherWeeklyLoadMap[t] || 0) + 1)
+          .forEach((t) => {
+            const arr = coTeacherGradesMap.get(t) || [];
+            if (!arr.includes(b.grade)) arr.push(b.grade);
+            coTeacherGradesMap.set(t, arr);
+          });
+      });
+    });
+    for (const [coT, coGrades] of coTeacherGradesMap.entries()) {
+      if (coGrades.some((cg) => countSubjectPeriodsOnDay(cg, 'JUMAAT', 'PM/PAI') > 0)) continue;
+      if (getTeacherDayLoad(coT, 'JUMAAT') >= 2) continue;
+      let swappedCo = false;
+      for (const cg of coGrades) {
+        if (swappedCo) break;
+        for (const dSrc of DAYS_OF_WEEK) {
+          if (swappedCo || dSrc === 'JUMAAT') continue;
+          const cgSlots = getRegSlots(cg, dSrc).filter(
+            (s) => (grid[cg]?.[dSrc]?.[s.slotId]?.subjectCode || '').toUpperCase() === 'PM/PAI' && !grid[cg]?.[dSrc]?.[s.slotId]?.isLocked
+          );
+          if (cgSlots.length < 2) continue;
+          const cgTemplate = grid[cg][dSrc][cgSlots[0].slotId]!;
+          // First try direct move onto JUMAAT if room exists
+          unbookSlots(cg, dSrc, cgSlots);
+          const regJ = getRegSlots(cg, 'JUMAAT');
+          for (const halfJ of [regJ.filter((s) => s.endMinutes <= 585), regJ.filter((s) => s.startMinutes >= 615)]) {
+            if (swappedCo) break;
+            for (let k = 0; k + cgSlots.length <= halfJ.length; k++) {
+              const candJ = halfJ.slice(k, k + cgSlots.length);
+              if (!wouldViolateSameDaySubjectRules(cg, 'JUMAAT', candJ, 'PM/PAI', false, true, true) && canPlaceAt(cg, 'JUMAAT', candJ, cgTemplate, 5, 8.0)) {
+                bookSlots(cg, 'JUMAAT', candJ, cgTemplate);
+                swappedCo = true;
+                break;
+              }
+            }
+          }
+          if (swappedCo) break;
+          bookSlots(cg, dSrc, cgSlots, cgTemplate);
+
+          // Otherwise swap cg's block (on dSrc) with another grade gOther's matching-length PM/PAI block on JUMAAT
+          const otherGrades = [1, 4, 5, 2, 3, 6].filter((og) => og !== cg && !coGrades.includes(og));
+          for (const og of otherGrades) {
+            if (swappedCo) break;
+            if (countSubjectPeriodsOnDay(og, dSrc, 'PM/PAI') > 0) continue;
+            const ogSlots = getRegSlots(og, 'JUMAAT').filter(
+              (s) => (grid[og]?.['JUMAAT']?.[s.slotId]?.subjectCode || '').toUpperCase() === 'PM/PAI' && !grid[og]?.['JUMAAT']?.[s.slotId]?.isLocked
+            );
+            if (ogSlots.length !== cgSlots.length) continue;
+            const ogTemplate = grid[og]['JUMAAT'][ogSlots[0].slotId]!;
+            const ogCoLighter = getAllCellTeacherCodes(ogTemplate, normalizedPemCode).every(
+              (ot) => (teacherWeeklyLoadMap[ot] || 0) + 1 < 26 || step2TeacherLoad[ot] * 2 >= (teacherWeeklyLoadMap[ot] || 0) + 1
+            );
+            if (!ogCoLighter) continue;
+            unbookSlots(cg, dSrc, cgSlots);
+            unbookSlots(og, 'JUMAAT', ogSlots);
+            for (const halfJ of [regJ.filter((s) => s.endMinutes <= 585), regJ.filter((s) => s.startMinutes >= 615)]) {
+              if (swappedCo) break;
+              for (let k = 0; k + cgSlots.length <= halfJ.length; k++) {
+                const candJ = halfJ.slice(k, k + cgSlots.length);
+                if (!canPlaceAt(cg, 'JUMAAT', candJ, cgTemplate, 5, 8.0)) continue;
+                const regO = getRegSlots(og, dSrc);
+                for (const halfO of [regO.filter((s) => s.endMinutes <= 585), regO.filter((s) => s.startMinutes >= 615)]) {
+                  if (swappedCo) break;
+                  for (let ko = 0; ko + ogSlots.length <= halfO.length; ko++) {
+                    const candO = halfO.slice(ko, ko + ogSlots.length);
+                    if (canPlaceAt(og, dSrc, candO, ogTemplate, 5, 8.0)) {
+                      bookSlots(cg, 'JUMAAT', candJ, cgTemplate);
+                      bookSlots(og, dSrc, candO, ogTemplate);
+                      swappedCo = true;
+                      break;
+                    }
+                  }
+                }
+              }
+            }
+            if (!swappedCo) {
+              bookSlots(cg, dSrc, cgSlots, cgTemplate);
+              bookSlots(og, 'JUMAAT', ogSlots, ogTemplate);
+            }
+          }
+        }
+      }
+    }
 
     const pmPaiTeachers = Object.keys(step2TeacherLoad)
       .filter((t) => {
@@ -4394,25 +4541,53 @@ export function repairScheduleViolations(
     return arr;
   };
 
+  const cellTeachersCache = new WeakMap<TimetableCell, string[]>();
+  const getCellTeachersFast = (cell: TimetableCell): string[] => {
+    let cached = cellTeachersCache.get(cell);
+    if (!cached) {
+      cached = getAllCellTeacherCodes(cell, normalizedPemCode);
+      cellTeachersCache.set(cell, cached);
+    }
+    return cached;
+  };
+
+  const overlappingSlotsCache = new Map<string, Array<{ og: number; os: SlotTimeInfo }>>();
+  const getOverlappingSlotsCached = (g: number, d: DayOfWeek, slot: SlotTimeInfo): Array<{ og: number; os: SlotTimeInfo }> => {
+    const k = `${g}_${d}_${slot.slotId}`;
+    let list = overlappingSlotsCache.get(k);
+    if (!list) {
+      list = [];
+      for (let og = 1; og <= 6; og++) {
+        if (og === g) continue;
+        for (const os of getAllActiveSlotsCached(og, d)) {
+          if (Math.max(os.startMinutes, slot.startMinutes) < Math.min(os.endMinutes, slot.endMinutes)) {
+            list.push({ og, os });
+          }
+        }
+      }
+      overlappingSlotsCache.set(k, list);
+    }
+    return list;
+  };
+
   const countLocalClashesAtSlot = (g: number, d: DayOfWeek, slot: SlotTimeInfo): number => {
     const cell = grid[g]?.[d]?.[slot.slotId];
     if (!cell || cell.subjectCode === 'PN') return 0;
     const sc = (cell.subjectCode || '').toUpperCase();
-    const teachers = getAllCellTeacherCodes(cell, normalizedPemCode);
+    const isTas = sc === 'TASMIK' || sc === 'TAS';
+    const teachers = getCellTeachersFast(cell);
     if (teachers.length === 0) return 0;
     let count = 0;
-    for (let og = 1; og <= 6; og++) {
-      if (og === g) continue;
-      for (const os of getAllActiveSlotsCached(og, d)) {
-        if (Math.max(os.startMinutes, slot.startMinutes) >= Math.min(os.endMinutes, slot.endMinutes)) continue;
-        const oc = grid[og]?.[d]?.[os.slotId];
-        if (!oc || oc.subjectCode === 'PN') continue;
+    for (const { og, os } of getOverlappingSlotsCached(g, d, slot)) {
+      const oc = grid[og]?.[d]?.[os.slotId];
+      if (!oc || oc.subjectCode === 'PN') continue;
+      if (isTas) {
         const osc = (oc.subjectCode || '').toUpperCase();
-        if ((sc === 'TASMIK' || sc === 'TAS') && (osc === 'TASMIK' || osc === 'TAS')) continue;
-        const oTeachers = getAllCellTeacherCodes(oc, normalizedPemCode);
-        for (const t of teachers) {
-          if (oTeachers.includes(t)) count++;
-        }
+        if (osc === 'TASMIK' || osc === 'TAS') continue;
+      }
+      const oTeachers = getCellTeachersFast(oc);
+      for (const t of teachers) {
+        if (oTeachers.includes(t)) count++;
       }
     }
     return count;
@@ -4857,16 +5032,17 @@ export function repairScheduleViolations(
     }
 
     // 1D-clash: Cross-Grade Blocker Liberation when a clashing slot in `grade` can swap once another grade moves its single overlapping blocker
+    // Budget is per clash so an unfixable over-allocated clash cannot starve other resolvable clashes!
     if (!resolvedOne && Date.now() - repairStart <= REPAIR_TIME_BUDGET_MS) {
-      let xOps = 0;
-      const MAX_XOPS = 2500;
+      const MAX_XOPS_PER_CLASH = 650;
       for (const clash of clashes) {
-        if (resolvedOne || xOps > MAX_XOPS || Date.now() - repairStart > REPAIR_TIME_BUDGET_MS) break;
+        if (resolvedOne || Date.now() - repairStart > REPAIR_TIME_BUDGET_MS) break;
+        let xOps = 0;
         for (const target of [
           { grade: clash.gradeA, day: clash.day, slotId: clash.slotA },
           { grade: clash.gradeB, day: clash.day, slotId: clash.slotB },
         ]) {
-          if (resolvedOne || xOps > MAX_XOPS) break;
+          if (resolvedOne || xOps > MAX_XOPS_PER_CLASH) break;
           const { grade, day: d1, slotId: slotId1 } = target;
           const s1 = findSlotInfo(grade, d1, slotId1);
           const c1 = s1 ? grid[grade]?.[d1]?.[slotId1] : null;
@@ -4875,9 +5051,9 @@ export function repairScheduleViolations(
           const beforePjG = getPjPkPenaltyForGrade(grid, grade);
 
           for (const d2 of DAYS_OF_WEEK) {
-            if (resolvedOne || xOps > MAX_XOPS) break;
+            if (resolvedOne || xOps > MAX_XOPS_PER_CLASH) break;
             for (const s2 of getRegSlotsCached(grade, d2)) {
-              if (resolvedOne || xOps > MAX_XOPS) break;
+              if (resolvedOne || xOps > MAX_XOPS_PER_CLASH) break;
               if (d2 === d1 && s2.slotId === s1.slotId) continue;
               if (d2 === 'SELASA' && s2.slotId === 'W1') continue;
               const c2 = grid[grade]?.[d2]?.[s2.slotId] || null;
@@ -4903,9 +5079,9 @@ export function repairScheduleViolations(
               // Try moving/swapping blk inside `blk.og` to any valid non-locked slot (d3, s3)
               const beforePjOg = getPjPkPenaltyForGrade(grid, blk.og);
               for (const d3 of DAYS_OF_WEEK) {
-                if (resolvedOne || xOps > MAX_XOPS) break;
+                if (resolvedOne || xOps > MAX_XOPS_PER_CLASH) break;
                 for (const s3 of getRegSlotsCached(blk.og, d3)) {
-                  if (++xOps > MAX_XOPS) break;
+                  if (++xOps > MAX_XOPS_PER_CLASH) break;
                   if (d3 === d2 && s3.slotId === blk.os.slotId) continue;
                   if (d3 === 'SELASA' && s3.slotId === 'W1') continue;
                   const c3 = grid[blk.og]?.[d3]?.[s3.slotId] || null;
@@ -5099,7 +5275,7 @@ export function repairScheduleViolations(
         const c = grid[g]?.[day]?.[s.slotId];
         const sc = (c?.subjectCode || '').toUpperCase();
         if (!c || !sc || EXCLUDED_STREAK_SUBJECTS.has(sc) || sc.startsWith('PKAR')) continue;
-        if (!getAllCellTeacherCodes(c, normalizedPemCode).includes(tCode)) continue;
+        if (!getCellTeachersFast(c).includes(tCode)) continue;
         const k = `${day}_${s.startMinutes}_${s.endMinutes}`;
         if (seen.has(k)) continue;
         seen.add(k);
@@ -5152,21 +5328,129 @@ export function repairScheduleViolations(
   // Phase 1C: Tiered Cross-Recess (Rentas Rehat), Non-Contiguous Block, Daily-Cap & Distinct-Cap Elimination
   // Tier 1 runs fast 1-slot swaps across ALL issues first so stubborn issues cannot starve easy fixes!
   const phase1CStart = Date.now();
-  const PHASE1C_BUDGET_MS = 750;
-  for (let pass = 0; pass < 45; pass++) {
+  const PHASE1C_BUDGET_MS = 1400;
+  // Compact same-subject cells inside the same half-day of `day` whenever a swap creates or leaves a gap
+  // between cells of `subjectCodeRaw`, supporting both left- and right-aligned runs across movable 1p/2p blocks.
+  const getHalfDaySplitPackCandidates = (
+    grade: number,
+    day: DayOfWeek,
+    targetSlot: SlotTimeInfo,
+    subjectCodeRaw: string
+  ): Array<{ slots: SlotTimeInfo[]; shiftedCells: TimetableCell[] }> => {
+    const scU = subjectCodeRaw.trim().toUpperCase();
+    if (!scU) return [];
+    const reg = getRegSlotsCached(grade, day);
+    const sameHalf =
+      targetSlot.endMinutes <= 585
+        ? reg.filter((s) => s.endMinutes <= 585)
+        : reg.filter((s) => s.startMinutes >= 615);
+    const matchIndices: number[] = [];
+    for (let i = 0; i < sameHalf.length; i++) {
+      const c = grid[grade]?.[day]?.[sameHalf[i].slotId];
+      if (c && (c.subjectCode || '').trim().toUpperCase() === scU) {
+        matchIndices.push(i);
+      }
+    }
+    if (matchIndices.length < 2) return [];
+    const first = matchIndices[0];
+    const last = matchIndices[matchIndices.length - 1];
+    if (last - first + 1 === matchIndices.length) return [];
+
+    const windowSlots = sameHalf.slice(first, last + 1);
+    const matchCells: TimetableCell[] = [];
+    const otherCells: TimetableCell[] = [];
+    let otherBlocked = false;
+    const otherCounts = new Map<string, number>();
+    for (let i = first; i <= last; i++) {
+      const cell = grid[grade]?.[day]?.[sameHalf[i].slotId];
+      if (!cell) {
+        otherBlocked = true;
+        break;
+      }
+      const cSc = (cell.subjectCode || '').trim().toUpperCase();
+      if (cSc === scU) {
+        matchCells.push(cell);
+      } else {
+        if (cell.isLocked || cSc === 'PN' || cSc === 'PJ' || cSc === 'PK') {
+          otherBlocked = true;
+          break;
+        }
+        otherCells.push(cell);
+        otherCounts.set(cSc, (otherCounts.get(cSc) || 0) + 1);
+      }
+    }
+    if (otherBlocked || otherCells.length === 0) return [];
+    // Ensure shifting `otherCells` around `matchCells` never splits any multi-period block inside `otherCells`
+    if (otherCounts.size > 1) return [];
+    if (otherCells.length > 1) {
+      const oSc = (otherCells[0].subjectCode || '').trim().toUpperCase();
+      const prevC = first > 0 ? grid[grade]?.[day]?.[sameHalf[first - 1].slotId] : null;
+      const nextC = last + 1 < sameHalf.length ? grid[grade]?.[day]?.[sameHalf[last + 1].slotId] : null;
+      if ((prevC && (prevC.subjectCode || '').trim().toUpperCase() === oSc) || (nextC && (nextC.subjectCode || '').trim().toUpperCase() === oSc)) {
+        return [];
+      }
+    }
+    return [
+      { slots: windowSlots, shiftedCells: [...matchCells, ...otherCells] },
+      { slots: windowSlots, shiftedCells: [...otherCells, ...matchCells] },
+    ];
+  };
+
+  for (let pass = 0; pass < 50; pass++) {
     if (Date.now() - phase1CStart > PHASE1C_BUDGET_MS) break;
     const issues = getSameDaySubjectViolationsFast(grid, academicYear);
     if (issues.length === 0) break;
     let fixedIssue = false;
 
-    const getMoveCandidates = (sp: (typeof issues)[number]) =>
-      sp.kind === 'CROSS_RECESS'
-        ? sp.postSlots.length <= sp.preSlots.length
+    const getMoveCandidates = (sp: (typeof issues)[number]) => {
+      if (sp.kind === 'CROSS_RECESS') {
+        return sp.postSlots.length <= sp.preSlots.length
           ? [...sp.postSlots, ...sp.preSlots]
-          : [...sp.preSlots, ...sp.postSlots]
-        : sp.slots;
+          : [...sp.preSlots, ...sp.postSlots];
+      }
+      if (sp.kind === 'DAILY_CAP' && sp.slots.length >= 3) {
+        // Prefer endpoints of a same-subject run first so removing 1 period never splits the remaining block
+        return [sp.slots[0], sp.slots[sp.slots.length - 1], ...sp.slots.slice(1, -1)];
+      }
+      return sp.slots;
+    };
 
-    // Tier 1: Direct 1-slot swap across ALL issues first (< 3ms total)
+    // Tier 0: For pre-recess NON_CONTIG split around W2:PJ (`[W1:X, W2:PJ, W3..W4:Y, W5:X]`), slide PJ to W1 so X becomes contiguous!
+    for (const sp of issues) {
+      if (fixedIssue || sp.kind !== 'NON_CONTIG' || sp.day === 'SELASA') continue;
+      const pre = getRegSlotsCached(sp.grade, sp.day).filter((s) => s.endMinutes <= 585);
+      if (pre.length < 5) continue;
+      const pjCell = grid[sp.grade]?.[sp.day]?.[pre[1].slotId];
+      if (!pjCell || (pjCell.subjectCode || '').toUpperCase() !== 'PJ' || pjCell.isLocked) continue;
+      const origCells = pre.map((s) => grid[sp.grade]?.[sp.day]?.[s.slotId] || null);
+      if (origCells.some((c) => !c || c.isLocked || c.subjectCode === 'PN')) continue;
+      const c0 = origCells[0]!;
+      const c2 = origCells[2]!;
+      const c3 = origCells[3]!;
+      const c4 = origCells[4]!;
+      if (c0.subjectCode !== c4.subjectCode || c2.subjectCode !== c3.subjectCode || c0.subjectCode === c2.subjectCode) continue;
+      const bDay = getDayLayoutBreakdown(sp.grade, sp.day);
+      const bLoc = sumLocalClashes(pre.map((s) => ({ grade: sp.grade, day: sp.day, slot: s })));
+      const aff = Array.from(new Set(origCells.flatMap((c) => getAllCellTeacherCodes(c!, normalizedPemCode))));
+      const snap0 = captureTeacherSafetySnap(aff, [sp.day]);
+      const arrangements: TimetableCell[][] = [
+        [pjCell, c2, c3, c0, c4],
+        [pjCell, c0, c4, c2, c3],
+      ];
+      for (const arr of arrangements) {
+        pre.forEach((s, i) => { grid[sp.grade][sp.day][s.slotId] = arr[i]; });
+        const aDay = getDayLayoutBreakdown(sp.grade, sp.day);
+        const aLoc = aDay.total < bDay.total ? sumLocalClashes(pre.map((s) => ({ grade: sp.grade, day: sp.day, slot: s }))) : 9999;
+        if (aDay.total < bDay.total && aLoc <= bLoc && isStreak6OrOver8Safe(aff, [sp.day], snap0.over8, snap0.streak6, snap0.excess)) {
+          fixedCount += bDay.total - aDay.total;
+          fixedIssue = true;
+          break;
+        }
+        pre.forEach((s, i) => { grid[sp.grade][sp.day][s.slotId] = origCells[i]; });
+      }
+    }
+
+    // Tier 1: Direct 1-slot swap (with intra-half-day packing fallback) across ALL issues first
     for (const sp of issues) {
       if (fixedIssue || Date.now() - phase1CStart > PHASE1C_BUDGET_MS) break;
       const beforePj = getPjPkPenaltyForGrade(grid, sp.grade);
@@ -5193,6 +5477,7 @@ export function repairScheduleViolations(
           const beforeD1 = getDayLayoutBreakdown(sp.grade, sp.day);
           const beforeD2 = d2 === sp.day ? null : getDayLayoutBreakdown(sp.grade, d2);
           const beforeDaysViol = beforeD1.total + (beforeD2?.total || 0);
+          const touchDays = d2 === sp.day ? [sp.day] : [sp.day, d2];
           for (const s2 of getRegSlotsCached(sp.grade, d2)) {
             if (d2 === sp.day && s2.slotId === s1.slotId) continue;
             if (d2 === 'SELASA' && s2.slotId === 'W1') continue;
@@ -5200,60 +5485,128 @@ export function repairScheduleViolations(
             if (c2 && (c2.isLocked || c2.subjectCode === 'PN')) continue;
             if (d2 !== sp.day && c2 && isBreakingTwoPeriodPmPaiFast(sp.grade, d2, c2)) continue;
 
-            const beforeLocal = sumLocalClashes([
-              { grade: sp.grade, day: sp.day, slot: s1 },
-              { grade: sp.grade, day: d2, slot: s2 },
-            ]);
-            const affTs = Array.from(
-              new Set([
-                ...getAllCellTeacherCodes(c1, normalizedPemCode),
-                ...(c2 ? getAllCellTeacherCodes(c2, normalizedPemCode) : []),
-              ])
-            );
-            const touchDays = d2 === sp.day ? [sp.day] : [sp.day, d2];
-            const prevSnap = captureTeacherSafetySnap(affTs, touchDays);
-
             grid[sp.grade][sp.day][s1.slotId] = c2;
             grid[sp.grade][d2][s2.slotId] = c1;
 
             const afterD1 = getDayLayoutBreakdown(sp.grade, sp.day);
             const afterD2 = d2 === sp.day ? null : getDayLayoutBreakdown(sp.grade, d2);
             const afterDaysViol = afterD1.total + (afterD2?.total || 0);
-            const pjAfter = getPjPkPenaltyForGrade(grid, sp.grade);
             const noNewD2Viol = !beforeD2 || !afterD2 || isDayLayoutNonWorsening([beforeD2], [afterD2]);
             const noNewCross =
               sp.kind === 'CROSS_RECESS'
                 ? (afterD1.crossRecess + (afterD2?.crossRecess || 0)) < (beforeD1.crossRecess + (beforeD2?.crossRecess || 0))
                 : (afterD1.crossRecess + (afterD2?.crossRecess || 0)) <= (beforeD1.crossRecess + (beforeD2?.crossRecess || 0));
-            const afterLocal =
-              afterDaysViol < beforeDaysViol && noNewD2Viol && noNewCross && pjAfter <= beforePj
-                ? sumLocalClashes([
-                    { grade: sp.grade, day: sp.day, slot: s1 },
-                    { grade: sp.grade, day: d2, slot: s2 },
-                  ])
-                : 9999;
 
-            if (
-              afterDaysViol < beforeDaysViol &&
-              noNewD2Viol &&
-              noNewCross &&
-              pjAfter <= beforePj &&
-              afterLocal <= beforeLocal &&
-              isStreak6OrOver8Safe(affTs, touchDays, prevSnap.over8, prevSnap.streak6, prevSnap.excess)
-            ) {
-              fixedCount += beforeDaysViol - afterDaysViol;
-              fixedIssue = true;
-              break;
-            } else {
+            if (afterDaysViol < beforeDaysViol && noNewD2Viol && noNewCross && getPjPkPenaltyForGrade(grid, sp.grade) <= beforePj) {
+              const coords = [
+                { grade: sp.grade, day: sp.day, slot: s1 },
+                { grade: sp.grade, day: d2, slot: s2 },
+              ];
+              const afterLocal = sumLocalClashes(coords);
               grid[sp.grade][sp.day][s1.slotId] = c1;
               grid[sp.grade][d2][s2.slotId] = c2;
+              const beforeLocal = sumLocalClashes(coords);
+              if (afterLocal <= beforeLocal) {
+                const affTs = Array.from(
+                  new Set([
+                    ...getCellTeachersFast(c1),
+                    ...(c2 ? getCellTeachersFast(c2) : []),
+                  ])
+                );
+                const prevSnap = captureTeacherSafetySnap(affTs, touchDays);
+                grid[sp.grade][sp.day][s1.slotId] = c2;
+                grid[sp.grade][d2][s2.slotId] = c1;
+                if (isStreak6OrOver8Safe(affTs, touchDays, prevSnap.over8, prevSnap.streak6, prevSnap.excess)) {
+                  fixedCount += beforeDaysViol - afterDaysViol;
+                  fixedIssue = true;
+                  break;
+                }
+              }
+            } else {
+              // If swap only left a half-day split on d2 or d1, compact both left/right alignments cleanly
+              const packCands: Array<{ day: DayOfWeek; cand: { slots: SlotTimeInfo[]; shiftedCells: TimetableCell[] } }> = [];
+              if (beforeD2 && afterD2 && afterD2.nonContig > beforeD2.nonContig && afterD2.crossRecess <= beforeD2.crossRecess) {
+                getHalfDaySplitPackCandidates(sp.grade, d2, s2, c1Sc).forEach((cand) => packCands.push({ day: d2, cand }));
+              }
+              if (afterD1.nonContig > beforeD1.nonContig && afterD1.crossRecess <= beforeD1.crossRecess) {
+                const d1PackSubs = Array.from(new Set([c1Sc, c2 ? (c2.subjectCode || '').trim().toUpperCase() : ''].filter(Boolean)));
+                d1PackSubs.forEach((scP) =>
+                  getHalfDaySplitPackCandidates(sp.grade, sp.day, s1, scP).forEach((cand) => packCands.push({ day: sp.day, cand }))
+                );
+              }
+              if (packCands.length > 0) {
+                for (const { day: packDay, cand: targetPack } of packCands) {
+                  const savedPackCells = targetPack.slots.map((sl) => grid[sp.grade][packDay][sl.slotId]);
+                  targetPack.slots.forEach((sl, k) => {
+                    grid[sp.grade][packDay][sl.slotId] = targetPack.shiftedCells[k];
+                  });
+                  const aD1p = getDayLayoutBreakdown(sp.grade, sp.day);
+                  const aD2p = d2 === sp.day ? null : getDayLayoutBreakdown(sp.grade, d2);
+                  const okD2p = !beforeD2 || !aD2p || isDayLayoutNonWorsening([beforeD2], [aD2p]);
+                  const okCrossP =
+                    aD1p.crossRecess + (aD2p?.crossRecess || 0) <= beforeD1.crossRecess + (beforeD2?.crossRecess || 0);
+                  if (
+                    aD1p.total + (aD2p?.total || 0) < beforeDaysViol &&
+                    okD2p &&
+                    okCrossP &&
+                    getPjPkPenaltyForGrade(grid, sp.grade) <= beforePj
+                  ) {
+                    const checkCoords = [
+                      { grade: sp.grade, day: sp.day, slot: s1 },
+                      { grade: sp.grade, day: d2, slot: s2 },
+                      ...targetPack.slots.map((sl) => ({ grade: sp.grade, day: packDay, slot: sl })),
+                    ];
+                    const afterPackLoc = sumLocalClashes(checkCoords);
+                    const packedSnapshot = targetPack.slots.map((sl) => grid[sp.grade][packDay][sl.slotId]);
+                    targetPack.slots.forEach((sl, k) => {
+                      grid[sp.grade][packDay][sl.slotId] = savedPackCells[k];
+                    });
+                    grid[sp.grade][sp.day][s1.slotId] = c1;
+                    grid[sp.grade][d2][s2.slotId] = c2;
+                    const beforePackLoc = sumLocalClashes(checkCoords);
+                    if (afterPackLoc <= beforePackLoc) {
+                      const extraAff = Array.from(
+                        new Set([
+                          ...getCellTeachersFast(c1),
+                          ...(c2 ? getCellTeachersFast(c2) : []),
+                          ...targetPack.shiftedCells.flatMap((sc) => getCellTeachersFast(sc)),
+                        ])
+                      );
+                      const snapPack = captureTeacherSafetySnap(extraAff, touchDays);
+                      grid[sp.grade][sp.day][s1.slotId] = c2;
+                      grid[sp.grade][d2][s2.slotId] = c1;
+                      targetPack.slots.forEach((sl, k) => {
+                        grid[sp.grade][packDay][sl.slotId] = packedSnapshot[k];
+                      });
+                      if (isStreak6OrOver8Safe(extraAff, touchDays, snapPack.over8, snapPack.streak6, snapPack.excess)) {
+                        fixedCount += beforeDaysViol - (aD1p.total + (aD2p?.total || 0));
+                        fixedIssue = true;
+                        break;
+                      }
+                    }
+                    targetPack.slots.forEach((sl, k) => {
+                      grid[sp.grade][packDay][sl.slotId] = savedPackCells[k];
+                    });
+                    grid[sp.grade][sp.day][s1.slotId] = c2;
+                    grid[sp.grade][d2][s2.slotId] = c1;
+                  } else {
+                    targetPack.slots.forEach((sl, k) => {
+                      grid[sp.grade][packDay][sl.slotId] = savedPackCells[k];
+                    });
+                  }
+                }
+                if (fixedIssue) break;
+              }
             }
+
+            grid[sp.grade][sp.day][s1.slotId] = c1;
+            grid[sp.grade][d2][s2.slotId] = c2;
           }
         }
       }
     }
 
-    // Tier 2: 2-hop cycle across remaining issues
+    // Tier 2: 2-hop cycle across remaining issues (budget is per candidate slot so later endpoints aren't starved)
     for (const sp of issues) {
       if (fixedIssue || Date.now() - phase1CStart > PHASE1C_BUDGET_MS) break;
       const beforePj = getPjPkPenaltyForGrade(grid, sp.grade);
@@ -5265,9 +5618,9 @@ export function repairScheduleViolations(
         }
         return cnt;
       };
-      let ops1c = 0;
       for (const s1 of getMoveCandidates(sp)) {
-        if (fixedIssue || ops1c > 1600 || Date.now() - phase1CStart > PHASE1C_BUDGET_MS) break;
+        if (fixedIssue || Date.now() - phase1CStart > PHASE1C_BUDGET_MS) break;
+        let ops1c = 0;
         const c1 = grid[sp.grade]?.[sp.day]?.[s1.slotId];
         if (!c1 || c1.isLocked || c1.subjectCode === 'PN' || c1.subjectCode === 'PJ' || c1.subjectCode === 'PK')
           continue;
@@ -5281,11 +5634,11 @@ export function repairScheduleViolations(
             ? [sp.day, ...otherSorted]
             : otherSorted;
         for (const d2 of sortedD2List) {
-          if (fixedIssue || ops1c > 1600) break;
+          if (fixedIssue || ops1c > 1100) break;
           if (d2 !== sp.day && countSubOnDayCycle(d2, c1Sc) >= c1Cap) continue;
           const d3Order = [sp.day, ...DAYS_OF_WEEK.filter((d) => d !== sp.day && d !== d2), d2];
           for (const s2 of getRegSlotsCached(sp.grade, d2)) {
-            if (fixedIssue || ops1c > 1600) break;
+            if (fixedIssue || ops1c > 1100) break;
             if (d2 === sp.day && s2.slotId === s1.slotId) continue;
             if (d2 === 'SELASA' && s2.slotId === 'W1') continue;
             const c2 = grid[sp.grade]?.[d2]?.[s2.slotId];
@@ -5294,9 +5647,9 @@ export function repairScheduleViolations(
             if (d2 !== sp.day && isBreakingTwoPeriodPmPaiFast(sp.grade, d2, c2)) continue;
             if (c2.subjectCode === c1.subjectCode) continue;
             for (const d3 of d3Order) {
-              if (fixedIssue || ops1c > 1600) break;
+              if (fixedIssue || ops1c > 1100) break;
               for (const s3 of getRegSlotsCached(sp.grade, d3)) {
-                if (++ops1c > 1600) break;
+                if (++ops1c > 1100) break;
                 if ((d3 === sp.day && s3.slotId === s1.slotId) || (d3 === d2 && s3.slotId === s2.slotId)) continue;
                 if (d3 === 'SELASA' && s3.slotId === 'W1') continue;
                 const c3 = grid[sp.grade]?.[d3]?.[s3.slotId] || null;
@@ -5307,20 +5660,7 @@ export function repairScheduleViolations(
                 const daySet = Array.from(new Set([sp.day, d2, d3]));
                 const beforeByDay = new Map(daySet.map((d) => [d, getDayLayoutBreakdown(sp.grade, d)]));
                 const beforeViol = daySet.reduce((acc, d) => acc + (beforeByDay.get(d)?.total || 0), 0);
-                const coords = [
-                  { grade: sp.grade, day: sp.day, slot: s1 },
-                  { grade: sp.grade, day: d2, slot: s2 },
-                  { grade: sp.grade, day: d3, slot: s3 },
-                ];
-                const beforeLocal = sumLocalClashes(coords);
-                const affTs = Array.from(
-                  new Set([
-                    ...getAllCellTeacherCodes(c1, normalizedPemCode),
-                    ...getAllCellTeacherCodes(c2, normalizedPemCode),
-                    ...(c3 ? getAllCellTeacherCodes(c3, normalizedPemCode) : []),
-                  ])
-                );
-                const prevSnap = captureTeacherSafetySnap(affTs, daySet);
+                const bCrossAll = daySet.reduce((acc, d) => acc + (beforeByDay.get(d)?.crossRecess || 0), 0);
 
                 grid[sp.grade][d2][s2.slotId] = c1;
                 grid[sp.grade][d3][s3.slotId] = c2;
@@ -5328,28 +5668,40 @@ export function repairScheduleViolations(
 
                 const afterByDay = new Map(daySet.map((d) => [d, getDayLayoutBreakdown(sp.grade, d)]));
                 const afterViol = daySet.reduce((acc, d) => acc + (afterByDay.get(d)?.total || 0), 0);
-                const noOtherDayRegress = daySet.every(
+                const noOtherDayRegress = afterViol < beforeViol && daySet.every(
                   (d) => d === sp.day || isDayLayoutNonWorsening([beforeByDay.get(d)!], [afterByDay.get(d)!])
                 );
-                const bCrossAll = daySet.reduce((acc, d) => acc + (beforeByDay.get(d)?.crossRecess || 0), 0);
-                const aCrossAll = daySet.reduce((acc, d) => acc + (afterByDay.get(d)?.crossRecess || 0), 0);
-                const pjAfter = getPjPkPenaltyForGrade(grid, sp.grade);
-                const afterLocal =
-                  afterViol < beforeViol && noOtherDayRegress && aCrossAll <= bCrossAll && pjAfter <= beforePj
-                    ? sumLocalClashes(coords)
-                    : 9999;
+                const aCrossAll = noOtherDayRegress ? daySet.reduce((acc, d) => acc + (afterByDay.get(d)?.crossRecess || 0), 0) : 9999;
 
-                if (
-                  afterViol < beforeViol &&
-                  noOtherDayRegress &&
-                  aCrossAll <= bCrossAll &&
-                  pjAfter <= beforePj &&
-                  afterLocal <= beforeLocal &&
-                  isStreak6OrOver8Safe(affTs, daySet, prevSnap.over8, prevSnap.streak6, prevSnap.excess)
-                ) {
-                  fixedCount += beforeViol - afterViol;
-                  fixedIssue = true;
-                  break;
+                if (noOtherDayRegress && aCrossAll <= bCrossAll && getPjPkPenaltyForGrade(grid, sp.grade) <= beforePj) {
+                  const coords = [
+                    { grade: sp.grade, day: sp.day, slot: s1 },
+                    { grade: sp.grade, day: d2, slot: s2 },
+                    { grade: sp.grade, day: d3, slot: s3 },
+                  ];
+                  const afterLocal = sumLocalClashes(coords);
+                  grid[sp.grade][sp.day][s1.slotId] = c1;
+                  grid[sp.grade][d2][s2.slotId] = c2;
+                  grid[sp.grade][d3][s3.slotId] = c3;
+                  const beforeLocal = sumLocalClashes(coords);
+                  if (afterLocal <= beforeLocal) {
+                    const affTs = Array.from(
+                      new Set([
+                        ...getCellTeachersFast(c1),
+                        ...getCellTeachersFast(c2),
+                        ...(c3 ? getCellTeachersFast(c3) : []),
+                      ])
+                    );
+                    const prevSnap = captureTeacherSafetySnap(affTs, daySet);
+                    grid[sp.grade][d2][s2.slotId] = c1;
+                    grid[sp.grade][d3][s3.slotId] = c2;
+                    grid[sp.grade][sp.day][s1.slotId] = c3;
+                    if (isStreak6OrOver8Safe(affTs, daySet, prevSnap.over8, prevSnap.streak6, prevSnap.excess)) {
+                      fixedCount += beforeViol - afterViol;
+                      fixedIssue = true;
+                      break;
+                    }
+                  }
                 }
                 grid[sp.grade][sp.day][s1.slotId] = c1;
                 grid[sp.grade][d2][s2.slotId] = c2;
@@ -5365,14 +5717,17 @@ export function repairScheduleViolations(
     for (const sp of issues) {
       if (fixedIssue || Date.now() - phase1CStart > PHASE1C_BUDGET_MS) break;
       const beforePj = getPjPkPenaltyForGrade(grid, sp.grade);
-      let libOps1c = 0;
       for (const s1 of getMoveCandidates(sp)) {
-        if (fixedIssue || libOps1c > 1200 || Date.now() - phase1CStart > PHASE1C_BUDGET_MS) break;
+        if (fixedIssue || Date.now() - phase1CStart > PHASE1C_BUDGET_MS) break;
+        let libOps1c = 0;
         const c1 = grid[sp.grade]?.[sp.day]?.[s1.slotId];
         if (!c1 || c1.isLocked || c1.subjectCode === 'PN' || c1.subjectCode === 'PJ' || c1.subjectCode === 'PK')
           continue;
+        const beforeD1 = getDayLayoutBreakdown(sp.grade, sp.day);
         for (const d2 of DAYS_OF_WEEK) {
           if (fixedIssue || libOps1c > 1200) break;
+          const beforeD2 = d2 === sp.day ? null : getDayLayoutBreakdown(sp.grade, d2);
+          const beforeDaysViol = beforeD1.total + (beforeD2?.total || 0);
           for (const s2 of getRegSlotsCached(sp.grade, d2)) {
             if (fixedIssue || libOps1c > 1200) break;
             if (d2 === sp.day && s2.slotId === s1.slotId) continue;
@@ -5382,25 +5737,44 @@ export function repairScheduleViolations(
             if (c2 && c2.subjectCode === 'PK' && d2 !== sp.day) continue;
             if (d2 !== sp.day && c2 && isBreakingTwoPeriodPmPaiFast(sp.grade, d2, c2)) continue;
 
-            const beforeD1 = getDayLayoutBreakdown(sp.grade, sp.day);
-            const beforeD2 = d2 === sp.day ? null : getDayLayoutBreakdown(sp.grade, d2);
-            const beforeDaysViol = beforeD1.total + (beforeD2?.total || 0);
-            const beforeBaseLocal = sumLocalClashes([
-              { grade: sp.grade, day: sp.day, slot: s1 },
-              { grade: sp.grade, day: d2, slot: s2 },
-            ]);
-
             grid[sp.grade][sp.day][s1.slotId] = c2;
             grid[sp.grade][d2][s2.slotId] = c1;
 
-            const afterD1 = getDayLayoutBreakdown(sp.grade, sp.day);
-            const afterD2 = d2 === sp.day ? null : getDayLayoutBreakdown(sp.grade, d2);
+            let afterD1 = getDayLayoutBreakdown(sp.grade, sp.day);
+            let afterD2 = d2 === sp.day ? null : getDayLayoutBreakdown(sp.grade, d2);
+            const c1ScT3 = (c1.subjectCode || '').trim().toUpperCase();
+            const packTier3List: Array<{ day: DayOfWeek; slots: SlotTimeInfo[]; orig: Array<TimetableCell | null> }> = [];
+            const applyFirstValidPack = (packDay: DayOfWeek, anchorSlot: SlotTimeInfo, subCandidates: string[]) => {
+              for (const scP of subCandidates) {
+                for (const cand of getHalfDaySplitPackCandidates(sp.grade, packDay, anchorSlot, scP)) {
+                  const orig = cand.slots.map((sl) => grid[sp.grade][packDay][sl.slotId]);
+                  cand.slots.forEach((sl, k) => { grid[sp.grade][packDay][sl.slotId] = cand.shiftedCells[k]; });
+                  packTier3List.push({ day: packDay, slots: cand.slots, orig });
+                  return true;
+                }
+              }
+              return false;
+            };
+            if (afterD2 && afterD2.nonContig > (beforeD2?.nonContig || 0) && afterD2.crossRecess <= (beforeD2?.crossRecess || 0)) {
+              if (applyFirstValidPack(d2, s2, [c1ScT3])) afterD2 = getDayLayoutBreakdown(sp.grade, d2);
+            }
+            if (afterD1.nonContig > beforeD1.nonContig && afterD1.crossRecess <= beforeD1.crossRecess) {
+              const d1Subs = Array.from(new Set([c1ScT3, c2 ? (c2.subjectCode || '').trim().toUpperCase() : ''].filter(Boolean)));
+              if (applyFirstValidPack(sp.day, s1, d1Subs)) afterD1 = getDayLayoutBreakdown(sp.grade, sp.day);
+            }
+            const revertTier3Packs = () => {
+              for (let p = packTier3List.length - 1; p >= 0; p--) {
+                const pk = packTier3List[p];
+                pk.slots.forEach((sl, k) => { grid[sp.grade][pk.day][sl.slotId] = pk.orig[k]; });
+              }
+            };
             const afterDaysViol = afterD1.total + (afterD2?.total || 0);
             const pjAfter = getPjPkPenaltyForGrade(grid, sp.grade);
             const noNewD2Viol = !beforeD2 || !afterD2 || isDayLayoutNonWorsening([beforeD2], [afterD2]);
             const noNewCross =
               afterD1.crossRecess + (afterD2?.crossRecess || 0) <= beforeD1.crossRecess + (beforeD2?.crossRecess || 0);
             if (afterDaysViol >= beforeDaysViol || !noNewD2Viol || !noNewCross || pjAfter > beforePj) {
+              revertTier3Packs();
               grid[sp.grade][sp.day][s1.slotId] = c1;
               grid[sp.grade][d2][s2.slotId] = c2;
               continue;
@@ -5413,60 +5787,69 @@ export function repairScheduleViolations(
               oc: TimetableCell;
             } | null => {
               const blockers: Array<{ og: number; day: DayOfWeek; os: SlotTimeInfo; oc: TimetableCell }> = [];
+              const seenBk = new Set<string>();
               const checkAt = (day: DayOfWeek, slot: SlotTimeInfo, cell: TimetableCell | null) => {
                 if (!cell || cell.subjectCode === 'PN') return;
-                const ts = getAllCellTeacherCodes(cell, normalizedPemCode);
+                const ts = getCellTeachersFast(cell);
                 if (ts.length === 0) return;
-                for (let og = 1; og <= 6; og++) {
-                  if (og === sp.grade) continue;
-                  for (const os of getAllActiveSlotsCached(og, day)) {
-                    if (Math.max(os.startMinutes, slot.startMinutes) >= Math.min(os.endMinutes, slot.endMinutes))
-                      continue;
-                    const oc = grid[og]?.[day]?.[os.slotId];
-                    if (!oc || oc.subjectCode === 'PN') continue;
-                    const oTs = getAllCellTeacherCodes(oc, normalizedPemCode);
-                    if (ts.some((t) => oTs.includes(t))) {
+                for (const { og, os } of getOverlappingSlotsCached(sp.grade, day, slot)) {
+                  const oc = grid[og]?.[day]?.[os.slotId];
+                  if (!oc || oc.subjectCode === 'PN') continue;
+                  const oTs = getCellTeachersFast(oc);
+                  if (ts.some((t) => oTs.includes(t))) {
+                    const bk = `${og}_${day}_${os.slotId}`;
+                    if (!seenBk.has(bk)) {
+                      seenBk.add(bk);
                       blockers.push({ og, day, os, oc });
                     }
                   }
                 }
               };
-              checkAt(d2, s2, c1);
+              if (packTier3List.length > 0) {
+                packTier3List.forEach((pk) => pk.slots.forEach((sl) => checkAt(pk.day, sl, grid[sp.grade][pk.day][sl.slotId])));
+              } else {
+                checkAt(d2, s2, c1);
+              }
               checkAt(sp.day, s1, c2);
               return blockers.length === 1 ? blockers[0] : null;
             };
 
-            const afterRawLocal = sumLocalClashes([
+            const tier3BaseCoords = [
               { grade: sp.grade, day: sp.day, slot: s1 },
               { grade: sp.grade, day: d2, slot: s2 },
-            ]);
+              ...packTier3List.flatMap((pk) => pk.slots.map((sl) => ({ grade: sp.grade, day: pk.day, slot: sl }))),
+            ];
+            const afterRawLocal = sumLocalClashes(tier3BaseCoords);
+            const blk = afterRawLocal > 0 ? findSingleBlocker() : null;
+            const packFinalSnapshots = packTier3List.map((pk) => pk.slots.map((sl) => grid[sp.grade][pk.day][sl.slotId]));
+            revertTier3Packs();
+            grid[sp.grade][sp.day][s1.slotId] = c1;
+            grid[sp.grade][d2][s2.slotId] = c2;
+            const beforeBaseLocal = sumLocalClashes(tier3BaseCoords);
 
             if (afterRawLocal <= beforeBaseLocal) {
               const affRaw = Array.from(
                 new Set([
-                  ...getAllCellTeacherCodes(c1, normalizedPemCode),
-                  ...(c2 ? getAllCellTeacherCodes(c2, normalizedPemCode) : []),
+                  ...getCellTeachersFast(c1),
+                  ...(c2 ? getCellTeachersFast(c2) : []),
+                  ...packTier3List.flatMap((pk) => pk.orig.flatMap((oc) => (oc ? getCellTeachersFast(oc) : []))),
                 ])
               );
               const touchRaw = d2 === sp.day ? [sp.day] : [sp.day, d2];
-              grid[sp.grade][sp.day][s1.slotId] = c1;
-              grid[sp.grade][d2][s2.slotId] = c2;
               const rawSnap = captureTeacherSafetySnap(affRaw, touchRaw);
               grid[sp.grade][sp.day][s1.slotId] = c2;
               grid[sp.grade][d2][s2.slotId] = c1;
+              packTier3List.forEach((pk, pIdx) => pk.slots.forEach((sl, k) => { grid[sp.grade][pk.day][sl.slotId] = packFinalSnapshots[pIdx][k]; }));
               if (isStreak6OrOver8Safe(affRaw, touchRaw, rawSnap.over8, rawSnap.streak6, rawSnap.excess)) {
                 fixedCount += beforeDaysViol - afterDaysViol;
                 fixedIssue = true;
                 break;
               }
+              revertTier3Packs();
               grid[sp.grade][sp.day][s1.slotId] = c1;
               grid[sp.grade][d2][s2.slotId] = c2;
               continue;
             }
-
-            const blk = findSingleBlocker();
-            grid[sp.grade][sp.day][s1.slotId] = c1;
-            grid[sp.grade][d2][s2.slotId] = c2;
 
             if (
               blk &&
@@ -5479,9 +5862,9 @@ export function repairScheduleViolations(
               !isBreakingTwoPeriodPmPaiFast(blk.og, blk.day, blk.oc)
             ) {
               const beforePjOg = getPjPkPenaltyForGrade(grid, blk.og);
+              const beforeOg1 = getDayLayoutBreakdown(blk.og, blk.day);
               for (const d3 of DAYS_OF_WEEK) {
                 if (fixedIssue || libOps1c > 1200) break;
-                const beforeOg1 = getDayLayoutBreakdown(blk.og, blk.day);
                 const beforeOg2 = d3 === blk.day ? null : getDayLayoutBreakdown(blk.og, d3);
                 for (const s3 of getRegSlotsCached(blk.og, d3)) {
                   if (++libOps1c > 1200) break;
@@ -5498,26 +5881,10 @@ export function repairScheduleViolations(
                   ) {
                     continue;
                   }
-                  const coords = [
-                    { grade: sp.grade, day: sp.day, slot: s1 },
-                    { grade: sp.grade, day: d2, slot: s2 },
-                    { grade: blk.og, day: blk.day, slot: blk.os },
-                    { grade: blk.og, day: d3, slot: s3 },
-                  ];
-                  const baseTotalLocal = sumLocalClashes(coords);
-                  const libAff = Array.from(
-                    new Set([
-                      ...getAllCellTeacherCodes(c1, normalizedPemCode),
-                      ...(c2 ? getAllCellTeacherCodes(c2, normalizedPemCode) : []),
-                      ...getAllCellTeacherCodes(blk.oc, normalizedPemCode),
-                      ...(c3 ? getAllCellTeacherCodes(c3, normalizedPemCode) : []),
-                    ])
-                  );
-                  const libTouch = Array.from(new Set([sp.day, d2, blk.day, d3]));
-                  const libSnap = captureTeacherSafetySnap(libAff, libTouch);
 
                   grid[sp.grade][sp.day][s1.slotId] = c2;
                   grid[sp.grade][d2][s2.slotId] = c1;
+                  packTier3List.forEach((pk, pIdx) => pk.slots.forEach((sl, k) => { grid[sp.grade][pk.day][sl.slotId] = packFinalSnapshots[pIdx][k]; }));
                   grid[blk.og][blk.day][blk.os.slotId] = c3;
                   grid[blk.og][d3][s3.slotId] = blk.oc;
 
@@ -5527,20 +5894,47 @@ export function repairScheduleViolations(
                     beforeOg2 ? [beforeOg1, beforeOg2] : [beforeOg1],
                     afterOg2 ? [afterOg1, afterOg2] : [afterOg1]
                   );
-                  const pjAfterOg = getPjPkPenaltyForGrade(grid, blk.og);
-                  const afterTotalLocal = ogNonWorsen && pjAfterOg <= beforePjOg ? sumLocalClashes(coords) : 9999;
 
-                  if (
-                    ogNonWorsen &&
-                    pjAfterOg <= beforePjOg &&
-                    afterTotalLocal <= baseTotalLocal &&
-                    isStreak6OrOver8Safe(libAff, libTouch, libSnap.over8, libSnap.streak6, libSnap.excess)
-                  ) {
-                    fixedCount += beforeDaysViol - afterDaysViol;
-                    fixedIssue = true;
-                    break;
+                  if (ogNonWorsen && getPjPkPenaltyForGrade(grid, blk.og) <= beforePjOg) {
+                    const coords = [
+                      ...tier3BaseCoords,
+                      { grade: blk.og, day: blk.day, slot: blk.os },
+                      { grade: blk.og, day: d3, slot: s3 },
+                    ];
+                    const afterTotalLocal = sumLocalClashes(coords);
+                    revertTier3Packs();
+                    grid[sp.grade][sp.day][s1.slotId] = c1;
+                    grid[sp.grade][d2][s2.slotId] = c2;
+                    grid[blk.og][blk.day][blk.os.slotId] = blk.oc;
+                    grid[blk.og][d3][s3.slotId] = c3;
+                    const baseTotalLocal = sumLocalClashes(coords);
+
+                    if (afterTotalLocal <= baseTotalLocal) {
+                      const libAff = Array.from(
+                        new Set([
+                          ...getCellTeachersFast(c1),
+                          ...(c2 ? getCellTeachersFast(c2) : []),
+                          ...packTier3List.flatMap((pk) => pk.orig.flatMap((oc) => (oc ? getCellTeachersFast(oc) : []))),
+                          ...getCellTeachersFast(blk.oc),
+                          ...(c3 ? getCellTeachersFast(c3) : []),
+                        ])
+                      );
+                      const libTouch = Array.from(new Set([sp.day, d2, blk.day, d3]));
+                      const libSnap = captureTeacherSafetySnap(libAff, libTouch);
+                      grid[sp.grade][sp.day][s1.slotId] = c2;
+                      grid[sp.grade][d2][s2.slotId] = c1;
+                      packTier3List.forEach((pk, pIdx) => pk.slots.forEach((sl, k) => { grid[sp.grade][pk.day][sl.slotId] = packFinalSnapshots[pIdx][k]; }));
+                      grid[blk.og][blk.day][blk.os.slotId] = c3;
+                      grid[blk.og][d3][s3.slotId] = blk.oc;
+                      if (isStreak6OrOver8Safe(libAff, libTouch, libSnap.over8, libSnap.streak6, libSnap.excess)) {
+                        fixedCount += beforeDaysViol - afterDaysViol;
+                        fixedIssue = true;
+                        break;
+                      }
+                    }
                   }
 
+                  revertTier3Packs();
                   grid[sp.grade][sp.day][s1.slotId] = c1;
                   grid[sp.grade][d2][s2.slotId] = c2;
                   grid[blk.og][blk.day][blk.os.slotId] = blk.oc;
@@ -5553,25 +5947,45 @@ export function repairScheduleViolations(
       }
     }
 
-    // Tier 4: 2-slot intra-grade pair swap fallback across remaining issues
+    // Tier 4: 2-slot intra-grade pair swap fallback (handles DISTINCT_CAP 1+1 <-> 2p block AND same-day pre<->post CROSS_RECESS)
     for (const sp of issues) {
       if (fixedIssue || Date.now() - phase1CStart > PHASE1C_BUDGET_MS) break;
       const reg1 = getRegSlotsCached(sp.grade, sp.day);
       const slotIdx1 = new Map<string, number>(reg1.map((s, idx) => [s.slotId, idx]));
       const candPairs1: Array<[SlotTimeInfo, SlotTimeInfo]> = [];
+      const seenPairKey = new Set<string>();
+      const pushPair = (a: SlotTimeInfo, b: SlotTimeInfo) => {
+        const k = `${a.slotId}_${b.slotId}`;
+        if (!seenPairKey.has(k)) {
+          seenPairKey.add(k);
+          candPairs1.push([a, b]);
+        }
+      };
       for (const s1 of getMoveCandidates(sp)) {
         const idx = slotIdx1.get(s1.slotId);
         if (idx === undefined) continue;
         if (idx + 1 < reg1.length && (reg1[idx + 1].endMinutes <= 585) === (s1.endMinutes <= 585)) {
-          candPairs1.push([s1, reg1[idx + 1]]);
+          pushPair(s1, reg1[idx + 1]);
         }
         if (idx - 1 >= 0 && (reg1[idx - 1].endMinutes <= 585) === (s1.endMinutes <= 585)) {
-          candPairs1.push([reg1[idx - 1], s1]);
+          pushPair(reg1[idx - 1], s1);
+        }
+      }
+      // For DISTINCT_CAP, also pair ANY two single-period movable slots on sp.day (even non-adjacent) to trade for a 2p block on d2!
+      if (sp.kind === 'DISTINCT_CAP') {
+        const singles1 = getMoveCandidates(sp).filter((s) => {
+          const c = grid[sp.grade]?.[sp.day]?.[s.slotId];
+          return c && !c.isLocked && c.subjectCode !== 'PN' && c.subjectCode !== 'PJ' && c.subjectCode !== 'PK';
+        });
+        for (let a = 0; a < singles1.length; a++) {
+          for (let b = a + 1; b < singles1.length; b++) {
+            pushPair(singles1[a], singles1[b]);
+          }
         }
       }
       let pairOps = 0;
       for (const [sa, sb] of candPairs1) {
-        if (fixedIssue || pairOps > 600 || Date.now() - phase1CStart > PHASE1C_BUDGET_MS) break;
+        if (fixedIssue || pairOps > 1400 || Date.now() - phase1CStart > PHASE1C_BUDGET_MS) break;
         const ca = grid[sp.grade]?.[sp.day]?.[sa.slotId];
         const cb = grid[sp.grade]?.[sp.day]?.[sb.slotId];
         if (!ca || !cb || ca.isLocked || cb.isLocked || ca.subjectCode === 'PN' || cb.subjectCode === 'PN') continue;
@@ -5582,38 +5996,30 @@ export function repairScheduleViolations(
         )
           continue;
         const beforeD1 = getDayLayoutBreakdown(sp.grade, sp.day);
-        for (const d2 of DAYS_OF_WEEK) {
-          if (fixedIssue || pairOps > 600 || d2 === sp.day) continue;
+        const dayOrderT4 =
+          sp.kind === 'CROSS_RECESS' || sp.kind === 'NON_CONTIG' ? [sp.day, ...DAYS_OF_WEEK.filter((d) => d !== sp.day)] : DAYS_OF_WEEK;
+        for (const d2 of dayOrderT4) {
+          if (fixedIssue || pairOps > 1400) break;
+          if (d2 === sp.day && sp.kind !== 'CROSS_RECESS' && sp.kind !== 'NON_CONTIG') continue;
           const reg2 = getRegSlotsCached(sp.grade, d2);
-          const beforeD2 = getDayLayoutBreakdown(sp.grade, d2);
+          const beforeD2 = d2 === sp.day ? null : getDayLayoutBreakdown(sp.grade, d2);
           for (let j = 0; j + 1 < reg2.length; j++) {
-            if (++pairOps > 600) break;
+            if (++pairOps > 1400) break;
             const s2a = reg2[j];
             const s2b = reg2[j + 1];
             if ((s2a.endMinutes <= 585) !== (s2b.endMinutes <= 585)) continue;
+            if (d2 === sp.day && (s2a.slotId === sa.slotId || s2a.slotId === sb.slotId || s2b.slotId === sa.slotId || s2b.slotId === sb.slotId)) {
+              continue;
+            }
             if (d2 === 'SELASA' && (s2a.slotId === 'W1' || s2b.slotId === 'W1')) continue;
             const c2a = grid[sp.grade]?.[d2]?.[s2a.slotId];
             const c2b = grid[sp.grade]?.[d2]?.[s2b.slotId];
             if (!c2a || !c2b || c2a.isLocked || c2b.isLocked || c2a.subjectCode === 'PN' || c2b.subjectCode === 'PN') continue;
             if (c2a.subjectCode === 'PJ' || c2b.subjectCode === 'PJ' || c2a.subjectCode === 'PK' || c2b.subjectCode === 'PK') continue;
-            if (isBreakingTwoPeriodPmPaiFast(sp.grade, d2, c2a) && c2a.subjectCode !== c2b.subjectCode) continue;
-
-            const coords = [
-              { grade: sp.grade, day: sp.day, slot: sa },
-              { grade: sp.grade, day: sp.day, slot: sb },
-              { grade: sp.grade, day: d2, slot: s2a },
-              { grade: sp.grade, day: d2, slot: s2b },
-            ];
-            const beforeLocal = sumLocalClashes(coords);
-            const affTs = Array.from(
-              new Set([
-                ...getAllCellTeacherCodes(ca, normalizedPemCode),
-                ...getAllCellTeacherCodes(cb, normalizedPemCode),
-                ...getAllCellTeacherCodes(c2a, normalizedPemCode),
-                ...getAllCellTeacherCodes(c2b, normalizedPemCode),
-              ])
-            );
-            const snapT4 = captureTeacherSafetySnap(affTs, [sp.day, d2]);
+            if (d2 !== sp.day && isBreakingTwoPeriodPmPaiFast(sp.grade, d2, c2a) && c2a.subjectCode !== c2b.subjectCode) continue;
+            // Ensure swapping a 2p uniform block from d2 stays contiguous if sa/sb are non-adjacent
+            const pairAdjacent1 = Math.abs((slotIdx1.get(sa.slotId) ?? 0) - (slotIdx1.get(sb.slotId) ?? 0)) === 1 && (sa.endMinutes <= 585) === (sb.endMinutes <= 585);
+            if (!pairAdjacent1 && c2a.subjectCode === c2b.subjectCode) continue;
 
             grid[sp.grade][sp.day][sa.slotId] = c2a;
             grid[sp.grade][sp.day][sb.slotId] = c2b;
@@ -5621,29 +6027,126 @@ export function repairScheduleViolations(
             grid[sp.grade][d2][s2b.slotId] = cb;
 
             const afterD1 = getDayLayoutBreakdown(sp.grade, sp.day);
-            const afterD2 = getDayLayoutBreakdown(sp.grade, d2);
-            const noNewD2 = isDayLayoutNonWorsening([beforeD2], [afterD2]);
-            const noNewCross = afterD1.crossRecess + afterD2.crossRecess <= beforeD1.crossRecess + beforeD2.crossRecess;
-            const afterLocal =
-              afterD1.total + afterD2.total < beforeD1.total + beforeD2.total && noNewD2 && noNewCross
-                ? sumLocalClashes(coords)
-                : 9999;
+            const afterD2 = d2 === sp.day ? null : getDayLayoutBreakdown(sp.grade, d2);
+            const noNewD2 = !beforeD2 || !afterD2 || isDayLayoutNonWorsening([beforeD2], [afterD2]);
+            const noNewCross =
+              afterD1.crossRecess + (afterD2?.crossRecess || 0) <= beforeD1.crossRecess + (beforeD2?.crossRecess || 0);
+            const afterTot = afterD1.total + (afterD2?.total || 0);
+            const beforeTot = beforeD1.total + (beforeD2?.total || 0);
 
-            if (
-              afterD1.total + afterD2.total < beforeD1.total + beforeD2.total &&
-              noNewD2 &&
-              noNewCross &&
-              afterLocal <= beforeLocal &&
-              isStreak6OrOver8Safe(affTs, [sp.day, d2], snapT4.over8, snapT4.streak6, snapT4.excess)
-            ) {
-              fixedCount += beforeD1.total + beforeD2.total - (afterD1.total + afterD2.total);
-              fixedIssue = true;
-              break;
+            if (afterTot < beforeTot && noNewD2 && noNewCross) {
+              const coords = [
+                { grade: sp.grade, day: sp.day, slot: sa },
+                { grade: sp.grade, day: sp.day, slot: sb },
+                { grade: sp.grade, day: d2, slot: s2a },
+                { grade: sp.grade, day: d2, slot: s2b },
+              ];
+              const afterLocal = sumLocalClashes(coords);
+              grid[sp.grade][sp.day][sa.slotId] = ca;
+              grid[sp.grade][sp.day][sb.slotId] = cb;
+              grid[sp.grade][d2][s2a.slotId] = c2a;
+              grid[sp.grade][d2][s2b.slotId] = c2b;
+              const beforeLocal = sumLocalClashes(coords);
+              if (afterLocal <= beforeLocal) {
+                const affTs = Array.from(
+                  new Set([
+                    ...getCellTeachersFast(ca),
+                    ...getCellTeachersFast(cb),
+                    ...getCellTeachersFast(c2a),
+                    ...getCellTeachersFast(c2b),
+                  ])
+                );
+                const touchT4 = d2 === sp.day ? [sp.day] : [sp.day, d2];
+                const snapT4 = captureTeacherSafetySnap(affTs, touchT4);
+                grid[sp.grade][sp.day][sa.slotId] = c2a;
+                grid[sp.grade][sp.day][sb.slotId] = c2b;
+                grid[sp.grade][d2][s2a.slotId] = ca;
+                grid[sp.grade][d2][s2b.slotId] = cb;
+                if (isStreak6OrOver8Safe(affTs, touchT4, snapT4.over8, snapT4.streak6, snapT4.excess)) {
+                  fixedCount += beforeTot - afterTot;
+                  fixedIssue = true;
+                  break;
+                }
+              }
             }
             grid[sp.grade][sp.day][sa.slotId] = ca;
             grid[sp.grade][sp.day][sb.slotId] = cb;
             grid[sp.grade][d2][s2a.slotId] = c2a;
             grid[sp.grade][d2][s2b.slotId] = c2b;
+          }
+        }
+      }
+    }
+    // Tier 5: Intra-day slide + cross-day swap (merges [W1:BC, W5:BC] or 4p BC by shifting d2's partner adjacent first)
+    for (const sp of issues) {
+      if (fixedIssue || Date.now() - phase1CStart > PHASE1C_BUDGET_MS) break;
+      const beforePj5 = getPjPkPenaltyForGrade(grid, sp.grade);
+      for (const s1 of getMoveCandidates(sp)) {
+        if (fixedIssue || Date.now() - phase1CStart > PHASE1C_BUDGET_MS) break;
+        const c1 = grid[sp.grade]?.[sp.day]?.[s1.slotId];
+        if (!c1 || c1.isLocked || c1.subjectCode === 'PN' || c1.subjectCode === 'PJ') continue;
+        const c1Sc = (c1.subjectCode || '').trim().toUpperCase();
+        const c1Cap = getRepairDailyCap(sp.grade, c1Sc);
+        if (c1.subjectCode === 'PK') continue;
+        for (const d2 of DAYS_OF_WEEK) {
+          if (fixedIssue || d2 === sp.day) continue;
+          const reg2 = getRegSlotsCached(sp.grade, d2);
+          const d2Partners = reg2.filter((s) => (grid[sp.grade]?.[d2]?.[s.slotId]?.subjectCode || '').trim().toUpperCase() === c1Sc);
+          if (d2Partners.length === 0 || d2Partners.length >= c1Cap) continue;
+          const beforeD1 = getDayLayoutBreakdown(sp.grade, sp.day);
+          const beforeD2 = getDayLayoutBreakdown(sp.grade, d2);
+          // Sub-strategy 5A: d2 has 1 partner `p` -> slide `p` into slot `s2a` adjacent to `s2b` (`s1 <-> s2b`, `p <-> s2a`)
+          if (d2Partners.length === 1) {
+            const pSlot = d2Partners[0];
+            const pCell = grid[sp.grade][d2][pSlot.slotId]!;
+            if (pCell.isLocked) continue;
+            for (let j = 0; j + 1 < reg2.length && !fixedIssue; j++) {
+              const s2a = reg2[j];
+              const s2b = reg2[j + 1];
+              if ((s2a.endMinutes <= 585) !== (s2b.endMinutes <= 585)) continue;
+              if (s2a.slotId === pSlot.slotId || s2b.slotId === pSlot.slotId) continue;
+              if (d2 === 'SELASA' && (s2a.slotId === 'W1' || s2b.slotId === 'W1')) continue;
+              for (const [toPartner, toC1] of [[s2a, s2b], [s2b, s2a]] as const) {
+                if (fixedIssue) break;
+                const cToPartner = grid[sp.grade]?.[d2]?.[toPartner.slotId];
+                const cToC1 = grid[sp.grade]?.[d2]?.[toC1.slotId];
+                if (!cToPartner || !cToC1 || cToPartner.isLocked || cToC1.isLocked) continue;
+                if (cToPartner.subjectCode === 'PN' || cToPartner.subjectCode === 'PJ' || cToPartner.subjectCode === 'PK') continue;
+                if (cToC1.subjectCode === 'PN' || cToC1.subjectCode === 'PJ' || (cToC1.subjectCode === 'PK' && !getGradePJDays(grid, sp.grade).includes(sp.day))) continue;
+                if (isBreakingTwoPeriodPmPaiFast(sp.grade, d2, cToPartner) || isBreakingTwoPeriodPmPaiFast(sp.grade, d2, cToC1)) continue;
+
+                const coords = [
+                  { grade: sp.grade, day: sp.day, slot: s1 },
+                  { grade: sp.grade, day: d2, slot: pSlot },
+                  { grade: sp.grade, day: d2, slot: toPartner },
+                  { grade: sp.grade, day: d2, slot: toC1 },
+                ];
+                const bLoc = sumLocalClashes(coords);
+                const aff = Array.from(new Set([c1, pCell, cToPartner, cToC1].flatMap((c) => getAllCellTeacherCodes(c, normalizedPemCode))));
+                const snap5 = captureTeacherSafetySnap(aff, [sp.day, d2]);
+
+                grid[sp.grade][d2][toPartner.slotId] = pCell;
+                grid[sp.grade][d2][pSlot.slotId] = cToPartner;
+                grid[sp.grade][d2][toC1.slotId] = c1;
+                grid[sp.grade][sp.day][s1.slotId] = cToC1;
+
+                const aD1 = getDayLayoutBreakdown(sp.grade, sp.day);
+                const aD2 = getDayLayoutBreakdown(sp.grade, d2);
+                const pjOk = getPjPkPenaltyForGrade(grid, sp.grade) <= beforePj5;
+                const totOk = aD1.total + aD2.total < beforeD1.total + beforeD2.total && isDayLayoutNonWorsening([beforeD2], [aD2]);
+                const aLoc = pjOk && totOk ? sumLocalClashes(coords) : 9999;
+
+                if (pjOk && totOk && aLoc <= bLoc && isStreak6OrOver8Safe(aff, [sp.day, d2], snap5.over8, snap5.streak6, snap5.excess)) {
+                  fixedCount += beforeD1.total + beforeD2.total - (aD1.total + aD2.total);
+                  fixedIssue = true;
+                  break;
+                }
+                grid[sp.grade][sp.day][s1.slotId] = c1;
+                grid[sp.grade][d2][pSlot.slotId] = pCell;
+                grid[sp.grade][d2][toPartner.slotId] = cToPartner;
+                grid[sp.grade][d2][toC1.slotId] = cToC1;
+              }
+            }
           }
         }
       }
@@ -6226,9 +6729,9 @@ export function repairScheduleViolations(
             if (!fixedPk) {
               let cycleOps = 0;
               for (const dPj of pjDays) {
-                if (fixedPk || cycleOps > 1800) break;
+                if (fixedPk || cycleOps > 2400) break;
                 for (const sPj of getRegIds(grade, dPj)) {
-                  if (fixedPk || cycleOps > 1800) break;
+                  if (fixedPk || cycleOps > 2400) break;
                   const c2 = grid[grade]?.[dPj]?.[sPj.slotId];
                   if (
                     !c2 ||
@@ -6241,13 +6744,14 @@ export function repairScheduleViolations(
                     continue;
 
                   for (const d3 of DAYS_OF_WEEK) {
-                    if (fixedPk || cycleOps > 1800) break;
-                    if (d3 === dPk || d3 === dPj) continue;
+                    if (fixedPk || cycleOps > 2400) break;
+                    if (d3 === dPj) continue;
                     const bPk = getDayLayoutBreakdown(grade, dPk);
                     const bPj = getDayLayoutBreakdown(grade, dPj);
-                    const bD3 = getDayLayoutBreakdown(grade, d3);
+                    const bD3 = d3 === dPk ? null : getDayLayoutBreakdown(grade, d3);
                     for (const s3 of getRegIds(grade, d3)) {
-                      if (++cycleOps > 1800) break;
+                      if (++cycleOps > 2400) break;
+                      if (d3 === dPk && s3.slotId === sPk.slotId) continue;
                       const c3 = grid[grade]?.[d3]?.[s3.slotId] || null;
                       if (
                         c3 &&
@@ -6264,8 +6768,9 @@ export function repairScheduleViolations(
                         { grade, day: dPj, slot: sPj },
                         { grade, day: d3, slot: s3 },
                       ];
+                      const pkTouch2 = d3 === dPk ? [dPk, dPj] : [dPk, dPj, d3];
                       const pkAff2 = Array.from(new Set([...getAllCellTeacherCodes(pkCell, normalizedPemCode), ...getAllCellTeacherCodes(c2, normalizedPemCode), ...(c3 ? getAllCellTeacherCodes(c3, normalizedPemCode) : [])]));
-                      const pkSnap2 = captureTeacherSafetySnap(pkAff2, [dPk, dPj, d3]);
+                      const pkSnap2 = captureTeacherSafetySnap(pkAff2, pkTouch2);
                       const beforeLoc = sumLocalClashes(coords);
                       grid[grade][dPj][sPj.slotId] = pkCell;
                       grid[grade][d3][s3.slotId] = c2;
@@ -6273,9 +6778,11 @@ export function repairScheduleViolations(
 
                       const aPk = getDayLayoutBreakdown(grade, dPk);
                       const aPj = getDayLayoutBreakdown(grade, dPj);
-                      const aD3 = getDayLayoutBreakdown(grade, d3);
-                      const clean = isDayLayoutNonWorsening([bPk, bPj, bD3], [aPk, aPj, aD3]);
-                      if (clean && sumLocalClashes(coords) <= beforeLoc && isStreak6OrOver8Safe(pkAff2, [dPk, dPj, d3], pkSnap2.over8, pkSnap2.streak6, pkSnap2.excess, allowTempStreak6Pk)) {
+                      const aD3 = d3 === dPk ? null : getDayLayoutBreakdown(grade, d3);
+                      const beforeBList = bD3 ? [bPk, bPj, bD3] : [bPk, bPj];
+                      const afterAList = aD3 ? [aPk, aPj, aD3] : [aPk, aPj];
+                      const clean = isDayLayoutNonWorsening(beforeBList, afterAList);
+                      if (clean && sumLocalClashes(coords) <= beforeLoc && isStreak6OrOver8Safe(pkAff2, pkTouch2, pkSnap2.over8, pkSnap2.streak6, pkSnap2.excess, allowTempStreak6Pk)) {
                         fixedCount++;
                         fixedPk = true;
                         break;
@@ -6449,6 +6956,54 @@ export function repairScheduleViolations(
                       grid[blk.og][d3][s3.slotId] = c3;
                     }
                   }
+                }
+              }
+            }
+
+            // Fallback: Relocate one of `grade`'s PJ periods (keeping W1/W2 & >=1-day gap) onto `dPk` so PK is on a PJ day!
+            if (!fixedPk && pjDays.length <= 2) {
+              for (const dPjSrc of pjDays) {
+                if (fixedPk) break;
+                const regPjSrc = getRegIds(grade, dPjSrc);
+                const sPjSrc = regPjSrc.find((s) => (grid[grade]?.[dPjSrc]?.[s.slotId]?.subjectCode || '').toUpperCase() === 'PJ');
+                const pjCellSrc = sPjSrc ? grid[grade]?.[dPjSrc]?.[sPjSrc.slotId] : null;
+                if (!sPjSrc || !pjCellSrc) continue;
+                const bSrc = getDayLayoutBreakdown(grade, dPjSrc);
+                const bPkDay = getDayLayoutBreakdown(grade, dPk);
+                const regPkW = getRegIds(grade, dPk).filter((s) => s.slotId === 'W1' || s.slotId === 'W2');
+                for (const sTarget of regPkW) {
+                  if (fixedPk) break;
+                  if (dPk === 'SELASA' && sTarget.slotId === 'W1') continue;
+                  const occTarget = grid[grade]?.[dPk]?.[sTarget.slotId] || null;
+                  if (
+                    occTarget &&
+                    (occTarget.isLocked ||
+                      occTarget.subjectCode === 'PN' ||
+                      occTarget.subjectCode === 'PJ' ||
+                      occTarget.subjectCode === 'PK' ||
+                      isBreakingTwoPeriodPmPaiFast(grade, dPk, occTarget))
+                  )
+                    continue;
+                  const coordsPj = [
+                    { grade, day: dPjSrc, slot: sPjSrc },
+                    { grade, day: dPk, slot: sTarget },
+                  ];
+                  const pjAff = Array.from(new Set([...getAllCellTeacherCodes(pjCellSrc, normalizedPemCode), ...(occTarget ? getAllCellTeacherCodes(occTarget, normalizedPemCode) : [])]));
+                  const pjSnap = captureTeacherSafetySnap(pjAff, [dPjSrc, dPk]);
+                  const bLoc = sumLocalClashes(coordsPj);
+                  grid[grade][dPjSrc][sPjSrc.slotId] = occTarget;
+                  grid[grade][dPk][sTarget.slotId] = pjCellSrc;
+                  const cleanPj =
+                    !isPjPlacementInvalid(grid, grade, dPk, sTarget.slotId, pjCellSrc) &&
+                    getPjPkPenaltyForGrade(grid, grade) === 0 &&
+                    isDayLayoutNonWorsening([bSrc, bPkDay], [getDayLayoutBreakdown(grade, dPjSrc), getDayLayoutBreakdown(grade, dPk)]);
+                  if (cleanPj && sumLocalClashes(coordsPj) <= bLoc && isStreak6OrOver8Safe(pjAff, [dPjSrc, dPk], pjSnap.over8, pjSnap.streak6, pjSnap.excess, allowTempStreak6Pk)) {
+                    fixedCount++;
+                    fixedPk = true;
+                    break;
+                  }
+                  grid[grade][dPjSrc][sPjSrc.slotId] = pjCellSrc;
+                  grid[grade][dPk][sTarget.slotId] = occTarget;
                 }
               }
             }
@@ -7222,6 +7777,60 @@ export function repairScheduleViolations(
     }
   }
 
+  // Post-1E Cleanup: Re-run lightweight Phase 1C (Tiers 0, 1, 3) if 1D/1E left any same-day layout/cap split
+  {
+    const post1CStart = Date.now();
+    for (let pass = 0; pass < 10; pass++) {
+      if (Date.now() - post1CStart > 350) break;
+      const issues = getSameDaySubjectViolationsFast(grid, academicYear);
+      if (issues.length === 0) break;
+      let fixedPost = false;
+      for (const sp of issues) {
+        if (fixedPost || Date.now() - post1CStart > 350) break;
+        const beforePj = getPjPkPenaltyForGrade(grid, sp.grade);
+        const cands = sp.kind === 'CROSS_RECESS' ? (sp.postSlots.length <= sp.preSlots.length ? [...sp.postSlots, ...sp.preSlots] : [...sp.preSlots, ...sp.postSlots]) : sp.slots;
+        for (const s1 of cands) {
+          if (fixedPost) break;
+          const c1 = grid[sp.grade]?.[sp.day]?.[s1.slotId];
+          if (!c1 || c1.isLocked || c1.subjectCode === 'PN' || c1.subjectCode === 'PJ' || c1.subjectCode === 'PK') continue;
+          const c1Sc = (c1.subjectCode || '').trim().toUpperCase();
+          for (const d2 of DAYS_OF_WEEK) {
+            if (fixedPost) break;
+            if (d2 !== sp.day && isBreakingTwoPeriodPmPaiFast(sp.grade, sp.day, c1)) continue;
+            const beforeD1 = getDayLayoutBreakdown(sp.grade, sp.day);
+            const beforeD2 = d2 === sp.day ? null : getDayLayoutBreakdown(sp.grade, d2);
+            const beforeTot = beforeD1.total + (beforeD2?.total || 0);
+            for (const s2 of getRegSlotsCached(sp.grade, d2)) {
+              if (d2 === sp.day && s2.slotId === s1.slotId) continue;
+              if (d2 === 'SELASA' && s2.slotId === 'W1') continue;
+              const c2 = grid[sp.grade]?.[d2]?.[s2.slotId] || null;
+              if (c2 && (c2.isLocked || c2.subjectCode === 'PN' || c2.subjectCode === 'PJ' || (c2.subjectCode === 'PK' && d2 !== sp.day))) continue;
+              if (d2 !== sp.day && c2 && isBreakingTwoPeriodPmPaiFast(sp.grade, d2, c2)) continue;
+              const bLoc = sumLocalClashes([{ grade: sp.grade, day: sp.day, slot: s1 }, { grade: sp.grade, day: d2, slot: s2 }]);
+              const aff = Array.from(new Set([...getAllCellTeacherCodes(c1, normalizedPemCode), ...(c2 ? getAllCellTeacherCodes(c2, normalizedPemCode) : [])]));
+              const tDays = d2 === sp.day ? [sp.day] : [sp.day, d2];
+              const snap = captureTeacherSafetySnap(aff, tDays);
+              grid[sp.grade][sp.day][s1.slotId] = c2;
+              grid[sp.grade][d2][s2.slotId] = c1;
+              const aD1 = getDayLayoutBreakdown(sp.grade, sp.day);
+              const aD2 = d2 === sp.day ? null : getDayLayoutBreakdown(sp.grade, d2);
+              const okD2 = !beforeD2 || !aD2 || isDayLayoutNonWorsening([beforeD2], [aD2]);
+              const pjOk = getPjPkPenaltyForGrade(grid, sp.grade) <= beforePj;
+              if (aD1.total + (aD2?.total || 0) < beforeTot && okD2 && pjOk && sumLocalClashes([{ grade: sp.grade, day: sp.day, slot: s1 }, { grade: sp.grade, day: d2, slot: s2 }]) <= bLoc && isStreak6OrOver8Safe(aff, tDays, snap.over8, snap.streak6, snap.excess)) {
+                fixedCount += beforeTot - (aD1.total + (aD2?.total || 0));
+                fixedPost = true;
+                break;
+              }
+              grid[sp.grade][sp.day][s1.slotId] = c1;
+              grid[sp.grade][d2][s2.slotId] = c2;
+            }
+          }
+        }
+      }
+      if (!fixedPost) break;
+    }
+  }
+
   // Phase 2: Fast Consecutive Streak & Daily Over-8 Elimination (preserves 0 clashes, 0 empty, PJ rules, PM/PAI 2p blocks & clean layout)
   const phase2Start = Date.now();
   const PHASE2_BUDGET_MS = 1050;
@@ -7232,31 +7841,26 @@ export function repairScheduleViolations(
     targetDay: DayOfWeek,
     targetSlot: SlotTimeInfo
   ): boolean => {
-    for (let g = 1; g <= 6; g++) {
-      if (g === targetGrade) continue;
-      for (const s of getAllActiveSlotsCached(g, targetDay)) {
-        if (Math.max(s.startMinutes, targetSlot.startMinutes) >= Math.min(s.endMinutes, targetSlot.endMinutes))
-          continue;
-        const c = grid[g]?.[targetDay]?.[s.slotId];
-        if (!c || c.subjectCode === 'PN') continue;
-        const oTeachers = getAllCellTeacherCodes(c, normalizedPemCode);
-        if (teachers.some((t) => oTeachers.includes(t))) return true;
-      }
+    for (const { og, os } of getOverlappingSlotsCached(targetGrade, targetDay, targetSlot)) {
+      const c = grid[og]?.[targetDay]?.[os.slotId];
+      if (!c || c.subjectCode === 'PN') continue;
+      const oTeachers = getCellTeachersFast(c);
+      if (teachers.some((t) => oTeachers.includes(t))) return true;
     }
     return false;
   };
 
-  let softPolishStartMs: number | null = null;
   for (let pass = 0; pass < 36; pass++) {
     const curVal = validateTimetable(grid, academicYear, normalizedPemCode);
     const curAud = auditScheduleWorkload(grid, [], academicYear, normalizedPemCode);
     const only6PlusMode = curVal.consecutive6PlusCount > 0 || curAud.teachersOver8 > 0;
+    const hasConsec5Only = curVal.consecutive5OnlyCount > 0;
     const heavyBalanceViolations = Object.values(curAud.teachers).filter(
       (tSum) => getTeacherBalanceDeficit(tSum.weeklyTotal, tSum.daily) > 1e-6
     ).length;
     const hasMandatoryIssues =
-      only6PlusMode || curAud.teachersExceedingOver7Limit > 0 || heavyBalanceViolations > 0;
-    const effectivePhase2Budget = only6PlusMode ? 1500 : PHASE2_BUDGET_MS;
+      only6PlusMode || hasConsec5Only || curAud.teachersExceedingOver7Limit > 0 || heavyBalanceViolations > 0;
+    const effectivePhase2Budget = only6PlusMode ? 1900 : hasConsec5Only || heavyBalanceViolations > 0 ? 1700 : PHASE2_BUDGET_MS;
     if (Date.now() - phase2Start > effectivePhase2Budget) break;
     if (
       curVal.consecutive5PlusCount === 0 &&
@@ -7266,16 +7870,12 @@ export function repairScheduleViolations(
     ) {
       break;
     }
-    if (!hasMandatoryIssues) {
-      if (softPolishStartMs === null) softPolishStartMs = Date.now();
-      if (Date.now() - softPolishStartMs > 280) break;
-    }
 
     const flaggedTeachers = new Set<string>();
     const flaggedTeacherDays = new Set<string>();
-    if (!hasMandatoryIssues || only6PlusMode) {
+    if (hasConsec5Only || !hasMandatoryIssues || only6PlusMode) {
       curVal.consecutive5PlusViolations.forEach((msg) => {
-        if (only6PlusMode && !msg.includes('Melebihi 5') && !msg.includes('Melebihi had maks 5')) return;
+        if (only6PlusMode && !hasConsec5Only && !msg.includes('Melebihi 5') && !msg.includes('Melebihi had maks 5')) return;
         const m = msg.match(/^Guru\s+([^\s(]+)\s+\((ISNIN|SELASA|RABU|KHAMIS|JUMAAT)/i);
         if (m?.[1]) {
           const tU = m[1].trim().toUpperCase();
@@ -7358,8 +7958,8 @@ export function repairScheduleViolations(
 
     let improved = false;
 
-    // 2.0: Fixed-Target Klinik Anchor Swap (T2..T6: ISNIN W11 <-> SELASA W11 <-> JUMAAT W8) to break >=6 streaks or reduce over-load
-    if (only6PlusMode || heavyBalanceViolations > 0) {
+    // 2.0: Fixed-Target Klinik Anchor Swap (T2..T6: ISNIN W11 <-> SELASA W11 <-> JUMAAT W8) to break >=5/6 streaks or reduce over-load
+    if (only6PlusMode || hasConsec5Only || heavyBalanceViolations > 0) {
       const klinikAnchors: Array<{ day: DayOfWeek; slotId: string }> = [
         { day: 'ISNIN', slotId: 'W11' },
         { day: 'SELASA', slotId: 'W11' },
@@ -7398,7 +7998,7 @@ export function repairScheduleViolations(
                 const d2Delta = !isAfter ? 0 : (tASet.has(t) ? 1 : 0) - (tBSet.has(t) ? 1 : 0);
                 const stA = getTeacherHalfDayStreaks(t, tA.day);
                 const stB = getTeacherHalfDayStreaks(t, tB.day);
-                const sp = (v: number) => (v >= 6 ? 100_000 + v * 1000 : v === 5 ? 900 : 0);
+                const sp = (v: number) => (v >= 6 ? 100_000 + v * 1000 : v === 5 ? 25_000 : 0);
                 return acc + sp(stA.pre) + sp(stA.post) + sp(stB.pre) + sp(stB.post) + calcLoadPenalty(t, d1Delta, tA.day, d2Delta, tB.day);
               }, 0);
             const bSc = evalKli(false);
@@ -7420,16 +8020,55 @@ export function repairScheduleViolations(
       }
     }
 
+    const isPmPaiCode = (raw: string | undefined): boolean => {
+      const u = (raw || '').trim().toUpperCase();
+      return u === 'PM/PAI' || u === 'PM' || u === 'PAI';
+    };
+    const isBreakingTwoPeriodPmPai = (g: number, d: DayOfWeek, cell: TimetableCell | null | undefined): boolean => {
+      if (!cell || !isPmPaiCode(cell.subjectCode)) return false;
+      let cnt = 0;
+      for (const rs of getRegSlotsCached(g, d)) {
+        if (isPmPaiCode(grid[g]?.[d]?.[rs.slotId]?.subjectCode)) cnt++;
+      }
+      return cnt >= 2;
+    };
+    const protectedFiveCache = new Map<string, boolean>();
+    const isProtectedFivePeriodBlock = (g: number, d: DayOfWeek, cell: TimetableCell | null | undefined): boolean => {
+      if (!cell) return false;
+      const sc = (cell.subjectCode || '').trim().toUpperCase();
+      const norm = sc === 'PM' || sc === 'PAI' || sc === 'PM/PAI' ? 'PM/PAI' : sc;
+      if (norm !== 'PM/PAI' && norm !== 'BI' && norm !== 'SN' && norm !== 'AM') return false;
+      const key = `${g}_${d}_${norm}`;
+      const cached = protectedFiveCache.get(key);
+      if (cached !== undefined) return cached;
+      let onDay = 0;
+      let weeklyTotal = 0;
+      for (const wd of DAYS_OF_WEEK) {
+        for (const rs of getRegSlotsCached(g, wd)) {
+          const rsc = (grid[g]?.[wd]?.[rs.slotId]?.subjectCode || '').trim().toUpperCase();
+          const rNorm = rsc === 'PM' || rsc === 'PAI' || rsc === 'PM/PAI' ? 'PM/PAI' : rsc;
+          if (rNorm === norm) {
+            weeklyTotal++;
+            if (wd === d) onDay++;
+          }
+        }
+      }
+      const res = weeklyTotal === 5 && (onDay === 2 || onDay === 3);
+      protectedFiveCache.set(key, res);
+      return res;
+    };
+
     for (let grade = 1; grade <= 6 && !improved; grade++) {
       const beforePj = getPjPkPenaltyForGrade(grid, grade);
       for (const d1 of DAYS_OF_WEEK) {
         if (improved || Date.now() - phase2Start > effectivePhase2Budget) break;
         const slots1 = getRegSlotsCached(grade, d1);
+        const beforeD1Breakdown = getDayLayoutBreakdown(grade, d1);
         for (const s1 of slots1) {
           if (improved || Date.now() - phase2Start > effectivePhase2Budget) break;
           const c1 = grid[grade]?.[d1]?.[s1.slotId];
           if (!c1 || c1.isLocked || c1.subjectCode === 'PN') continue;
-          const c1Teachers = getAllCellTeacherCodes(c1, normalizedPemCode);
+          const c1Teachers = getCellTeachersFast(c1);
           if (!c1Teachers.some((t) => flaggedTeacherDays.has(`${t}_${d1}`))) continue;
 
           const d2List1 = [...DAYS_OF_WEEK].sort((a, b) => {
@@ -7442,44 +8081,10 @@ export function repairScheduleViolations(
           for (const d2 of d2List1) {
             if (improved || Date.now() - phase2Start > effectivePhase2Budget) break;
             const slots2 = getRegSlotsCached(grade, d2);
-            const beforeDaysViol =
-              countDaySubjectLayoutViolations(grade, d1) +
-              (d1 === d2 ? 0 : countDaySubjectLayoutViolations(grade, d2));
-            const isPmPaiCode = (raw: string | undefined): boolean => {
-              const u = (raw || '').trim().toUpperCase();
-              return u === 'PM/PAI' || u === 'PM' || u === 'PAI';
-            };
-            const isBreakingTwoPeriodPmPai = (g: number, d: DayOfWeek, cell: TimetableCell | null | undefined): boolean => {
-              if (!cell || !isPmPaiCode(cell.subjectCode)) return false;
-              let cnt = 0;
-              for (const rs of getRegSlotsCached(g, d)) {
-                if (isPmPaiCode(grid[g]?.[d]?.[rs.slotId]?.subjectCode)) cnt++;
-              }
-              return cnt >= 2;
-            };
-            const isProtectedFivePeriodBlock = (g: number, d: DayOfWeek, cell: TimetableCell | null | undefined): boolean => {
-              if (!cell) return false;
-              const sc = (cell.subjectCode || '').trim().toUpperCase();
-              const norm = sc === 'PM' || sc === 'PAI' || sc === 'PM/PAI' ? 'PM/PAI' : sc;
-              if (norm !== 'PM/PAI' && norm !== 'BI' && norm !== 'SN' && norm !== 'AM') return false;
-              let onDay = 0;
-              let weeklyTotal = 0;
-              for (const wd of DAYS_OF_WEEK) {
-                for (const rs of getRegSlotsCached(g, wd)) {
-                  const rsc = (grid[g]?.[wd]?.[rs.slotId]?.subjectCode || '').trim().toUpperCase();
-                  const rNorm = rsc === 'PM' || rsc === 'PAI' || rsc === 'PM/PAI' ? 'PM/PAI' : rsc;
-                  if (rNorm === norm) {
-                    weeklyTotal++;
-                    if (wd === d) onDay++;
-                  }
-                }
-              }
-              return weeklyTotal === 5 && (onDay === 2 || onDay === 3);
-            };
             const beforeP2Breakdowns =
               d1 === d2
-                ? [getDayLayoutBreakdown(grade, d1)]
-                : [getDayLayoutBreakdown(grade, d1), getDayLayoutBreakdown(grade, d2)];
+                ? [beforeD1Breakdown]
+                : [beforeD1Breakdown, getDayLayoutBreakdown(grade, d2)];
             for (const s2 of slots2) {
               if (d1 === d2 && s1.slotId === s2.slotId) continue;
               const c2 = grid[grade]?.[d2]?.[s2.slotId];
@@ -7495,16 +8100,11 @@ export function repairScheduleViolations(
                 continue;
               }
 
-              const c2Teachers = getAllCellTeacherCodes(c2, normalizedPemCode);
+              const c2Teachers = getCellTeachersFast(c2);
               if (curVal.clashCount === 0) {
                 if (isTeacherConflictingAtSlot(c1Teachers, grade, d2, s2)) continue;
                 if (isTeacherConflictingAtSlot(c2Teachers, grade, d1, s1)) continue;
               }
-
-              const beforeLocal = sumLocalClashes([
-                { grade, day: d1, slot: s1 },
-                { grade, day: d2, slot: s2 },
-              ]);
 
               const affectedTeachers = Array.from(new Set([...c1Teachers, ...c2Teachers]));
               const c1Set = new Set(c1Teachers);
@@ -7519,12 +8119,6 @@ export function repairScheduleViolations(
               if (d1 !== d2 && !only6PlusMode && curVal.consecutive5PlusCount === 0 && afterLoadPen >= beforeLoadPen) {
                 continue;
               }
-              const beforeScore = affectedTeachers.reduce((acc, t) => {
-                const st1 = getTeacherHalfDayStreaks(t, d1);
-                const st2 = d2 === d1 ? { pre: 0, post: 0 } : getTeacherHalfDayStreaks(t, d2);
-                const pen = (v: number) => (v >= 6 ? 100_000 + v * 1000 : v === 5 ? 900 : 0);
-                return acc + pen(st1.pre) + pen(st1.post) + pen(st2.pre) + pen(st2.post);
-              }, beforeLoadPen);
 
               grid[grade][d1][s1.slotId] = c2;
               grid[grade][d2][s2.slotId] = c1;
@@ -7533,41 +8127,46 @@ export function repairScheduleViolations(
                 d1 === d2
                   ? [getDayLayoutBreakdown(grade, d1)]
                   : [getDayLayoutBreakdown(grade, d1), getDayLayoutBreakdown(grade, d2)];
-              const pjAfter = getPjPkPenaltyForGrade(grid, grade);
-              if (!isDayLayoutNonWorsening(beforeP2Breakdowns, afterP2Breakdowns) || pjAfter > beforePj) {
+              if (!isDayLayoutNonWorsening(beforeP2Breakdowns, afterP2Breakdowns) || getPjPkPenaltyForGrade(grid, grade) > beforePj) {
                 grid[grade][d1][s1.slotId] = c1;
                 grid[grade][d2][s2.slotId] = c2;
                 continue;
               }
 
-              const afterLocal = sumLocalClashes([
-                { grade, day: d1, slot: s1 },
-                { grade, day: d2, slot: s2 },
-              ]);
-              if (afterLocal > beforeLocal) {
+              if (curVal.clashCount > 0) {
+                const coordsP2 = [{ grade, day: d1, slot: s1 }, { grade, day: d2, slot: s2 }];
+                const afterLocal = sumLocalClashes(coordsP2);
                 grid[grade][d1][s1.slotId] = c1;
                 grid[grade][d2][s2.slotId] = c2;
-                continue;
+                if (afterLocal > sumLocalClashes(coordsP2)) continue;
+                grid[grade][d1][s1.slotId] = c2;
+                grid[grade][d2][s2.slotId] = c1;
               }
 
+              const penP2 = (v: number) => (v >= 6 ? 100_000 + v * 1000 : v === 5 ? 25_000 : 0);
               const afterScore = affectedTeachers.reduce((acc, t) => {
                 const st1 = getTeacherHalfDayStreaks(t, d1);
                 const st2 = d2 === d1 ? { pre: 0, post: 0 } : getTeacherHalfDayStreaks(t, d2);
-                const pen = (v: number) => (v >= 6 ? 100_000 + v * 1000 : v === 5 ? 900 : 0);
                 const d1Delta = d1 === d2 ? 0 : (c2Set.has(t) ? 1 : 0) - (c1Set.has(t) ? 1 : 0);
                 const d2Delta = d1 === d2 ? 0 : (c1Set.has(t) ? 1 : 0) - (c2Set.has(t) ? 1 : 0);
-                return acc + pen(st1.pre) + pen(st1.post) + pen(st2.pre) + pen(st2.post) + calcLoadPenalty(t, d1Delta, d1, d2Delta, d2);
+                return acc + penP2(st1.pre) + penP2(st1.post) + penP2(st2.pre) + penP2(st2.post) + calcLoadPenalty(t, d1Delta, d1, d2Delta, d2);
               }, 0);
 
-              if (afterScore >= beforeScore) {
-                grid[grade][d1][s1.slotId] = c1;
-                grid[grade][d2][s2.slotId] = c2;
-                continue;
-              }
+              grid[grade][d1][s1.slotId] = c1;
+              grid[grade][d2][s2.slotId] = c2;
+              const beforeScore = affectedTeachers.reduce((acc, t) => {
+                const st1 = getTeacherHalfDayStreaks(t, d1);
+                const st2 = d2 === d1 ? { pre: 0, post: 0 } : getTeacherHalfDayStreaks(t, d2);
+                return acc + penP2(st1.pre) + penP2(st1.post) + penP2(st2.pre) + penP2(st2.post);
+              }, beforeLoadPen);
 
-              fixedCount++;
-              improved = true;
-              break;
+              if (afterScore < beforeScore) {
+                grid[grade][d1][s1.slotId] = c2;
+                grid[grade][d2][s2.slotId] = c1;
+                fixedCount++;
+                improved = true;
+                break;
+              }
             }
           }
         }
@@ -7679,7 +8278,7 @@ export function repairScheduleViolations(
                   const beforeSc = affected.reduce((acc, t) => {
                     const st1 = getTeacherHalfDayStreaks(t, d1);
                     const st2 = d2 === d1 ? { pre: 0, post: 0 } : getTeacherHalfDayStreaks(t, d2);
-                    const pen = (v: number) => (v >= 6 ? 100_000 + v * 1000 : v === 5 ? 900 : 0);
+                    const pen = (v: number) => (v >= 6 ? 100_000 + v * 1000 : v === 5 ? 25_000 : 0);
                     return acc + pen(st1.pre) + pen(st1.post) + pen(st2.pre) + pen(st2.post) + calcLoadPenalty(t, 0, d1, 0, d2);
                   }, 0);
 
@@ -7719,7 +8318,7 @@ export function repairScheduleViolations(
                   const afterSc = affected.reduce((acc, t) => {
                     const st1 = getTeacherHalfDayStreaks(t, d1);
                     const st2 = d2 === d1 ? { pre: 0, post: 0 } : getTeacherHalfDayStreaks(t, d2);
-                    const pen = (v: number) => (v >= 6 ? 100_000 + v * 1000 : v === 5 ? 900 : 0);
+                    const pen = (v: number) => (v >= 6 ? 100_000 + v * 1000 : v === 5 ? 25_000 : 0);
                     const d1Delta = d1 === d2 ? 0 : (c2CountMap.get(t) || 0) - (c1CountMap.get(t) || 0);
                     const d2Delta = d1 === d2 ? 0 : (c1CountMap.get(t) || 0) - (c2CountMap.get(t) || 0);
                     return acc + pen(st1.pre) + pen(st1.post) + pen(st2.pre) + pen(st2.post) + calcLoadPenalty(t, d1Delta, d1, d2Delta, d2);
@@ -7747,7 +8346,7 @@ export function repairScheduleViolations(
     }
 
     // Fast 2-hop same-grade cycle [c1@(d1,s1)->(d2,s2), c2@(d2,s2)->(d3,s3), c3@(d3,s3)->(d1,s1)]
-    if (!improved && (only6PlusMode || heavyBalanceViolations > 0) && Date.now() - phase2Start <= effectivePhase2Budget) {
+    if (!improved && (only6PlusMode || hasConsec5Only || heavyBalanceViolations > 0) && Date.now() - phase2Start <= effectivePhase2Budget) {
       for (let grade = 1; grade <= 6 && !improved; grade++) {
         let gradeOps = 0;
         const beforePj = getPjPkPenaltyForGrade(grid, grade);
@@ -7774,12 +8373,12 @@ export function repairScheduleViolations(
         }
 
         for (const d1 of DAYS_OF_WEEK) {
-          if (improved || gradeOps >= 1200 || Date.now() - phase2Start > effectivePhase2Budget) break;
+          if (improved || Date.now() - phase2Start > effectivePhase2Budget) break;
           for (const s1 of gradeDaySlots[d1]) {
-            if (improved || gradeOps >= 1200) break;
+            if (improved || Date.now() - phase2Start > effectivePhase2Budget) break;
             let slotOps = 0;
             const c1 = grid[grade]?.[d1]?.[s1.slotId];
-            if (!c1 || c1.isLocked || c1.subjectCode === 'PN' || c1.subjectCode === 'PJ' || c1.subjectCode === 'PK')
+            if (!c1 || c1.isLocked || c1.subjectCode === 'PN' || c1.subjectCode === 'PJ')
               continue;
             const c1Sc = c1.subjectCode.trim().toUpperCase();
             const isPmPaiCell = (raw: string | undefined) => {
@@ -7790,34 +8389,37 @@ export function repairScheduleViolations(
             const c1Teachers = getAllCellTeacherCodes(c1, normalizedPemCode);
             const flaggedC1T = c1Teachers.filter((t) => {
               if (!flaggedTeacherDays.has(`${t}_${d1}`)) return false;
-              if (only6PlusMode) return true;
+              if (only6PlusMode || hasConsec5Only) return true;
               const wt = baseWeeklyTotal[t] || 0;
               return wt >= 24;
             });
             if (flaggedC1T.length === 0) continue;
 
             const maxC1Daily = getRepairDailyCap(grade, c1Sc);
-            const candidateD2 = DAYS_OF_WEEK.filter((d2) => {
-              if (d2 === d1 || (daySubCounts[d2][c1Sc] || 0) >= maxC1Daily) return false;
-              if (only6PlusMode) return true;
-              return flaggedC1T.some((t) => {
-                const targetF = Math.floor((baseWeeklyTotal[t] || 0) / 5);
-                return (baseDaily[t]?.[d2] || 0) < targetF + 0.5;
-              });
-            }).sort((a, b) => {
-              const minA = Math.min(...flaggedC1T.map((t) => baseDaily[t]?.[a] || 0));
-              const minB = Math.min(...flaggedC1T.map((t) => baseDaily[t]?.[b] || 0));
-              return minA - minB;
-            });
+            const candidateD2 = [
+              ...(only6PlusMode || hasConsec5Only ? [d1] : []),
+              ...DAYS_OF_WEEK.filter((d2) => {
+                if (d2 === d1 || (daySubCounts[d2][c1Sc] || 0) >= maxC1Daily) return false;
+                if (only6PlusMode || hasConsec5Only) return true;
+                return flaggedC1T.some((t) => {
+                  const targetF = Math.floor((baseWeeklyTotal[t] || 0) / 5);
+                  return (baseDaily[t]?.[d2] || 0) < targetF + 0.5;
+                });
+              }).sort((a, b) => {
+                const minA = Math.min(...flaggedC1T.map((t) => baseDaily[t]?.[a] || 0));
+                const minB = Math.min(...flaggedC1T.map((t) => baseDaily[t]?.[b] || 0));
+                return minA - minB;
+              }),
+            ];
 
             for (const d2 of candidateD2) {
-              if (improved || slotOps >= 350 || gradeOps >= 1200) break;
+              if (improved || slotOps >= 600) break;
               const c1CountOnD2 = daySubCounts[d2][c1Sc] || 0;
               for (let idx2 = 0; idx2 < gradeDaySlots[d2].length; idx2++) {
-                if (improved || slotOps >= 350 || gradeOps >= 1200) break;
+                if (improved || slotOps >= 600) break;
                 const s2 = gradeDaySlots[d2][idx2];
                 const c2 = grid[grade]?.[d2]?.[s2.slotId];
-                if (!c2 || c2.isLocked || c2.subjectCode === 'PN' || c2.subjectCode === 'PJ' || c2.subjectCode === 'PK')
+                if (!c2 || c2.isLocked || c2.subjectCode === 'PN' || c2.subjectCode === 'PJ')
                   continue;
                 const c2Sc = c2.subjectCode.trim().toUpperCase();
                 if (c2Sc === c1Sc) continue;
@@ -7834,29 +8436,27 @@ export function repairScheduleViolations(
                     (grid[grade]?.[d2]?.[gradeDaySlots[d2][idx2 + 1].slotId]?.subjectCode || '').trim().toUpperCase() === c1Sc;
                   if (!prevOk && !nextOk) continue;
                 }
-                const c2Teachers = getAllCellTeacherCodes(c2, normalizedPemCode);
+                const c2Teachers = getCellTeachersFast(c2);
                 if (c2Teachers.some((t) => flaggedC1T.includes(t))) continue;
                 if (curVal.clashCount === 0 && isTeacherConflictingAtSlot(c1Teachers, grade, d2, s2)) continue;
 
                 const maxC2Daily = getRepairDailyCap(grade, c2Sc);
-                const d3Order: DayOfWeek[] = [d1, ...DAYS_OF_WEEK.filter((d) => d !== d1 && d !== d2)];
+                const d3Order: DayOfWeek[] = [d1, ...DAYS_OF_WEEK.filter((d) => d !== d1 && d !== d2), ...(d2 !== d1 ? [d2] : [])];
                 for (const d3 of d3Order) {
-                  if (improved || slotOps >= 500 || gradeOps >= 3000) break;
-                  if (d3 !== d1 && (daySubCounts[d3][c2Sc] || 0) >= maxC2Daily) continue;
-                  if (d3 === d1 && (daySubCounts[d1][c2Sc] || 0) >= maxC2Daily) continue;
+                  if (improved || slotOps >= 600) break;
+                  if (d3 !== d2 && (daySubCounts[d3][c2Sc] || 0) >= maxC2Daily) continue;
                   for (const s3 of gradeDaySlots[d3]) {
                     slotOps++;
-                    gradeOps++;
-                    if (slotOps > 500 || gradeOps > 3000) break;
+                    if (slotOps > 600) break;
                     if (d3 === d1 && s3.slotId === s1.slotId) continue;
                     const c3 = grid[grade]?.[d3]?.[s3.slotId];
-                    if (!c3 || c3.isLocked || c3.subjectCode === 'PN' || c3.subjectCode === 'PJ' || c3.subjectCode === 'PK')
+                    if (!c3 || c3.isLocked || c3.subjectCode === 'PN' || c3.subjectCode === 'PJ')
                       continue;
                     const c3Sc = c3.subjectCode.trim().toUpperCase();
                     if (c3Sc === c1Sc || c3Sc === c2Sc) continue;
                     if (d3 !== d1 && isPmPaiCell(c3Sc) && (daySubCounts[d3][c3Sc] || 0) >= 2) continue;
                     if (d3 !== d1 && (daySubCounts[d1][c3Sc] || 0) >= getRepairDailyCap(grade, c3Sc)) continue;
-                    const c3Teachers = getAllCellTeacherCodes(c3, normalizedPemCode);
+                    const c3Teachers = getCellTeachersFast(c3);
                     if (curVal.clashCount === 0) {
                       if (isTeacherConflictingAtSlot(c2Teachers, grade, d3, s3)) continue;
                       if (isTeacherConflictingAtSlot(c3Teachers, grade, d1, s1)) continue;
@@ -7864,12 +8464,6 @@ export function repairScheduleViolations(
 
                     const daySet = Array.from(new Set([d1, d2, d3]));
                     const beforeBreakdowns = daySet.map((d) => getDayLayoutBreakdown(grade, d));
-                    const coords = [
-                      { grade, day: d1, slot: s1 },
-                      { grade, day: d2, slot: s2 },
-                      { grade, day: d3, slot: s3 },
-                    ];
-                    const beforeLocal = sumLocalClashes(coords);
 
                     grid[grade][d2][s2.slotId] = c1;
                     grid[grade][d3][s3.slotId] = c2;
@@ -7879,14 +8473,27 @@ export function repairScheduleViolations(
                       beforeBreakdowns,
                       daySet.map((d) => getDayLayoutBreakdown(grade, d))
                     );
-                    const pjAfter = getPjPkPenaltyForGrade(grid, grade);
-                    const afterLocal = layoutOkCyc && pjAfter <= beforePj ? sumLocalClashes(coords) : 9999;
-
-                    if (!layoutOkCyc || pjAfter > beforePj || afterLocal > beforeLocal) {
+                    if (!layoutOkCyc || getPjPkPenaltyForGrade(grid, grade) > beforePj) {
                       grid[grade][d1][s1.slotId] = c1;
                       grid[grade][d2][s2.slotId] = c2;
                       grid[grade][d3][s3.slotId] = c3;
                       continue;
+                    }
+
+                    if (curVal.clashCount > 0) {
+                      const coords = [
+                        { grade, day: d1, slot: s1 },
+                        { grade, day: d2, slot: s2 },
+                        { grade, day: d3, slot: s3 },
+                      ];
+                      const afterLocal = sumLocalClashes(coords);
+                      grid[grade][d1][s1.slotId] = c1;
+                      grid[grade][d2][s2.slotId] = c2;
+                      grid[grade][d3][s3.slotId] = c3;
+                      if (afterLocal > sumLocalClashes(coords)) continue;
+                      grid[grade][d2][s2.slotId] = c1;
+                      grid[grade][d3][s3.slotId] = c2;
+                      grid[grade][d1][s1.slotId] = c3;
                     }
 
                     const affected = Array.from(new Set([...c1Teachers, ...c2Teachers, ...c3Teachers]));
@@ -7924,21 +8531,23 @@ export function repairScheduleViolations(
                         const st1 = getTeacherHalfDayStreaks(t, d1);
                         const st2 = getTeacherHalfDayStreaks(t, d2);
                         const st3 = getTeacherHalfDayStreaks(t, d3);
-                        const sp = (v: number) => (v >= 6 ? 100_000 + v * 1000 : v === 5 ? 900 : 0);
+                        const sp = (v: number) => (v >= 6 ? 100_000 + v * 1000 : v === 5 ? 25_000 : 0);
                         return acc + p + sp(st1.pre) + sp(st1.post) + sp(st2.pre) + sp(st2.post) + sp(st3.pre) + sp(st3.post);
                       }, 0);
 
-                    const beforeBal = getDeltaPen(false);
                     const afterBal = getDeltaPen(true);
+                    grid[grade][d1][s1.slotId] = c1;
+                    grid[grade][d2][s2.slotId] = c2;
+                    grid[grade][d3][s3.slotId] = c3;
+                    const beforeBal = getDeltaPen(false);
                     if (afterBal < beforeBal) {
+                      grid[grade][d2][s2.slotId] = c1;
+                      grid[grade][d3][s3.slotId] = c2;
+                      grid[grade][d1][s1.slotId] = c3;
                       fixedCount++;
                       improved = true;
                       break;
                     }
-
-                    grid[grade][d1][s1.slotId] = c1;
-                    grid[grade][d2][s2.slotId] = c2;
-                    grid[grade][d3][s3.slotId] = c3;
                   }
                 }
               }
@@ -7951,58 +8560,59 @@ export function repairScheduleViolations(
     // Phase 2 Cross-Grade 1-Blocker Liberation (fixes stubborn heavy-teacher daily balance / JUMAAT deficit / streaks)
     if (
       !improved &&
-      (only6PlusMode || heavyBalanceViolations > 0 || curAud.teachersExceedingOver7Limit > 0) &&
+      (only6PlusMode || hasConsec5Only || heavyBalanceViolations > 0 || curAud.teachersExceedingOver7Limit > 0) &&
       Date.now() - phase2Start <= effectivePhase2Budget + 300
     ) {
       for (let grade = 1; grade <= 6 && !improved; grade++) {
-        let libOpsP2 = 0;
         const beforePjG = getPjPkPenaltyForGrade(grid, grade);
         for (const d1 of DAYS_OF_WEEK) {
-          if (improved || libOpsP2 > 1800 || Date.now() - phase2Start > effectivePhase2Budget + 300) break;
+          if (improved || Date.now() - phase2Start > effectivePhase2Budget + 300) break;
           const reg1 = getRegSlotsCached(grade, d1);
           for (const s1 of reg1) {
-            if (improved || libOpsP2 > 1800) break;
+            if (improved || Date.now() - phase2Start > effectivePhase2Budget + 300) break;
+            let slotLibOps = 0;
             const c1 = grid[grade]?.[d1]?.[s1.slotId];
-            if (!c1 || c1.isLocked || c1.subjectCode === 'PN' || c1.subjectCode === 'PJ' || c1.subjectCode === 'PK')
+            if (!c1 || c1.isLocked || c1.subjectCode === 'PN' || c1.subjectCode === 'PJ')
               continue;
             const c1Teachers = getAllCellTeacherCodes(c1, normalizedPemCode);
             if (!c1Teachers.some((t) => flaggedTeacherDays.has(`${t}_${d1}`))) continue;
 
-            const d2LibList = DAYS_OF_WEEK.filter((d2) => d2 !== d1).sort((a, b) => {
-              const minA = Math.min(...c1Teachers.map((t) => baseDaily[t]?.[a] || 0));
-              const minB = Math.min(...c1Teachers.map((t) => baseDaily[t]?.[b] || 0));
-              return minA - minB;
-            });
+            const d2LibList = [
+              ...(only6PlusMode || hasConsec5Only ? [d1] : []),
+              ...DAYS_OF_WEEK.filter((d2) => d2 !== d1).sort((a, b) => {
+                const minA = Math.min(...c1Teachers.map((t) => baseDaily[t]?.[a] || 0));
+                const minB = Math.min(...c1Teachers.map((t) => baseDaily[t]?.[b] || 0));
+                return minA - minB;
+              }),
+            ];
             for (const d2 of d2LibList) {
-              if (improved || libOpsP2 > 1800) break;
+              if (improved || slotLibOps > 650) break;
               const reg2 = getRegSlotsCached(grade, d2);
-              const beforeViolG = countDaySubjectLayoutViolations(grade, d1) + countDaySubjectLayoutViolations(grade, d2);
               for (const s2 of reg2) {
-                if (improved || ++libOpsP2 > 1800) break;
+                if (improved || ++slotLibOps > 650) break;
+                if (d2 === d1 && (s2.endMinutes <= 585) === (s1.endMinutes <= 585)) continue;
                 const c2 = grid[grade]?.[d2]?.[s2.slotId];
-                if (!c2 || c2.isLocked || c2.subjectCode === 'PN' || c2.subjectCode === 'PJ' || c2.subjectCode === 'PK')
+                if (!c2 || c2.isLocked || c2.subjectCode === 'PN' || c2.subjectCode === 'PJ')
                   continue;
                 if (c1.subjectCode === c2.subjectCode) continue;
-                if (isBreakingTwoPeriodPmPaiFast(grade, d1, c1) || isBreakingTwoPeriodPmPaiFast(grade, d2, c2)) continue;
-                const c2Teachers = getAllCellTeacherCodes(c2, normalizedPemCode);
+                if (d2 !== d1 && (isBreakingTwoPeriodPmPaiFast(grade, d1, c1) || isBreakingTwoPeriodPmPaiFast(grade, d2, c2))) continue;
+                const c2Teachers = getCellTeachersFast(c2);
 
                 // Must have at most 1 cross-grade blocker across both directions
                 const blockers: Array<{ og: number; day: DayOfWeek; os: SlotTimeInfo; oc: TimetableCell }> = [];
                 const collectBlk = (day: DayOfWeek, slot: SlotTimeInfo, ts: string[]) => {
-                  for (let og = 1; og <= 6; og++) {
-                    if (og === grade) continue;
-                    for (const os of getAllActiveSlotsCached(og, day)) {
-                      if (Math.max(os.startMinutes, slot.startMinutes) >= Math.min(os.endMinutes, slot.endMinutes))
-                        continue;
-                      const oc = grid[og]?.[day]?.[os.slotId];
-                      if (!oc || oc.subjectCode === 'PN') continue;
-                      if (ts.some((t) => getAllCellTeacherCodes(oc, normalizedPemCode).includes(t))) {
-                        blockers.push({ og, day, os, oc });
-                      }
+                  for (const { og, os } of getOverlappingSlotsCached(grade, day, slot)) {
+                    const oc = grid[og]?.[day]?.[os.slotId];
+                    if (!oc || oc.subjectCode === 'PN') continue;
+                    const oTs = getCellTeachersFast(oc);
+                    if (ts.some((t) => oTs.includes(t))) {
+                      blockers.push({ og, day, os, oc });
+                      if (blockers.length > 1) return;
                     }
                   }
                 };
                 collectBlk(d2, s2, c1Teachers);
+                if (blockers.length > 1) continue;
                 collectBlk(d1, s1, c2Teachers);
                 if (blockers.length !== 1) continue;
                 const blk = blockers[0];
@@ -8010,7 +8620,6 @@ export function repairScheduleViolations(
                   blk.oc.isLocked ||
                   blk.oc.subjectCode === 'PN' ||
                   blk.oc.subjectCode === 'PJ' ||
-                  blk.oc.subjectCode === 'PK' ||
                   (blk.day === 'SELASA' && blk.os.slotId === 'W1') ||
                   (blk.og === 1 && blk.os.slotId === 'W5') ||
                   isBreakingTwoPeriodPmPaiFast(blk.og, blk.day, blk.oc)
@@ -8019,12 +8628,12 @@ export function repairScheduleViolations(
                 }
 
                 const beforeG1 = getDayLayoutBreakdown(grade, d1);
-                const beforeG2 = getDayLayoutBreakdown(grade, d2);
+                const beforeG2 = d2 === d1 ? null : getDayLayoutBreakdown(grade, d2);
                 grid[grade][d1][s1.slotId] = c2;
                 grid[grade][d2][s2.slotId] = c1;
                 const cleanG = isDayLayoutNonWorsening(
-                  [beforeG1, beforeG2],
-                  [getDayLayoutBreakdown(grade, d1), getDayLayoutBreakdown(grade, d2)]
+                  beforeG2 ? [beforeG1, beforeG2] : [beforeG1],
+                  beforeG2 ? [getDayLayoutBreakdown(grade, d1), getDayLayoutBreakdown(grade, d2)] : [getDayLayoutBreakdown(grade, d1)]
                 );
                 const pjAfterG = getPjPkPenaltyForGrade(grid, grade);
                 grid[grade][d1][s1.slotId] = c1;
@@ -8034,13 +8643,18 @@ export function repairScheduleViolations(
                 }
 
                 const beforePjOg = getPjPkPenaltyForGrade(grid, blk.og);
-                for (const d3 of DAYS_OF_WEEK) {
-                  if (improved || libOpsP2 > 1800) break;
-                  if (d3 === blk.day) continue;
+                const blkTs = getCellTeachersFast(blk.oc);
+                const d3BlkOrder =
+                  only6PlusMode || hasConsec5Only
+                    ? DAYS_OF_WEEK
+                    : DAYS_OF_WEEK.filter((d) => d !== blk.day);
+                for (const d3 of d3BlkOrder) {
+                  if (improved || slotLibOps > 650) break;
                   const beforeOg1 = getDayLayoutBreakdown(blk.og, blk.day);
-                  const beforeOg2 = getDayLayoutBreakdown(blk.og, d3);
+                  const beforeOg2 = d3 === blk.day ? null : getDayLayoutBreakdown(blk.og, d3);
                   for (const s3 of getRegSlotsCached(blk.og, d3)) {
-                    if (++libOpsP2 > 1800) break;
+                    if (++slotLibOps > 650) break;
+                    if (d3 === blk.day && (s3.endMinutes <= 585) === (blk.os.endMinutes <= 585)) continue;
                     if (d3 === 'SELASA' && s3.slotId === 'W1') continue;
                     const c3 = grid[blk.og]?.[d3]?.[s3.slotId] || null;
                     if (
@@ -8048,22 +8662,62 @@ export function repairScheduleViolations(
                       (c3.isLocked ||
                         c3.subjectCode === 'PN' ||
                         c3.subjectCode === 'PJ' ||
-                        c3.subjectCode === 'PK' ||
-                        isBreakingTwoPeriodPmPaiFast(blk.og, d3, c3))
+                        (d3 !== blk.day && isBreakingTwoPeriodPmPaiFast(blk.og, d3, c3)))
                     ) {
                       continue;
                     }
-                    const coords = [
-                      { grade, day: d1, slot: s1 },
-                      { grade, day: d2, slot: s2 },
-                      { grade: blk.og, day: blk.day, slot: blk.os },
-                      { grade: blk.og, day: d3, slot: s3 },
-                    ];
-                    const blkTs = getAllCellTeacherCodes(blk.oc, normalizedPemCode);
-                    const c3Ts = c3 ? getAllCellTeacherCodes(c3, normalizedPemCode) : [];
+                    const c3Ts = c3 ? getCellTeachersFast(c3) : [];
+                    if (curVal.clashCount === 0) {
+                      if (isTeacherConflictingAtSlot(blkTs, blk.og, d3, s3)) continue;
+                      if (c3Ts.length > 0) {
+                        // Also make sure c3 doesn't clash at blk's old slot after freeing c1/c2 on grade
+                        grid[grade][d1][s1.slotId] = c2;
+                        grid[grade][d2][s2.slotId] = c1;
+                        const c3Clash = isTeacherConflictingAtSlot(c3Ts, blk.og, blk.day, blk.os);
+                        grid[grade][d1][s1.slotId] = c1;
+                        grid[grade][d2][s2.slotId] = c2;
+                        if (c3Clash) continue;
+                      }
+                    }
+
+                    grid[grade][d1][s1.slotId] = c2;
+                    grid[grade][d2][s2.slotId] = c1;
+                    grid[blk.og][blk.day][blk.os.slotId] = c3;
+                    grid[blk.og][d3][s3.slotId] = blk.oc;
+
+                    const cleanOg = isDayLayoutNonWorsening(
+                      beforeOg2 ? [beforeOg1, beforeOg2] : [beforeOg1],
+                      beforeOg2 ? [getDayLayoutBreakdown(blk.og, blk.day), getDayLayoutBreakdown(blk.og, d3)] : [getDayLayoutBreakdown(blk.og, blk.day)]
+                    );
+                    if (!cleanOg || getPjPkPenaltyForGrade(grid, blk.og) > beforePjOg) {
+                      grid[grade][d1][s1.slotId] = c1;
+                      grid[grade][d2][s2.slotId] = c2;
+                      grid[blk.og][blk.day][blk.os.slotId] = blk.oc;
+                      grid[blk.og][d3][s3.slotId] = c3;
+                      continue;
+                    }
+                    if (curVal.clashCount > 0) {
+                      const coords = [
+                        { grade, day: d1, slot: s1 },
+                        { grade, day: d2, slot: s2 },
+                        { grade: blk.og, day: blk.day, slot: blk.os },
+                        { grade: blk.og, day: d3, slot: s3 },
+                      ];
+                      const afterAllLocal = sumLocalClashes(coords);
+                      grid[grade][d1][s1.slotId] = c1;
+                      grid[grade][d2][s2.slotId] = c2;
+                      grid[blk.og][blk.day][blk.os.slotId] = blk.oc;
+                      grid[blk.og][d3][s3.slotId] = c3;
+                      if (afterAllLocal > sumLocalClashes(coords)) continue;
+                      grid[grade][d1][s1.slotId] = c2;
+                      grid[grade][d2][s2.slotId] = c1;
+                      grid[blk.og][blk.day][blk.os.slotId] = c3;
+                      grid[blk.og][d3][s3.slotId] = blk.oc;
+                    }
+
                     const affected = Array.from(new Set([...c1Teachers, ...c2Teachers, ...blkTs, ...c3Ts]));
                     const touchDays = Array.from(new Set([d1, d2, blk.day, d3]));
-                    const sp = (v: number) => (v >= 6 ? 100_000 + v * 1000 : v === 5 ? 900 : 0);
+                    const sp = (v: number) => (v >= 6 ? 100_000 + v * 1000 : v === 5 ? 25_000 : 0);
                     const evalTeacherPen = (isAfter: boolean) => {
                       const c1Set = new Set(c1Teachers);
                       const c2Set = new Set(c2Teachers);
@@ -8075,10 +8729,14 @@ export function repairScheduleViolations(
                           ? { ...row }
                           : { ISNIN: 0, SELASA: 0, RABU: 0, KHAMIS: 0, JUMAAT: 0 };
                         if (isAfter) {
-                          map[d1] = (map[d1] || 0) + (c2Set.has(t) ? 1 : 0) - (c1Set.has(t) ? 1 : 0);
-                          map[d2] = (map[d2] || 0) + (c1Set.has(t) ? 1 : 0) - (c2Set.has(t) ? 1 : 0);
-                          map[blk.day] = (map[blk.day] || 0) + (c3Set.has(t) ? 1 : 0) - (bSet.has(t) ? 1 : 0);
-                          map[d3] = (map[d3] || 0) + (bSet.has(t) ? 1 : 0) - (c3Set.has(t) ? 1 : 0);
+                          if (d1 !== d2) {
+                            map[d1] = (map[d1] || 0) + (c2Set.has(t) ? 1 : 0) - (c1Set.has(t) ? 1 : 0);
+                            map[d2] = (map[d2] || 0) + (c1Set.has(t) ? 1 : 0) - (c2Set.has(t) ? 1 : 0);
+                          }
+                          if (blk.day !== d3) {
+                            map[blk.day] = (map[blk.day] || 0) + (c3Set.has(t) ? 1 : 0) - (bSet.has(t) ? 1 : 0);
+                            map[d3] = (map[d3] || 0) + (bSet.has(t) ? 1 : 0) - (c3Set.has(t) ? 1 : 0);
+                          }
                         }
                         let p = 0;
                         let ov7 = 0;
@@ -8106,36 +8764,20 @@ export function repairScheduleViolations(
                       }, 0);
                     };
 
-                    const beforeScore = evalTeacherPen(false);
-                    const beforeAllLocal = sumLocalClashes(coords);
-
-                    grid[grade][d1][s1.slotId] = c2;
-                    grid[grade][d2][s2.slotId] = c1;
-                    grid[blk.og][blk.day][blk.os.slotId] = c3;
-                    grid[blk.og][d3][s3.slotId] = blk.oc;
-
-                    const cleanOg = isDayLayoutNonWorsening(
-                      [beforeOg1, beforeOg2],
-                      [getDayLayoutBreakdown(blk.og, blk.day), getDayLayoutBreakdown(blk.og, d3)]
-                    );
-                    const pjAfterOg = getPjPkPenaltyForGrade(grid, blk.og);
-                    const afterAllLocal = cleanOg && pjAfterOg <= beforePjOg ? sumLocalClashes(coords) : 9999;
-
-                    if (
-                      cleanOg &&
-                      pjAfterOg <= beforePjOg &&
-                      afterAllLocal <= beforeAllLocal &&
-                      evalTeacherPen(true) < beforeScore
-                    ) {
-                      fixedCount++;
-                      improved = true;
-                      break;
-                    }
-
+                    const afterScore = evalTeacherPen(true);
                     grid[grade][d1][s1.slotId] = c1;
                     grid[grade][d2][s2.slotId] = c2;
                     grid[blk.og][blk.day][blk.os.slotId] = blk.oc;
                     grid[blk.og][d3][s3.slotId] = c3;
+                    if (afterScore < evalTeacherPen(false)) {
+                      grid[grade][d1][s1.slotId] = c2;
+                      grid[grade][d2][s2.slotId] = c1;
+                      grid[blk.og][blk.day][blk.os.slotId] = c3;
+                      grid[blk.og][d3][s3.slotId] = blk.oc;
+                      fixedCount++;
+                      improved = true;
+                      break;
+                    }
                   }
                 }
               }
@@ -8145,16 +8787,16 @@ export function repairScheduleViolations(
       }
     }
 
-    // Targeted 2-Period Cross-Grade Blocker Liberation for stubborn heavy-teacher balance (e.g. PM/PAI & core 2p -> Friday)
-    if (!improved && (heavyBalanceViolations > 0 || only6PlusMode) && Date.now() - phase2Start <= effectivePhase2Budget + 300) {
+    // Targeted 2-Period Cross-Grade Blocker Liberation for stubborn heavy-teacher balance / consec-5 streaks
+    if (!improved && (heavyBalanceViolations > 0 || only6PlusMode || hasConsec5Only) && Date.now() - phase2Start <= effectivePhase2Budget + 300) {
       for (let grade = 1; grade <= 6 && !improved; grade++) {
-        let blk2LibOps = 0;
         if (Date.now() - phase2Start > effectivePhase2Budget + 300) break;
         const beforePjG = getPjPkPenaltyForGrade(grid, grade);
         for (const d1 of DAYS_OF_WEEK) {
-          if (improved || blk2LibOps > 1400) break;
+          if (improved || Date.now() - phase2Start > effectivePhase2Budget + 300) break;
           const reg1 = getRegSlotsCached(grade, d1);
           for (let i1 = 0; i1 + 1 < reg1.length && !improved; i1++) {
+            let blk1Ops = 0;
             const blk1Slots = [reg1[i1], reg1[i1 + 1]];
             if ((blk1Slots[0].endMinutes <= 585) !== (blk1Slots[1].endMinutes <= 585)) continue;
             const blk1Cells = blk1Slots.map((s) => grid[grade]?.[d1]?.[s.slotId]);
@@ -8172,22 +8814,22 @@ export function repairScheduleViolations(
             });
             if (!c1Teachers.some((t) => flaggedTeacherDays.has(`${t}_${d1}`) && (only6PlusMode || hasStreakOnD1 || (baseWeeklyTotal[t] || 0) >= 24))) continue;
 
-            // Prioritize lightest / deficit days (like JUMAAT) first; include same-day d1 (pre<->post) when breaking streaks
+            // Prioritize lightest / deficit days (like JUMAAT) first; put same-day d1 first when breaking streaks
             const d2Sorted = [
+              ...(hasStreakOnD1 ? [d1] : []),
               ...DAYS_OF_WEEK.filter((d2) => d2 !== d1).sort((a, b) => {
                 const minA = Math.min(...c1Teachers.map((t) => baseDaily[t]?.[a] || 0));
                 const minB = Math.min(...c1Teachers.map((t) => baseDaily[t]?.[b] || 0));
                 return minA - minB;
               }),
-              ...(hasStreakOnD1 ? [d1] : []),
             ];
 
             for (const d2 of d2Sorted) {
-              if (improved || blk2LibOps > 1400) break;
+              if (improved || blk1Ops > 650) break;
               const reg2 = getRegSlotsCached(grade, d2);
               const beforeG = d1 === d2 ? [getDayLayoutBreakdown(grade, d1)] : [getDayLayoutBreakdown(grade, d1), getDayLayoutBreakdown(grade, d2)];
               for (let i2 = 0; i2 + 1 < reg2.length && !improved; i2++) {
-                if (++blk2LibOps > 1400) break;
+                if (++blk1Ops > 650) break;
                 const blk2Slots = [reg2[i2], reg2[i2 + 1]];
                 if ((blk2Slots[0].endMinutes <= 585) !== (blk2Slots[1].endMinutes <= 585)) continue;
                 if (d2 === d1 && (blk2Slots[0].endMinutes <= 585) === (blk1Slots[0].endMinutes <= 585)) continue;
@@ -8195,18 +8837,17 @@ export function repairScheduleViolations(
                 const blk2Cells = blk2Slots.map((s) => grid[grade]?.[d2]?.[s.slotId]);
                 if (blk2Cells.some((c) => !c || c.isLocked || c.subjectCode === 'PN' || c.subjectCode === 'PJ' || c.subjectCode === 'PK'))
                   continue;
-                if (d2 !== d1 && blk2Cells.some((c) => c!.subjectCode === sub1)) continue;
-                if (d2 === d1 && blk2Cells.some((c) => c!.subjectCode === sub1)) continue;
+                if (blk2Cells.some((c) => c!.subjectCode === sub1)) continue;
                 const isUniform2 = blk2Cells[0]!.subjectCode === blk2Cells[1]!.subjectCode;
                 if (d2 !== d1 && !isUniform2 && blk2Cells.some((c) => isBreakingTwoPeriodPmPaiFast(grade, d2, c))) continue;
                 if (i2 > 0 && (reg2[i2 - 1].endMinutes <= 585) === (blk2Slots[0].endMinutes <= 585) && grid[grade]?.[d2]?.[reg2[i2 - 1].slotId]?.subjectCode === blk2Cells[0]!.subjectCode) continue;
                 if (i2 + 2 < reg2.length && (reg2[i2 + 2].endMinutes <= 585) === (blk2Slots[0].endMinutes <= 585) && grid[grade]?.[d2]?.[reg2[i2 + 2].slotId]?.subjectCode === blk2Cells[1]!.subjectCode) continue;
 
-                const c2Teachers = Array.from(new Set(blk2Cells.flatMap((c) => getAllCellTeacherCodes(c!, normalizedPemCode))));
+                const c2Teachers = Array.from(new Set(blk2Cells.flatMap((c) => getCellTeachersFast(c!))));
                 const c1LoadMap = new Map<string, number>();
-                blk1Cells.forEach((c) => getAllCellTeacherCodes(c!, normalizedPemCode).forEach((t) => c1LoadMap.set(t, (c1LoadMap.get(t) || 0) + 1)));
+                blk1Cells.forEach((c) => getCellTeachersFast(c!).forEach((t) => c1LoadMap.set(t, (c1LoadMap.get(t) || 0) + 1)));
                 const c2LoadMap = new Map<string, number>();
-                blk2Cells.forEach((c) => getAllCellTeacherCodes(c!, normalizedPemCode).forEach((t) => c2LoadMap.set(t, (c2LoadMap.get(t) || 0) + 1)));
+                blk2Cells.forEach((c) => getCellTeachersFast(c!).forEach((t) => c2LoadMap.set(t, (c2LoadMap.get(t) || 0) + 1)));
 
                 // Only pursue inter-day swaps that reduce heavy-teacher balance deficit when not breaking a streak
                 if (!hasStreakOnD1 && d2 !== d1) {
@@ -8236,24 +8877,22 @@ export function repairScheduleViolations(
                 const blkList: Array<{ og: number; day: DayOfWeek; os: SlotTimeInfo; oc: TimetableCell }> = [];
                 const seenBlk = new Set<string>();
                 const scanSlotBlk = (day: DayOfWeek, slot: SlotTimeInfo, ts: string[]) => {
-                  for (let og = 1; og <= 6; og++) {
-                    if (og === grade) continue;
-                    for (const os of getAllActiveSlotsCached(og, day)) {
-                      if (Math.max(os.startMinutes, slot.startMinutes) >= Math.min(os.endMinutes, slot.endMinutes)) continue;
-                      const oc = grid[og]?.[day]?.[os.slotId];
-                      if (!oc || oc.subjectCode === 'PN') continue;
-                      if (ts.some((t) => getAllCellTeacherCodes(oc, normalizedPemCode).includes(t))) {
-                        const bk = `${og}_${day}_${os.slotId}`;
-                        if (!seenBlk.has(bk)) {
-                          seenBlk.add(bk);
-                          blkList.push({ og, day, os, oc });
-                        }
+                  for (const { og, os } of getOverlappingSlotsCached(grade, day, slot)) {
+                    const oc = grid[og]?.[day]?.[os.slotId];
+                    if (!oc || oc.subjectCode === 'PN') continue;
+                    const oTs = getCellTeachersFast(oc);
+                    if (ts.some((t) => oTs.includes(t))) {
+                      const bk = `${og}_${day}_${os.slotId}`;
+                      if (!seenBlk.has(bk)) {
+                        seenBlk.add(bk);
+                        blkList.push({ og, day, os, oc });
+                        if (blkList.length > 1) return;
                       }
                     }
                   }
                 };
-                blk2Slots.forEach((s) => scanSlotBlk(d2, s, c1Teachers));
-                blk1Slots.forEach((s, idx) => scanSlotBlk(d1, s, getAllCellTeacherCodes(blk2Cells[idx]!, normalizedPemCode)));
+                blk2Slots.forEach((s) => { if (blkList.length <= 1) scanSlotBlk(d2, s, c1Teachers); });
+                blk1Slots.forEach((s, idx) => { if (blkList.length <= 1) scanSlotBlk(d1, s, getCellTeachersFast(blk2Cells[idx]!)); });
                 if (blkList.length !== 1) continue;
 
                 const blk = blkList[0];
@@ -8261,7 +8900,6 @@ export function repairScheduleViolations(
                   blk.oc.isLocked ||
                   blk.oc.subjectCode === 'PN' ||
                   blk.oc.subjectCode === 'PJ' ||
-                  blk.oc.subjectCode === 'PK' ||
                   (blk.day === 'SELASA' && blk.os.slotId === 'W1') ||
                   (blk.og === 1 && blk.os.slotId === 'W5') ||
                   isBreakingTwoPeriodPmPaiFast(blk.og, blk.day, blk.oc)
@@ -8270,12 +8908,16 @@ export function repairScheduleViolations(
                 }
 
                 const beforePjOg = getPjPkPenaltyForGrade(grid, blk.og);
-                for (const d3 of DAYS_OF_WEEK) {
-                  if (improved || blk2LibOps > 1400) break;
-                  if (d3 === blk.day) continue;
-                  const bOg = [getDayLayoutBreakdown(blk.og, blk.day), getDayLayoutBreakdown(blk.og, d3)];
+                const blkTs = getCellTeachersFast(blk.oc);
+                const d3Blk2Order = hasStreakOnD1 ? DAYS_OF_WEEK : DAYS_OF_WEEK.filter((d) => d !== blk.day);
+                for (const d3 of d3Blk2Order) {
+                  if (improved || blk1Ops > 650) break;
+                  const bOg1 = getDayLayoutBreakdown(blk.og, blk.day);
+                  const bOg2 = d3 === blk.day ? null : getDayLayoutBreakdown(blk.og, d3);
+                  const bOg = bOg2 ? [bOg1, bOg2] : [bOg1];
                   for (const s3 of getRegSlotsCached(blk.og, d3)) {
-                    if (++blk2LibOps > 1400) break;
+                    if (++blk1Ops > 650) break;
+                    if (d3 === blk.day && (s3.endMinutes <= 585) === (blk.os.endMinutes <= 585)) continue;
                     if (d3 === 'SELASA' && s3.slotId === 'W1') continue;
                     const c3 = grid[blk.og]?.[d3]?.[s3.slotId] || null;
                     if (
@@ -8283,23 +8925,63 @@ export function repairScheduleViolations(
                       (c3.isLocked ||
                         c3.subjectCode === 'PN' ||
                         c3.subjectCode === 'PJ' ||
-                        c3.subjectCode === 'PK' ||
-                        isBreakingTwoPeriodPmPaiFast(blk.og, d3, c3))
+                        (d3 !== blk.day && isBreakingTwoPeriodPmPaiFast(blk.og, d3, c3)))
                     ) {
                       continue;
                     }
-                    const coords = [
-                      ...blk1Slots.map((s) => ({ grade, day: d1, slot: s })),
-                      ...blk2Slots.map((s) => ({ grade, day: d2, slot: s })),
-                      { grade: blk.og, day: blk.day, slot: blk.os },
-                      { grade: blk.og, day: d3, slot: s3 },
-                    ];
-                    const bLoc = sumLocalClashes(coords);
-                    const blkTs = getAllCellTeacherCodes(blk.oc, normalizedPemCode);
-                    const c3Ts = c3 ? getAllCellTeacherCodes(c3, normalizedPemCode) : [];
+                    const c3Ts = c3 ? getCellTeachersFast(c3) : [];
+                    if (curVal.clashCount === 0) {
+                      if (isTeacherConflictingAtSlot(blkTs, blk.og, d3, s3)) continue;
+                      if (c3Ts.length > 0) {
+                        blk1Slots.forEach((s, idx) => { grid[grade][d1][s.slotId] = blk2Cells[idx]!; });
+                        blk2Slots.forEach((s, idx) => { grid[grade][d2][s.slotId] = blk1Cells[idx]!; });
+                        const c3Cl = isTeacherConflictingAtSlot(c3Ts, blk.og, blk.day, blk.os);
+                        blk1Slots.forEach((s, idx) => { grid[grade][d1][s.slotId] = blk1Cells[idx]!; });
+                        blk2Slots.forEach((s, idx) => { grid[grade][d2][s.slotId] = blk2Cells[idx]!; });
+                        if (c3Cl) continue;
+                      }
+                    }
+
+                    blk1Slots.forEach((s, idx) => { grid[grade][d1][s.slotId] = blk2Cells[idx]!; });
+                    blk2Slots.forEach((s, idx) => { grid[grade][d2][s.slotId] = blk1Cells[idx]!; });
+                    grid[blk.og][blk.day][blk.os.slotId] = c3;
+                    grid[blk.og][d3][s3.slotId] = blk.oc;
+
+                    const cleanOg =
+                      isDayLayoutNonWorsening(
+                        bOg,
+                        d3 === blk.day ? [getDayLayoutBreakdown(blk.og, blk.day)] : [getDayLayoutBreakdown(blk.og, blk.day), getDayLayoutBreakdown(blk.og, d3)]
+                      ) &&
+                      getPjPkPenaltyForGrade(grid, blk.og) <= beforePjOg;
+                    if (!cleanOg) {
+                      blk1Slots.forEach((s, idx) => { grid[grade][d1][s.slotId] = blk1Cells[idx]!; });
+                      blk2Slots.forEach((s, idx) => { grid[grade][d2][s.slotId] = blk2Cells[idx]!; });
+                      grid[blk.og][blk.day][blk.os.slotId] = blk.oc;
+                      grid[blk.og][d3][s3.slotId] = c3;
+                      continue;
+                    }
+                    if (curVal.clashCount > 0) {
+                      const coords = [
+                        ...blk1Slots.map((s) => ({ grade, day: d1, slot: s })),
+                        ...blk2Slots.map((s) => ({ grade, day: d2, slot: s })),
+                        { grade: blk.og, day: blk.day, slot: blk.os },
+                        { grade: blk.og, day: d3, slot: s3 },
+                      ];
+                      const aLoc = sumLocalClashes(coords);
+                      blk1Slots.forEach((s, idx) => { grid[grade][d1][s.slotId] = blk1Cells[idx]!; });
+                      blk2Slots.forEach((s, idx) => { grid[grade][d2][s.slotId] = blk2Cells[idx]!; });
+                      grid[blk.og][blk.day][blk.os.slotId] = blk.oc;
+                      grid[blk.og][d3][s3.slotId] = c3;
+                      if (aLoc > sumLocalClashes(coords)) continue;
+                      blk1Slots.forEach((s, idx) => { grid[grade][d1][s.slotId] = blk2Cells[idx]!; });
+                      blk2Slots.forEach((s, idx) => { grid[grade][d2][s.slotId] = blk1Cells[idx]!; });
+                      grid[blk.og][blk.day][blk.os.slotId] = c3;
+                      grid[blk.og][d3][s3.slotId] = blk.oc;
+                    }
+
                     const affected = Array.from(new Set([...c1Teachers, ...c2Teachers, ...blkTs, ...c3Ts]));
                     const touchDays = Array.from(new Set([d1, d2, blk.day, d3]));
-                    const sp = (v: number) => (v >= 6 ? 100_000 + v * 1000 : v === 5 ? 900 : 0);
+                    const sp = (v: number) => (v >= 6 ? 100_000 + v * 1000 : v === 5 ? 25_000 : 0);
                     const bSet = new Set(blkTs);
                     const c3Set = new Set(c3Ts);
                     const evalAll = (isAfter: boolean) =>
@@ -8311,6 +8993,11 @@ export function repairScheduleViolations(
                         if (isAfter) {
                           if (d1 !== d2) {
                             map[d1] = (map[d1] || 0) + (c2LoadMap.get(t) || 0) - (c1LoadMap.get(t) || 0);
+                            map[d2] = (map[d2] || 0) + (c1LoadMap.get(t) ? 0 : 0);
+                          }
+                        }
+                        if (isAfter) {
+                          if (d1 !== d2) {
                             map[d2] = (map[d2] || 0) + (c1LoadMap.get(t) || 0) - (c2LoadMap.get(t) || 0);
                           }
                           if (blk.day !== d3) {
@@ -8343,27 +9030,20 @@ export function repairScheduleViolations(
                         return acc + p + stP;
                       }, 0);
 
-                    const beforeAllScore = evalAll(false);
-                    blk1Slots.forEach((s, idx) => { grid[grade][d1][s.slotId] = blk2Cells[idx]!; });
-                    blk2Slots.forEach((s, idx) => { grid[grade][d2][s.slotId] = blk1Cells[idx]!; });
-                    grid[blk.og][blk.day][blk.os.slotId] = c3;
-                    grid[blk.og][d3][s3.slotId] = blk.oc;
-
-                    const cleanOg =
-                      isDayLayoutNonWorsening(bOg, [getDayLayoutBreakdown(blk.og, blk.day), getDayLayoutBreakdown(blk.og, d3)]) &&
-                      getPjPkPenaltyForGrade(grid, blk.og) <= beforePjOg;
-                    const aLoc = cleanOg ? sumLocalClashes(coords) : 9999;
-
-                    if (cleanOg && aLoc <= bLoc && evalAll(true) < beforeAllScore) {
-                      fixedCount++;
-                      improved = true;
-                      break;
-                    }
-
+                    const afterAllScore = evalAll(true);
                     blk1Slots.forEach((s, idx) => { grid[grade][d1][s.slotId] = blk1Cells[idx]!; });
                     blk2Slots.forEach((s, idx) => { grid[grade][d2][s.slotId] = blk2Cells[idx]!; });
                     grid[blk.og][blk.day][blk.os.slotId] = blk.oc;
                     grid[blk.og][d3][s3.slotId] = c3;
+                    if (afterAllScore < evalAll(false)) {
+                      blk1Slots.forEach((s, idx) => { grid[grade][d1][s.slotId] = blk2Cells[idx]!; });
+                      blk2Slots.forEach((s, idx) => { grid[grade][d2][s.slotId] = blk1Cells[idx]!; });
+                      grid[blk.og][blk.day][blk.os.slotId] = c3;
+                      grid[blk.og][d3][s3.slotId] = blk.oc;
+                      fixedCount++;
+                      improved = true;
+                      break;
+                    }
                   }
                 }
               }
@@ -8704,6 +9384,7 @@ export function smartAutoRepairSchedule(params: {
   classTeachers?: Record<number, string>;
   academicYear?: string;
   guruPemulihanCode?: string;
+  teacherPositions?: Record<string, string>;
 }): {
   grid: ScheduleGrid;
   fixedCount: number;
@@ -8712,7 +9393,7 @@ export function smartAutoRepairSchedule(params: {
   usedMatrixSync?: boolean;
   usedRegeneration?: boolean;
 } {
-  const { schedule, matrixData = [], classTeachers = {}, academicYear = '2027', guruPemulihanCode } = params;
+  const { schedule, matrixData = [], classTeachers = {}, academicYear = '2027', guruPemulihanCode, teacherPositions } = params;
   const safePemCode = sanitizePemulihanCode(guruPemulihanCode);
 
   const sanitizedInput = hydrateSchedulePemulihanLinks(JSON.parse(JSON.stringify(schedule)), safePemCode);
@@ -8773,7 +9454,7 @@ export function smartAutoRepairSchedule(params: {
 
     // Stage B: If severe clashes/6+ streaks still remain, run clean generation preserving MEMBACA & TASMIK
     if (hasHardIssues(bestVal)) {
-      const gen = generateAutoSchedule(matrixData, classTeachers, academicYear, 1, safePemCode);
+      const gen = generateAutoSchedule(matrixData, classTeachers, academicYear, 1, safePemCode, teacherPositions);
       const genGrid: ScheduleGrid = JSON.parse(JSON.stringify(gen.grid));
 
       // Preserve user-customized MEMBACA and TASMIK slots
