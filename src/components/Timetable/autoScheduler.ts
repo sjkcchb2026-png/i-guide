@@ -306,7 +306,8 @@ const T1_DAILY_KLINIK_PLAN: Array<{ day: DayOfWeek; code: 'KLIBM' | 'KLIBI' | 'K
 export function autoPairPKARInGrid(
   grid: ScheduleGrid,
   academicYear: string = '2027',
-  matrixData?: SubjectAllocationRow[]
+  matrixData?: SubjectAllocationRow[],
+  preferMatrixTeachers: boolean = false
 ): void {
   // Clean up any legacy separate 'PKAR' slot keys across all grades
   [1, 2, 3, 4, 5, 6].forEach((g) =>
@@ -317,23 +318,34 @@ export function autoPairPKARInGrid(
 
   if (!grid[1]) grid[1] = {} as any;
   const activeT1Pool: Array<{ code: 'KLIBM' | 'KLIBI' | 'KLIMT' | 'KLISN' | 'KLIBC'; name: string; teacher: string; rem: number }> = [];
-  (matrixData || [])
-    .filter((r) => KLINIK_CODES.has((r.subjectCode || '').toUpperCase()))
-    .forEach((r) => {
-      const code = (r.subjectCode || '').toUpperCase() as 'KLIBM' | 'KLIBI' | 'KLIMT' | 'KLISN' | 'KLIBC';
-      const p = Number(r.periods?.[1] || 0);
-      const rawTeacher = (r.teachers?.[1] || '').trim();
-      const teacher = rawTeacher && !isPaiOrGpiTeacher({ code: rawTeacher }) ? rawTeacher : '';
-      if (p > 0) {
-        const planMeta = T1_DAILY_KLINIK_PLAN.find((x) => x.code === code);
-        activeT1Pool.push({
-          code,
-          name: planMeta?.name || getSubjectFullName(code, 'PROGRAM KLINIK'),
-          teacher,
-          rem: Math.max(1, Math.round(p)),
+  const allMatrixTeachers: string[] = [];
+  (matrixData || []).forEach((r) => {
+    const rawCode = (r.subjectCode || '').trim().toUpperCase();
+    for (let g = 1; g <= 6; g++) {
+      const tRaw = (r.teachers?.[g] || '').trim();
+      if (tRaw) {
+        tRaw.split(/[\/,&+]/).map((x) => x.trim().toUpperCase()).filter(Boolean).forEach((t) => {
+          if (!isPaiOrGpiTeacher({ code: t }) && !allMatrixTeachers.includes(t)) {
+            allMatrixTeachers.push(t);
+          }
         });
       }
-    });
+    }
+    if (!KLINIK_CODES.has(rawCode)) return;
+    const code = rawCode as 'KLIBM' | 'KLIBI' | 'KLIMT' | 'KLISN' | 'KLIBC';
+    const p = Number(r.periods?.[1] || 0);
+    const rawTeacher = (r.teachers?.[1] || '').trim();
+    const teacher = rawTeacher && !isPaiOrGpiTeacher({ code: rawTeacher }) ? rawTeacher : '';
+    if (p > 0) {
+      const planMeta = T1_DAILY_KLINIK_PLAN.find((x) => x.code === code);
+      activeT1Pool.push({
+        code,
+        name: planMeta?.name || getSubjectFullName(code, 'PROGRAM KLINIK'),
+        teacher,
+        rem: Math.max(1, Math.round(p)),
+      });
+    }
+  });
 
   // Pass 1: Match each canonical day if active in matrixData (or no matrixData supplied)
   const dayAssignments: Record<DayOfWeek, { code: string; name: string; teacher: string } | null> = {
@@ -356,7 +368,7 @@ export function autoPairPKARInGrid(
     }
   });
 
-  // Pass 2: Any remaining W5 day (e.g. if KLISN = 0 and KLIBM = 2 or only 4 Klinik rows active) picks from remaining pool
+  // Pass 2: Any remaining W5 day picks from remaining pool
   T1_DAILY_KLINIK_PLAN.forEach(({ day, code, name }) => {
     if (dayAssignments[day]) return;
     const remItem = activeT1Pool.find((x) => x.rem > 0) || activeT1Pool.find((x) => Boolean(x.teacher)) || activeT1Pool[0];
@@ -370,7 +382,7 @@ export function autoPairPKARInGrid(
 
   const isTeacherFreeAtT1W5 = (tCode: string, day: DayOfWeek): boolean => {
     const clean = tCode.trim().toUpperCase();
-    if (!clean) return true;
+    if (!clean) return false;
     for (let og = 2; og <= 6; og++) {
       for (const s of getGradeDaySlots(og, day, academicYear)) {
         if (s.isRecess || s.slotId === 'MEMBACA' || s.slotId === 'TASMIK' || s.slotId === 'PKAR') continue;
@@ -394,15 +406,24 @@ export function autoPairPKARInGrid(
         const oc = grid[og]?.[day]?.[s.slotId];
         if (!oc || oc.subjectCode === 'PN') continue;
         if (getAllCellTeacherCodes(oc).includes(clean)) {
-          load += s.slotId === 'TASMIK' ? 1 : 1;
+          load += 1;
         }
       }
     }
     return load;
   };
 
-  const canAutoPairTeacherAtW5 = (tCode: string, day: DayOfWeek): boolean =>
-    isTeacherFreeAtT1W5(tCode, day) && getTeacherDayLoadExclT1W5(tCode, day) + 1.0 <= 8.0 + 1e-6;
+  const isSafeW5Teacher = (tCode: string, day: DayOfWeek): boolean => {
+    const clean = tCode.trim().toUpperCase();
+    if (!clean || isPaiOrGpiTeacher({ code: clean })) return false;
+    return isTeacherFreeAtT1W5(clean, day) && getTeacherDayLoadExclT1W5(clean, day) + 1.0 <= 8.0 + 1e-6;
+  };
+
+  const isFreeW5Teacher = (tCode: string, day: DayOfWeek): boolean => {
+    const clean = tCode.trim().toUpperCase();
+    if (!clean || isPaiOrGpiTeacher({ code: clean })) return false;
+    return isTeacherFreeAtT1W5(clean, day);
+  };
 
   T1_DAILY_KLINIK_PLAN.forEach(({ day, code, name }) => {
     if (!grid[1][day]) grid[1][day] = {};
@@ -411,60 +432,106 @@ export function autoPairPKARInGrid(
 
     let chosenCode = picked.code;
     let chosenName = picked.name;
-    let chosenTeacher =
-      picked.teacher && !isPaiOrGpiTeacher({ code: picked.teacher }) ? picked.teacher : '';
+    let chosenTeacher = '';
 
-    if (!chosenTeacher && existingW5?.isAutoPKAR && existingW5.teacherCode?.trim()) {
-      const existingT = existingW5.teacherCode.trim();
-      if (!isPaiOrGpiTeacher({ code: existingT }) && isTeacherFreeAtT1W5(existingT, day)) {
-        chosenTeacher = existingT;
+    const existingTeacher = existingW5?.isAutoPKAR ? (existingW5.teacherCode || '').trim().toUpperCase() : '';
+    const existingCode = existingW5?.isAutoPKAR && existingW5.klinikSubjectCode ? existingW5.klinikSubjectCode : '';
+    const pickedTeacher = (picked.teacher || '').trim().toUpperCase();
+
+    // Collect W4 + all T.1 slot teachers on this day for safe fallback
+    const w4Candidates: string[] = [];
+    const preCell = grid[1][day]['W4'];
+    if (preCell && (preCell.subjectCode || '').toUpperCase() !== 'PN' && preCell.teacherCode?.trim()) {
+      preCell.teacherCode
+        .split('/')
+        .map((c) => c.trim().toUpperCase())
+        .filter((c) => Boolean(c) && !isPaiOrGpiTeacher({ code: c }))
+        .forEach((c) => {
+          if (!w4Candidates.includes(c)) w4Candidates.push(c);
+        });
+    }
+
+    const t1DayCandidates: string[] = [];
+    Object.entries(grid[1][day] || {}).forEach(([sid, cell]) => {
+      if (sid === 'W5' || sid === 'REHAT' || sid === 'PKAR' || sid === 'MEMBACA' || sid === 'TASMIK') return;
+      if (!cell || (cell.subjectCode || '').toUpperCase() === 'PN' || !cell.teacherCode?.trim()) return;
+      cell.teacherCode
+        .split('/')
+        .map((c) => c.trim().toUpperCase())
+        .filter((c) => Boolean(c) && !isPaiOrGpiTeacher({ code: c }))
+        .forEach((c) => {
+          if (!t1DayCandidates.includes(c)) t1DayCandidates.push(c);
+        });
+    });
+
+    // Priority 1: Keep valid clash-free existing W5 (unless caller explicitly prefers matrixData and pickedTeacher is also safe)
+    if (!preferMatrixTeachers && existingTeacher && isSafeW5Teacher(existingTeacher, day)) {
+      chosenTeacher = existingTeacher;
+      if (existingCode) {
+        chosenCode = existingCode;
+        chosenName = T1_DAILY_KLINIK_PLAN.find((p) => p.code === chosenCode)?.name || getSubjectFullName(chosenCode, 'PROGRAM KLINIK');
       }
-      if (existingW5.klinikSubjectCode) {
-        chosenCode = existingW5.klinikSubjectCode;
+    } else if (pickedTeacher && isSafeW5Teacher(pickedTeacher, day)) {
+      chosenTeacher = pickedTeacher;
+    } else if (existingTeacher && isSafeW5Teacher(existingTeacher, day)) {
+      chosenTeacher = existingTeacher;
+      if (existingCode) {
+        chosenCode = existingCode;
         chosenName = T1_DAILY_KLINIK_PLAN.find((p) => p.code === chosenCode)?.name || getSubjectFullName(chosenCode, 'PROGRAM KLINIK');
       }
     }
 
+    // Priority 2: Safe (<= 8.0/day & clash-free) pool / W4 / T1 day / matrix teacher
     if (!chosenTeacher) {
-      const candidateParts: string[] = [];
-      const preCell = grid[1][day]['W4'];
-      if (preCell && preCell.subjectCode?.toUpperCase() !== 'PN' && preCell.teacherCode?.trim()) {
-        preCell.teacherCode
-          .split('/')
-          .map((c) => c.trim())
-          .filter((c) => Boolean(c) && !isPaiOrGpiTeacher({ code: c }))
-          .forEach((c) => {
-            if (!candidateParts.includes(c)) candidateParts.push(c);
-          });
-      }
-      // Prefer a candidate teacher who has zero clash at W5 (09:15-09:45) and stays <= 8.0/day
-      const safePre =
-        candidateParts.find((c) => canAutoPairTeacherAtW5(c, day)) ||
-        (matrixData ? candidateParts.find((c) => isTeacherFreeAtT1W5(c, day)) : undefined);
-      if (safePre) {
-        chosenTeacher = safePre;
+      const safePool = activeT1Pool.find((x) => x.teacher && isSafeW5Teacher(x.teacher, day));
+      if (safePool) {
+        chosenTeacher = safePool.teacher.trim().toUpperCase();
+        chosenCode = safePool.code;
+        chosenName = safePool.name;
       } else {
-        // Scan pre-recess Tahun 1 slots (or all slots when full matrixData is supplied) for a safe teacher
-        const t1FallbackCandidates: string[] = [];
-        const scanSlotIds = matrixData
-          ? Object.keys(grid[1][day])
-          : ['W1', 'W2', 'W3', 'W4'];
-        scanSlotIds.forEach((sid) => {
-          if (sid === 'W5' || sid === 'REHAT' || sid === 'PKAR' || sid === 'MEMBACA' || sid === 'TASMIK') return;
-          const cell = grid[1][day]?.[sid];
-          if (!cell || (cell.subjectCode || '').toUpperCase() === 'PN' || !cell.teacherCode?.trim()) return;
-          cell.teacherCode
-            .split('/')
-            .map((c) => c.trim())
-            .filter((c) => Boolean(c) && !isPaiOrGpiTeacher({ code: c }))
-            .forEach((c) => {
-              if (!t1FallbackCandidates.includes(c)) t1FallbackCandidates.push(c);
-            });
-        });
-        const safeAny =
-          t1FallbackCandidates.find((c) => canAutoPairTeacherAtW5(c, day)) ||
-          (matrixData ? t1FallbackCandidates.find((c) => isTeacherFreeAtT1W5(c, day)) : undefined);
-        chosenTeacher = safeAny || (matrixData ? candidateParts[0] || '' : '');
+        const safeOther =
+          w4Candidates.find((c) => isSafeW5Teacher(c, day)) ||
+          t1DayCandidates.find((c) => isSafeW5Teacher(c, day)) ||
+          allMatrixTeachers.find((c) => isSafeW5Teacher(c, day));
+        if (safeOther) {
+          chosenTeacher = safeOther;
+          if (existingCode && !preferMatrixTeachers) {
+            chosenCode = existingCode;
+            chosenName = T1_DAILY_KLINIK_PLAN.find((p) => p.code === chosenCode)?.name || getSubjectFullName(chosenCode, 'PROGRAM KLINIK');
+          }
+        }
+      }
+    }
+
+    // Priority 3: Strictly clash-free fallback (even if load hits >8.0, NEVER introduce a teacher clash!)
+    if (!chosenTeacher) {
+      if (!preferMatrixTeachers && existingTeacher && isFreeW5Teacher(existingTeacher, day)) {
+        chosenTeacher = existingTeacher;
+        if (existingCode) {
+          chosenCode = existingCode;
+          chosenName = T1_DAILY_KLINIK_PLAN.find((p) => p.code === chosenCode)?.name || getSubjectFullName(chosenCode, 'PROGRAM KLINIK');
+        }
+      } else if (pickedTeacher && isFreeW5Teacher(pickedTeacher, day)) {
+        chosenTeacher = pickedTeacher;
+      } else if (existingTeacher && isFreeW5Teacher(existingTeacher, day)) {
+        chosenTeacher = existingTeacher;
+        if (existingCode) {
+          chosenCode = existingCode;
+          chosenName = T1_DAILY_KLINIK_PLAN.find((p) => p.code === chosenCode)?.name || getSubjectFullName(chosenCode, 'PROGRAM KLINIK');
+        }
+      } else {
+        const freePool = activeT1Pool.find((x) => x.teacher && isFreeW5Teacher(x.teacher, day));
+        if (freePool) {
+          chosenTeacher = freePool.teacher.trim().toUpperCase();
+          chosenCode = freePool.code;
+          chosenName = freePool.name;
+        } else {
+          chosenTeacher =
+            w4Candidates.find((c) => isFreeW5Teacher(c, day)) ||
+            t1DayCandidates.find((c) => isFreeW5Teacher(c, day)) ||
+            allMatrixTeachers.find((c) => isFreeW5Teacher(c, day)) ||
+            '';
+        }
       }
     }
 
@@ -4889,26 +4956,33 @@ export function repairScheduleViolations(
         { day: 'SELASA', slotId: 'W11' },
         { day: 'JUMAAT', slotId: 'W8' },
       ];
-      // Single-grade pairwise anchor swap
+      // Single-grade pairwise anchor swap (including swapping a locked Klinik cell with an unlocked regular anchor slot)
       for (let gK = 2; gK <= 6 && !resolvedOne; gK++) {
         for (let a = 0; a < klinikAnchors.length && !resolvedOne; a++) {
-          for (let b = a + 1; b < klinikAnchors.length && !resolvedOne; b++) {
+          for (let b = 0; b < klinikAnchors.length && !resolvedOne; b++) {
+            if (a === b) continue;
             const tA = klinikAnchors[a];
             const tB = klinikAnchors[b];
             const sA = findAnyActiveSlotInfo(gK, tA.day, tA.slotId);
             const sB = findAnyActiveSlotInfo(gK, tB.day, tB.slotId);
             if (!sA || !sB) continue;
             const cA = grid[gK]?.[tA.day]?.[tA.slotId];
-            const cB = grid[gK]?.[tB.day]?.[tB.slotId];
-            if (!cA || !cB || !isKlinikAnchorCode(cA.subjectCode) || !isKlinikAnchorCode(cB.subjectCode)) continue;
+            const cB = grid[gK]?.[tB.day]?.[tB.slotId] || null;
+            if (!cA || !isKlinikCell(cA)) continue;
+            if (cB && isKlinikCell(cB) && b < a) continue;
+            if (cB && !isKlinikCell(cB) && (cB.isLocked || cB.subjectCode === 'PN' || cB.subjectCode === 'PJ')) continue;
             const coords = [
               { grade: gK, day: tA.day, slot: sA },
               { grade: gK, day: tB.day, slot: sB },
             ];
+            const beforeLayout =
+              countDaySubjectLayoutViolations(gK, tA.day) + countDaySubjectLayoutViolations(gK, tB.day);
             const bLoc = sumLocalClashes(coords);
             grid[gK][tA.day][tA.slotId] = cB;
             grid[gK][tB.day][tB.slotId] = cA;
-            const aLoc = sumLocalClashes(coords);
+            const afterLayout =
+              countDaySubjectLayoutViolations(gK, tA.day) + countDaySubjectLayoutViolations(gK, tB.day);
+            const aLoc = !cB || isKlinikCell(cB) || afterLayout <= beforeLayout ? sumLocalClashes(coords) : 9999;
             if (aLoc < bLoc) {
               fixedCount += bLoc - aLoc;
               resolvedOne = true;
@@ -4967,7 +5041,7 @@ export function repairScheduleViolations(
           }
         }
       }
-      // T1 W5 (isAutoPKAR) cross-day swap if a clash still hits T1 W5
+      // T1 W5 (isAutoPKAR) cross-day swap OR clash-free teacher re-pairing if a clash still hits T1 W5
       if (!resolvedOne && clashes.some((cl) => (cl.gradeA === 1 && cl.slotA === 'W5') || (cl.gradeB === 1 && cl.slotB === 'W5'))) {
         for (let di = 0; di < DAYS_OF_WEEK.length && !resolvedOne; di++) {
           for (let dj = di + 1; dj < DAYS_OF_WEEK.length && !resolvedOne; dj++) {
@@ -4993,6 +5067,47 @@ export function repairScheduleViolations(
             }
             grid[1][dA]['W5'] = cA;
             grid[1][dB]['W5'] = cB;
+          }
+        }
+        // Fallback: re-pair a clashing T1 W5 cell to a free non-GPI teacher teaching Tahun 1
+        if (!resolvedOne) {
+          for (const cl of clashes) {
+            if (resolvedOne) break;
+            const w5Day = (cl.gradeA === 1 && cl.slotA === 'W5') || (cl.gradeB === 1 && cl.slotB === 'W5') ? cl.day : null;
+            if (!w5Day) continue;
+            const sW5 = findAnyActiveSlotInfo(1, w5Day, 'W5');
+            const cW5 = sW5 ? grid[1]?.[w5Day]?.['W5'] : null;
+            if (!sW5 || !cW5 || !cW5.isAutoPKAR) continue;
+            const t1Cands: string[] = [];
+            for (const dScan of [w5Day, ...DAYS_OF_WEEK.filter((d) => d !== w5Day)]) {
+              for (const rs of getRegSlotsCached(1, dScan)) {
+                const rc = grid[1]?.[dScan]?.[rs.slotId];
+                if (!rc || !rc.teacherCode?.trim()) continue;
+                getCellTeachersFast(rc).forEach((tc) => {
+                  if (!isPaiOrGpiTeacher({ code: tc }) && !t1Cands.includes(tc)) {
+                    t1Cands.push(tc);
+                  }
+                });
+              }
+            }
+            const origT = cW5.teacherCode;
+            const origTN = cW5.teacherName;
+            const bLoc = countLocalClashesAtSlot(1, w5Day, sW5);
+            for (const candT of t1Cands) {
+              if (candT === origT) continue;
+              cW5.teacherCode = candT;
+              cW5.teacherName = candT;
+              const aLoc = countLocalClashesAtSlot(1, w5Day, sW5);
+              if (aLoc < bLoc) {
+                fixedCount += bLoc - aLoc;
+                resolvedOne = true;
+                break;
+              }
+            }
+            if (!resolvedOne) {
+              cW5.teacherCode = origT;
+              cW5.teacherName = origTN;
+            }
           }
         }
       }
@@ -10543,7 +10658,28 @@ export function repairScheduleViolations(
   }
 
   dbgLog('AFTER_P2');
-  autoPairPKARInGrid(grid, academicYear);
+  // Post-P2 safety cleanup: fix any residual Rentas Rehat left after Phase 2 without introducing clashes
+  if (getSameDaySubjectViolationsFast(grid, academicYear).some((v) => v.kind === 'CROSS_RECESS')) {
+    runPhase1CLayoutRepair(650, 16);
+  }
+  // Only re-pair T1 W5 if any day is missing/empty/GPI or has a W5 clash (never overwrite clash-free W5 teachers)
+  const w5SlotInfo: SlotTimeInfo = {
+    slotId: 'W5',
+    label: 'W5',
+    startTime: '09:15',
+    endTime: '09:45',
+    startMinutes: 555,
+    endMinutes: 585,
+    isRecess: false,
+  };
+  const needsW5Repair = DAYS_OF_WEEK.some((d) => {
+    const w5c = grid[1]?.[d]?.['W5'];
+    if (!w5c || !w5c.teacherCode?.trim() || isPaiOrGpiTeacher({ code: w5c.teacherCode })) return true;
+    return countLocalClashesAtSlot(1, d, w5SlotInfo) > 0;
+  });
+  if (needsW5Repair) {
+    autoPairPKARInGrid(grid, academicYear);
+  }
   dbgLog('AFTER_PKAR');
   const validation = validateTimetable(grid, academicYear, normalizedPemCode);
 
@@ -10890,7 +11026,7 @@ export function reconcileGridTeachersWithMatrix(
     });
   });
 
-  autoPairPKARInGrid(grid, academicYear, matrixData);
+  autoPairPKARInGrid(grid, academicYear, matrixData, !onlyFixInvalidOrGpi);
   return grid;
 }
 
@@ -10950,28 +11086,26 @@ export function smartAutoRepairSchedule(params: {
   const hasHardIssues = (v: TimetableValidationReport) =>
     v.clashCount > 0 || v.emptyRegularSlots.length > 0 || v.consecutive6PlusCount > 0 || v.crossRecessCount > 0;
 
-  if ((hasHardIssues(bestVal) || bestVal.consecutive5OnlyCount >= 3) && matrixData.length > 0 && hasAnyTeacherAssigned(matrixData)) {
+  if (hasHardIssues(bestVal) && matrixData.length > 0 && hasAnyTeacherAssigned(matrixData)) {
     // Stage A: Reconcile mismatched/corrupted cell teachers with matrixData + swap-repair (only when hard issues exist)
-    if (hasHardIssues(bestVal)) {
-      const syncedGrid = hydrateSchedulePemulihanLinks(
-        reconcileGridTeachersWithMatrix(initialClean, matrixData, academicYear, false),
-        safePemCode
-      );
-      const syncedRep = repairScheduleViolations(syncedGrid, academicYear, safePemCode);
-      syncedRep.grid = hydrateSchedulePemulihanLinks(syncedRep.grid, safePemCode);
-      syncedRep.validation = validateTimetable(syncedRep.grid, academicYear, safePemCode);
-      const syncedScore = scoreReport(syncedRep.grid, syncedRep.validation);
-      if (syncedScore < bestScore) {
-        bestGrid = syncedRep.grid;
-        bestVal = syncedRep.validation;
-        bestRemaining = syncedRep.remainingViolations;
-        bestScore = syncedScore;
-        usedMatrixSync = true;
-      }
+    const syncedGrid = hydrateSchedulePemulihanLinks(
+      reconcileGridTeachersWithMatrix(initialClean, matrixData, academicYear, false),
+      safePemCode
+    );
+    const syncedRep = repairScheduleViolations(syncedGrid, academicYear, safePemCode);
+    syncedRep.grid = hydrateSchedulePemulihanLinks(syncedRep.grid, safePemCode);
+    syncedRep.validation = validateTimetable(syncedRep.grid, academicYear, safePemCode);
+    const syncedScore = scoreReport(syncedRep.grid, syncedRep.validation);
+    if (syncedScore < bestScore) {
+      bestGrid = syncedRep.grid;
+      bestVal = syncedRep.validation;
+      bestRemaining = syncedRep.remainingViolations;
+      bestScore = syncedScore;
+      usedMatrixSync = true;
     }
 
-    // Stage B: If severe clashes/6+ streaks or >=3 5-streaks remain, run clean generation across multiple seeds preserving MEMBACA & TASMIK
-    if (hasHardIssues(bestVal) || bestVal.consecutive5OnlyCount >= 3) {
+    // Stage B: Only if hard clashes/empty/6+ streaks/cross-recess STILL remain, run clean generation preserving MEMBACA & TASMIK
+    if (hasHardIssues(bestVal)) {
       for (const trySeed of [1, 0, 2]) {
         const gen = generateAutoSchedule(matrixData, classTeachers, academicYear, trySeed, safePemCode, teacherPositions);
         const genGrid: ScheduleGrid = JSON.parse(JSON.stringify(gen.grid));
@@ -10999,8 +11133,10 @@ export function smartAutoRepairSchedule(params: {
                 if ((prevCell.subjectCode || '').toUpperCase() === 'TASMIK' && prevCell.teacherCode?.trim()) {
                   if (!genGrid[grade]) genGrid[grade] = {} as any;
                   if (!genGrid[grade][day]) genGrid[grade][day] = {};
-                  if (slotId === 'TASMIK' || !genGrid[grade][day][slotId]) {
-                    genGrid[grade][day][slotId] = JSON.parse(JSON.stringify(prevCell));
+                  if (slotId === 'TASMIK') {
+                    genGrid[grade][day]['TASMIK'] = JSON.parse(JSON.stringify(prevCell));
+                  } else if (!genGrid[grade][day]['TASMIK']?.teacherCode?.trim()) {
+                    genGrid[grade][day]['TASMIK'] = JSON.parse(JSON.stringify(prevCell));
                   }
                 }
               });
@@ -11008,10 +11144,15 @@ export function smartAutoRepairSchedule(params: {
           });
         });
 
-        const hydratedGen = hydrateSchedulePemulihanLinks(genGrid, safePemCode);
-        const genVal = validateTimetable(hydratedGen, academicYear, safePemCode);
+        let hydratedGen = hydrateSchedulePemulihanLinks(genGrid, safePemCode);
+        let genVal = validateTimetable(hydratedGen, academicYear, safePemCode);
+        if (hasHardIssues(genVal)) {
+          const genRep = repairScheduleViolations(hydratedGen, academicYear, safePemCode);
+          hydratedGen = hydrateSchedulePemulihanLinks(genRep.grid, safePemCode);
+          genVal = validateTimetable(hydratedGen, academicYear, safePemCode);
+        }
         const genScore = scoreReport(hydratedGen, genVal);
-        if (genScore < bestScore && (hasHardIssues(bestVal) || !hasHardIssues(genVal))) {
+        if (genScore < bestScore) {
           bestGrid = hydratedGen;
           bestVal = genVal;
           bestScore = genScore;
@@ -11042,5 +11183,151 @@ export function smartAutoRepairSchedule(params: {
     validation: bestVal,
     usedMatrixSync,
     usedRegeneration,
+  };
+}
+
+/**
+ * Localized micro-repair after 1–2 manual cell edits.
+ * Temporarily locks `editedCoords` so the user's intended placement stays put while
+ * colliding/violating neighbors adjust minimally (never wiping/regenerating the schedule).
+ */
+export function repairAfterManualEdit(
+  inputGrid: ScheduleGrid,
+  editedCoords: Array<{ grade: number; day: DayOfWeek; slotId: string }>,
+  academicYear: string = '2027',
+  guruPemulihanCode?: string
+): { grid: ScheduleGrid; fixedCount: number; validation: TimetableValidationReport } {
+  const safePemCode = sanitizePemulihanCode(guruPemulihanCode);
+  const workGrid: ScheduleGrid = JSON.parse(JSON.stringify(inputGrid));
+  const savedLocks: Array<{ grade: number; day: DayOfWeek; slotId: string; prevLocked?: boolean }> = [];
+
+  editedCoords.forEach(({ grade, day, slotId }) => {
+    const cell = workGrid[grade]?.[day]?.[slotId];
+    if (cell) {
+      savedLocks.push({ grade, day, slotId, prevLocked: cell.isLocked });
+      cell.isLocked = true;
+    }
+  });
+
+  const rep = repairScheduleViolations(workGrid, academicYear, safePemCode);
+
+  savedLocks.forEach(({ grade, day, slotId, prevLocked }) => {
+    const cell = rep.grid[grade]?.[day]?.[slotId];
+    if (cell) {
+      if (prevLocked === undefined) {
+        delete cell.isLocked;
+      } else {
+        cell.isLocked = prevLocked;
+      }
+    }
+  });
+
+  rep.grid = hydrateSchedulePemulihanLinks(rep.grid, safePemCode);
+  const validation = validateTimetable(rep.grid, academicYear, safePemCode);
+  return { grid: rep.grid, fixedCount: rep.fixedCount, validation };
+}
+
+export interface ScheduleHealthDiagnostic {
+  validation: TimetableValidationReport;
+  audit: ScheduleAuditReport;
+  matrixConflicts: string[];
+  clashDetails: string[];
+  crossRecessDetails: string[];
+  streak6Details: string[];
+  emptySlotDetails: string[];
+}
+
+/**
+ * Systematic root-cause diagnostics across both the current ScheduleGrid and Agihan Mengajar matrixData.
+ */
+export function diagnoseScheduleHealth(
+  grid: ScheduleGrid,
+  matrixData: SubjectAllocationRow[] = [],
+  academicYear: string = '2027',
+  guruPemulihanCode?: string
+): ScheduleHealthDiagnostic {
+  const safePem = sanitizePemulihanCode(guruPemulihanCode);
+  const validation = validateTimetable(grid, academicYear, safePem);
+  const audit = auditScheduleWorkload(grid, [], academicYear, safePem);
+
+  const matrixConflicts: string[] = [];
+  if (matrixData.length > 0 && hasAnyTeacherAssigned(matrixData)) {
+    const teacherWeekly = new Map<string, number>();
+    const t23KlinikSlots = new Map<string, number>();
+
+    matrixData.forEach((row) => {
+      const sc = (row.subjectCode || '').trim().toUpperCase();
+      if (!sc || sc === 'PN' || sc === 'TASMIK' || sc === 'MEMBACA' || sc === 'KEROHANIAN') return;
+      for (let g = 1; g <= 6; g++) {
+        const p = Number(row.periods?.[g] || 0);
+        if (p <= 0) continue;
+        const primary = (row.teachers?.[g] || '').trim();
+        const secondary = sc === 'AM' ? (row.secondaryTeachers?.[g] || '').trim() : '';
+        const teachers = Array.from(
+          new Set(
+            [primary, secondary]
+              .flatMap((x) => x.split(/[\/,&+]/))
+              .map((x) => x.trim().toUpperCase())
+              .filter(Boolean)
+          )
+        );
+        teachers.forEach((t) => {
+          teacherWeekly.set(t, (teacherWeekly.get(t) || 0) + p);
+          if ((g === 2 || g === 3) && KLINIK_CODES.has(sc)) {
+            const slotNeed = p >= 0.9 ? Math.round(p) : 1;
+            t23KlinikSlots.set(t, (t23KlinikSlots.get(t) || 0) + slotNeed);
+          }
+        });
+      }
+    });
+
+    t23KlinikSlots.forEach((count, t) => {
+      if (count > 3) {
+        matrixConflicts.push(
+          `Agihan Klinik T.2+T.3 Guru [${t}] = ${count} sesi, melebihi 3 slot anchor Klinik dibenarkan (Isnin W11, Selasa W11, Jumaat W8) — punca bertindih!`
+        );
+      }
+    });
+
+    teacherWeekly.forEach((w, t) => {
+      if (w > 40) {
+        matrixConflicts.push(
+          `Agihan Mingguan Guru [${t}] = ${w.toFixed(1)}w melebihi had maksimum 40w/minggu (8w × 5 hari).`
+        );
+      }
+    });
+  }
+
+  const clashDetails = validation.clashes.map((c) => {
+    const cellA = grid[c.gradeA]?.[c.day]?.[c.slotA];
+    const cellB = grid[c.gradeB]?.[c.day]?.[c.slotB];
+    const sA = cellA?.subjectCode || '-';
+    const sB = cellB?.subjectCode || '-';
+    const timeStr = c.timeA === c.timeB ? c.timeA : `${c.timeA} / ${c.timeB}`;
+    return `Guru [${c.teacherCode}] · ${c.day} · T.${c.gradeA} ${c.slotA} (${sA}) ↔ T.${c.gradeB} ${c.slotB} (${sB}) [${timeStr}]`;
+  });
+
+  const sameDayIssues = getSameDaySubjectViolationsFast(grid, academicYear);
+  const crossRecessDetails = sameDayIssues
+    .filter((i) => i.kind === 'CROSS_RECESS')
+    .map(
+      (i) =>
+        `Tahun ${i.grade} · ${i.day} · Subjek [${i.subjectCode}] terpecah Sebelum & Selepas Rehat (${i.preSlots.map((s) => s.slotId).join(',')} / ${i.postSlots.map((s) => s.slotId).join(',')})`
+    );
+
+  const streak6Details = validation.consecutive5PlusViolations.filter(
+    (msg) => msg.includes('Melebihi 5') || msg.includes('Melebihi had maks 5')
+  );
+
+  const emptySlotDetails = validation.emptyRegularSlots.map((e) => e.label);
+
+  return {
+    validation,
+    audit,
+    matrixConflicts,
+    clashDetails,
+    crossRecessDetails,
+    streak6Details,
+    emptySlotDetails,
   };
 }

@@ -16,6 +16,10 @@ import {
 } from './types';
 import { auditScheduleWorkload, autoPairPKARInGrid } from './autoScheduler';
 import { getAllCellTeacherCodes } from '../../utils/lampiranData';
+import {
+  getMaxConsecutiveTeachingStreakInHalfDay,
+  isPJConsecutiveDayViolated,
+} from '../../utils/timetableEngine';
 
 export interface UnscheduledLessonCard {
   id: string;
@@ -55,6 +59,7 @@ export interface SlotRadarStatus {
   locked?: boolean;
   hasTeacherClash: boolean;
   workloadExceeded: boolean;
+  ruleViolation?: 'CROSS_RECESS' | 'CONSECUTIVE_6' | 'PJ_RULE';
   clashLabel?: string;
   reason?: string;
 }
@@ -572,6 +577,140 @@ export function evaluateSlotDropRadar(
           clashLabel: msg,
           reason: msg,
         };
+      }
+    }
+  }
+
+  // 4. Check PJ W1/W2 & consecutive-day rules for movedCell & swapped cell
+  const checkPjAtCoord = (gCheck: number, dCheck: DayOfWeek, sidCheck: string, cellCheck: TimetableCell | null): string | null => {
+    if (!cellCheck || (cellCheck.subjectCode || '').trim().toUpperCase() !== 'PJ') return null;
+    if (sidCheck !== 'W1' && sidCheck !== 'W2') {
+      return `PJ hanya dibenarkan pada slot W1/W2 (${dCheck} ${sidCheck})`;
+    }
+    if (gCheck >= 2) {
+      const otherPjDays = DAYS_OF_WEEK.filter((d) => {
+        if (d === dCheck) return false;
+        const srcGrid = d === targetDay || (candidate.fromSlot && d === candidate.fromSlot.day) ? simGrid : grid;
+        return getGradeDaySlots(gCheck, d, academicYear).some(
+          (s) => !s.isRecess && (srcGrid[gCheck]?.[d]?.[s.slotId]?.subjectCode || '').trim().toUpperCase() === 'PJ'
+        );
+      });
+      if (isPJConsecutiveDayViolated(gCheck, otherPjDays, dCheck)) {
+        return `PJ Tahun ${gCheck} tidak boleh pada hari berturutan (${dCheck})`;
+      }
+    }
+    return null;
+  };
+  const pjErrDest = checkPjAtCoord(targetGrade, targetDay, targetSlotId, movedCell);
+  if (pjErrDest) {
+    return {
+      valid: false,
+      hasTeacherClash: false,
+      workloadExceeded: false,
+      ruleViolation: 'PJ_RULE',
+      clashLabel: pjErrDest,
+      reason: pjErrDest,
+    };
+  }
+  if (candidate.fromSlot && existingTargetCell) {
+    const pjErrSrc = checkPjAtCoord(candidate.fromSlot.grade, candidate.fromSlot.day, candidate.fromSlot.slotId, existingTargetCell);
+    if (pjErrSrc) {
+      return {
+        valid: false,
+        hasTeacherClash: false,
+        workloadExceeded: false,
+        ruleViolation: 'PJ_RULE',
+        clashLabel: pjErrSrc,
+        reason: pjErrSrc,
+      };
+    }
+  }
+
+  // 5. Check Rentas Rehat (same subject on both sides of Rehat on targetDay / fromDay)
+  const hasCrossRecessForSub = (gSource: ScheduleGrid, gCheck: number, dCheck: DayOfWeek, scRaw: string): boolean => {
+    const scU = (scRaw || '').trim().toUpperCase();
+    if (!scU || scU === 'PN' || scU === 'MEMBACA' || scU === 'KEROHANIAN' || scU === 'TASMIK' || scU.startsWith('KLI')) return false;
+    let hasPre = false;
+    let hasPost = false;
+    for (const s of getGradeDaySlots(gCheck, dCheck, academicYear)) {
+      if (s.isRecess || s.slotId === 'MEMBACA' || s.slotId === 'TASMIK' || s.slotId === 'PKAR' || (gCheck === 1 && s.slotId === 'W5')) continue;
+      const cell = gSource[gCheck]?.[dCheck]?.[s.slotId];
+      if (!cell || (cell.subjectCode || '').trim().toUpperCase() !== scU) continue;
+      if (s.endMinutes <= 585) hasPre = true;
+      else if (s.startMinutes >= 615) hasPost = true;
+    }
+    return hasPre && hasPost;
+  };
+  if (
+    hasCrossRecessForSub(simGrid, targetGrade, targetDay, movedCell.subjectCode) &&
+    !hasCrossRecessForSub(grid, targetGrade, targetDay, movedCell.subjectCode)
+  ) {
+    const msg = `Rentas Rehat: Subjek [${movedCell.subjectCode}] terpecah sebelum & selepas Rehat pada ${targetDay}`;
+    return {
+      valid: false,
+      hasTeacherClash: false,
+      workloadExceeded: false,
+      ruleViolation: 'CROSS_RECESS',
+      clashLabel: msg,
+      reason: msg,
+    };
+  }
+  if (
+    candidate.fromSlot &&
+    existingTargetCell &&
+    hasCrossRecessForSub(simGrid, candidate.fromSlot.grade, candidate.fromSlot.day, existingTargetCell.subjectCode) &&
+    !hasCrossRecessForSub(grid, candidate.fromSlot.grade, candidate.fromSlot.day, existingTargetCell.subjectCode)
+  ) {
+    const msg = `Rentas Rehat: Subjek [${existingTargetCell.subjectCode}] terpecah sebelum & selepas Rehat pada ${candidate.fromSlot.day}`;
+    return {
+      valid: false,
+      hasTeacherClash: false,
+      workloadExceeded: false,
+      ruleViolation: 'CROSS_RECESS',
+      clashLabel: msg,
+      reason: msg,
+    };
+  }
+
+  // 6. Check >= 6 consecutive periods in a half-day for moved/swapped teachers
+  const getTeacherHalfDayMaxStreak = (gSource: ScheduleGrid, tCode: string, dCheck: DayOfWeek): number => {
+    const ivs: Array<{ startMinutes: number; endMinutes: number }> = [];
+    const seen = new Set<string>();
+    for (let g = 1; g <= 6; g++) {
+      for (const s of getGradeDaySlots(g, dCheck, academicYear)) {
+        if (s.isRecess || s.slotId === 'MEMBACA' || s.slotId === 'TASMIK' || s.slotId === 'PKAR') continue;
+        const c = gSource[g]?.[dCheck]?.[s.slotId];
+        if (!c || (c.subjectCode || '').toUpperCase() === 'PN') continue;
+        if (getAllCellTeacherCodes(c, guruPemulihanCode).includes(tCode)) {
+          const k = `${s.startMinutes}_${s.endMinutes}`;
+          if (!seen.has(k)) {
+            seen.add(k);
+            ivs.push({ startMinutes: s.startMinutes, endMinutes: s.endMinutes });
+          }
+        }
+      }
+    }
+    const preMax = getMaxConsecutiveTeachingStreakInHalfDay(ivs.filter((x) => x.endMinutes <= 585));
+    const postMax = getMaxConsecutiveTeachingStreakInHalfDay(ivs.filter((x) => x.startMinutes >= 615));
+    return Math.max(preMax, postMax);
+  };
+
+  for (const tCode of affectedTeachers) {
+    for (const d of affectedDays) {
+      const afterMax = getTeacherHalfDayMaxStreak(simGrid, tCode, d);
+      if (afterMax >= 6) {
+        const beforeMax = getTeacherHalfDayMaxStreak(grid, tCode, d);
+        if (afterMax > beforeMax) {
+          const msg = `Had ≥6w berturut-turut: Guru [${tCode}] = ${afterMax}w berturut pada ${d}`;
+          return {
+            valid: false,
+            hasTeacherClash: false,
+            workloadExceeded: false,
+            ruleViolation: 'CONSECUTIVE_6',
+            clashLabel: msg,
+            reason: msg,
+          };
+        }
       }
     }
   }

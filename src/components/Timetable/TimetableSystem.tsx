@@ -49,6 +49,7 @@ import {
   autoPairPKARInGrid,
   createEmptyScheduleGrid, 
   detectScheduleClashes, 
+  diagnoseScheduleHealth,
   generateAutoSchedule,
   reconcileGridTeachersWithMatrix,
   repairScheduleViolations,
@@ -809,10 +810,12 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
     [teacherMapping.list]
   );
 
-  const timetableValidation = useMemo(
-    () => validateTimetable(schedule, selectedYear, guruPemulihanCode),
-    [schedule, selectedYear, guruPemulihanCode]
+  const healthDiagnostic = useMemo(
+    () => diagnoseScheduleHealth(schedule, matrixData, selectedYear, guruPemulihanCode),
+    [schedule, matrixData, selectedYear, guruPemulihanCode]
   );
+
+  const timetableValidation = healthDiagnostic.validation;
 
   // Re-evaluate minute-level clashes (including Guru Pemulihan) whenever schedule, year, or Guru Pemulihan changes
   useEffect(() => {
@@ -1726,71 +1729,120 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
           />
         )}
 
-      {isAcademicAdmin && activeTab !== 'AGIHAN' && (
-        <div
-          className={`p-3.5 rounded-2xl border text-xs font-bold flex flex-wrap items-center justify-between gap-3 print:hidden ${
-            timetableValidation.isValid
-              ? 'bg-emerald-950/50 border-emerald-700/60 text-emerald-200'
-              : 'bg-rose-950/60 border-rose-600/70 text-rose-200'
-          }`}
-        >
-          <div className="flex items-center gap-2">
-            {timetableValidation.isValid ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-            ) : (
-              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-            )}
-            <span>{timetableValidation.summaryText}</span>
-            {timetableValidation.emptyRegularSlots.length > 0 && (
-              <span className="px-2 py-0.5 rounded-md bg-rose-500/20 border border-rose-500/40 text-rose-200 text-[10px] font-black">
-                {timetableValidation.emptyRegularSlots.length} Slot Kosong
-              </span>
+      {isAcademicAdmin && activeTab !== 'AGIHAN' && (() => {
+        const hasDiagIssues =
+          !timetableValidation.isValid ||
+          timetableValidation.crossRecessCount > 0 ||
+          timetableValidation.emptyRegularSlots.length > 0 ||
+          healthDiagnostic.matrixConflicts.length > 0;
+        return (
+          <div
+            className={`p-3.5 rounded-2xl border text-xs font-bold space-y-2.5 print:hidden ${
+              !hasDiagIssues
+                ? 'bg-emerald-950/50 border-emerald-700/60 text-emerald-200'
+                : 'bg-rose-950/60 border-rose-600/70 text-rose-200'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 flex-wrap">
+                {!hasDiagIssues ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                )}
+                <span>{timetableValidation.summaryText}</span>
+                {timetableValidation.emptyRegularSlots.length > 0 && (
+                  <span className="px-2 py-0.5 rounded-md bg-rose-500/20 border border-rose-500/40 text-rose-200 text-[10px] font-black">
+                    {timetableValidation.emptyRegularSlots.length} Slot Kosong
+                  </span>
+                )}
+                {timetableValidation.crossRecessCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-md bg-rose-500/20 border border-rose-500/40 text-rose-200 text-[10px] font-black">
+                    {timetableValidation.crossRecessCount} Rentas Rehat
+                  </span>
+                )}
+              </div>
+              {hasDiagIssues && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const effectiveMatrix =
+                      isLegacySchool && !hasAnyTeacherAssigned(matrixData)
+                        ? hydrateMatrixTeachers(matrixData, selectedYear, true)
+                        : matrixData;
+                    const effectiveClassTeachers =
+                      isLegacySchool && Object.values(classTeachers || {}).filter(Boolean).length === 0
+                        ? getDefaultClassTeachers(true)
+                        : classTeachers;
+                    const teacherPositions = Object.fromEntries(
+                      teacherMapping.list
+                        .filter((t) => t.code && (t.position || t.role))
+                        .map((t) => [t.code.trim().toUpperCase(), String(t.position || t.role || '')])
+                    );
+                    const repaired = smartAutoRepairSchedule({
+                      schedule,
+                      matrixData: effectiveMatrix,
+                      classTeachers: effectiveClassTeachers,
+                      academicYear: selectedYear,
+                      guruPemulihanCode,
+                      teacherPositions,
+                    });
+                    handleUpdateSchedule(repaired.grid);
+                    if (!previewingVersionIdRef.current) {
+                      flushPendingScheduleSave();
+                    }
+                    setSaveStatus(
+                      repaired.validation.isValid
+                        ? `Auto-Baiki selesai (${repaired.fixedCount} kes dibaiki): ${repaired.validation.summaryText}`
+                        : `Amaran Auto-Baiki (${repaired.validation.clashCount} konflik kekal): semak punca di panel diagnostik.`
+                    );
+                    setTimeout(() => setSaveStatus(null), 6000);
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-black uppercase tracking-wider cursor-pointer"
+                >
+                  <Wrench className="w-3.5 h-3.5" />
+                  <span>Baiki Automatik</span>
+                </button>
+              )}
+            </div>
+
+            {hasDiagIssues && (
+              <div className="pt-2 border-t border-rose-500/30 grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px] font-mono font-medium">
+                {healthDiagnostic.matrixConflicts.map((msg, i) => (
+                  <div key={`mx_${i}`} className="bg-amber-950/60 border border-amber-500/50 text-amber-200 rounded-xl px-2.5 py-1.5">
+                    <span className="font-black text-amber-300">[Punca Agihan Mengajar] </span>
+                    {msg}
+                  </div>
+                ))}
+                {healthDiagnostic.clashDetails.slice(0, 6).map((msg, i) => (
+                  <div key={`cl_${i}`} className="bg-rose-950/80 border border-rose-500/40 text-rose-100 rounded-xl px-2.5 py-1.5">
+                    <span className="font-black text-rose-300">[Bertembung] </span>
+                    {msg}
+                  </div>
+                ))}
+                {healthDiagnostic.crossRecessDetails.slice(0, 4).map((msg, i) => (
+                  <div key={`cr_${i}`} className="bg-rose-950/80 border border-rose-500/40 text-rose-100 rounded-xl px-2.5 py-1.5">
+                    <span className="font-black text-rose-300">[Rentas Rehat] </span>
+                    {msg}
+                  </div>
+                ))}
+                {healthDiagnostic.streak6Details.slice(0, 4).map((msg, i) => (
+                  <div key={`st_${i}`} className="bg-rose-950/80 border border-rose-500/40 text-rose-100 rounded-xl px-2.5 py-1.5">
+                    <span className="font-black text-rose-300">[≥6w Berturut] </span>
+                    {msg}
+                  </div>
+                ))}
+                {healthDiagnostic.emptySlotDetails.slice(0, 4).map((msg, i) => (
+                  <div key={`em_${i}`} className="bg-rose-950/80 border border-rose-500/40 text-rose-100 rounded-xl px-2.5 py-1.5">
+                    <span className="font-black text-rose-300">[Slot Kosong] </span>
+                    {msg}
+                  </div>
+                ))}
+              </div>
             )}
           </div>
-          {!timetableValidation.isValid && (
-            <button
-              type="button"
-              onClick={() => {
-                const effectiveMatrix =
-                  isLegacySchool && !hasAnyTeacherAssigned(matrixData)
-                    ? hydrateMatrixTeachers(matrixData, selectedYear, true)
-                    : matrixData;
-                const effectiveClassTeachers =
-                  isLegacySchool && Object.values(classTeachers || {}).filter(Boolean).length === 0
-                    ? getDefaultClassTeachers(true)
-                    : classTeachers;
-                const teacherPositions = Object.fromEntries(
-                  teacherMapping.list
-                    .filter((t) => t.code && (t.position || t.role))
-                    .map((t) => [t.code.trim().toUpperCase(), String(t.position || t.role || '')])
-                );
-                const repaired = smartAutoRepairSchedule({
-                  schedule,
-                  matrixData: effectiveMatrix,
-                  classTeachers: effectiveClassTeachers,
-                  academicYear: selectedYear,
-                  guruPemulihanCode,
-                  teacherPositions,
-                });
-                handleUpdateSchedule(repaired.grid);
-                if (!previewingVersionIdRef.current) {
-                  flushPendingScheduleSave();
-                }
-                setSaveStatus(
-                  repaired.validation.isValid
-                    ? `Auto-Baiki selesai (${repaired.fixedCount} kes dibaiki): ${repaired.validation.summaryText}`
-                    : `Auto-Baiki: ${repaired.validation.summaryText}`
-                );
-                setTimeout(() => setSaveStatus(null), 5000);
-              }}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-black uppercase tracking-wider cursor-pointer"
-            >
-              <Wrench className="w-3.5 h-3.5" />
-              <span>Baiki Automatik</span>
-            </button>
-          )}
-        </div>
-      )}
+        );
+      })()}
 
       {saveStatus && (
         <div

@@ -12,6 +12,8 @@ import { SubjectAllocationRow } from './SchoolTimetableMatrix';
 import {
   autoPairPKARInGrid,
   auditScheduleWorkload,
+  diagnoseScheduleHealth,
+  repairAfterManualEdit,
   repairScheduleViolations,
   smartAutoRepairSchedule,
   validateTimetable,
@@ -140,6 +142,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
   const [dragOverDock, setDragOverDock] = useState<boolean>(false);
   const [dockGradeFilter, setDockGradeFilter] = useState<number | 'ALL'>('ALL');
   const [workloadAlert, setWorkloadAlert] = useState<string | null>(null);
+  const [confirmForceModalSave, setConfirmForceModalSave] = useState<boolean>(false);
 
   const [repairFeedback, setRepairFeedback] = useState<{ type: 'SUCCESS' | 'WARN'; text: string } | null>(null);
 
@@ -351,9 +354,80 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
     return g <= yr - 2026;
   };
 
+  const commitManualGridWithGuard = (
+    candidateGrid: ScheduleGrid,
+    editedCoords: Array<{ grade: number; day: DayOfWeek; slotId: string }>,
+    affectedTeachers: string[],
+    affectedDays: DayOfWeek[],
+    forceOverride: boolean = false
+  ): { ok: boolean; errorMsg?: string } => {
+    const capErr = checkDailyHardCapViolation(candidateGrid, affectedTeachers, affectedDays);
+    const beforeVal = validateTimetable(schedule, academicYear, guruPemulihanCode);
+    const afterVal = validateTimetable(candidateGrid, academicYear, guruPemulihanCode);
+
+    const noNewHardErrors =
+      !capErr &&
+      afterVal.clashCount <= beforeVal.clashCount &&
+      afterVal.consecutive6PlusCount <= beforeVal.consecutive6PlusCount &&
+      afterVal.crossRecessCount <= beforeVal.crossRecessCount &&
+      afterVal.emptyRegularSlots.length <= beforeVal.emptyRegularSlots.length;
+
+    if (noNewHardErrors || forceOverride) {
+      setWorkloadAlert(null);
+      setRepairFeedback(null);
+      onUpdateSchedule(candidateGrid);
+      return { ok: true };
+    }
+
+    // Attempt localized micro-repair keeping editedCoords fixed (never regenerates full timetable)
+    const canTryMicroRepair = editedCoords.every(
+      ({ day: d, slotId: sid }) => sid !== 'MEMBACA' && sid !== 'TASMIK' && !(d === 'SELASA' && sid === 'W1')
+    );
+    if (canTryMicroRepair && editedCoords.length > 0) {
+      const rep = repairAfterManualEdit(candidateGrid, editedCoords, academicYear, guruPemulihanCode);
+      const repCapErr = checkDailyHardCapViolation(rep.grid, affectedTeachers, DAYS_OF_WEEK);
+      const repOk =
+        !repCapErr &&
+        rep.validation.clashCount <= beforeVal.clashCount &&
+        rep.validation.consecutive6PlusCount <= beforeVal.consecutive6PlusCount &&
+        rep.validation.crossRecessCount <= beforeVal.crossRecessCount &&
+        rep.validation.emptyRegularSlots.length <= beforeVal.emptyRegularSlots.length;
+      if (repOk) {
+        setWorkloadAlert(null);
+        setRepairFeedback({
+          type: 'SUCCESS',
+          text: `Pelarasan mikro automatik (${Math.max(1, rep.fixedCount)} pelarasan berjiran) mengekalkan pindaan anda tanpa pertembungan atau Rentas Rehat.`,
+        });
+        onUpdateSchedule(rep.grid);
+        return { ok: true };
+      }
+    }
+
+    const diag = diagnoseScheduleHealth(candidateGrid, matrixData, academicYear, guruPemulihanCode);
+    const reasons: string[] = [];
+    if (capErr) reasons.push(capErr);
+    if (afterVal.clashCount > beforeVal.clashCount && diag.clashDetails.length > 0) {
+      reasons.push(`Pertembungan Guru: ${diag.clashDetails.slice(0, 2).join(' | ')}`);
+    }
+    if (afterVal.crossRecessCount > beforeVal.crossRecessCount && diag.crossRecessDetails.length > 0) {
+      reasons.push(`Rentas Rehat: ${diag.crossRecessDetails[0]}`);
+    }
+    if (afterVal.consecutive6PlusCount > beforeVal.consecutive6PlusCount && diag.streak6Details.length > 0) {
+      reasons.push(diag.streak6Details[0]);
+    }
+    if (afterVal.emptyRegularSlots.length > beforeVal.emptyRegularSlots.length) {
+      reasons.push(`Slot Kosong baharu dikesan (${afterVal.emptyRegularSlots.length} slot).`);
+    }
+    return {
+      ok: false,
+      errorMsg: reasons.join(' · ') || 'Perubahan mencetuskan konflik jadual yang tidak dapat diselesaikan.',
+    };
+  };
+
   const handleOpenEdit = (grade: number, day: DayOfWeek, slotId: string) => {
     if (slotId === 'REHAT') return;
     setWorkloadAlert(null);
+    setConfirmForceModalSave(false);
     const current = schedule[grade]?.[day]?.[slotId];
     setEditingCell({ grade, day, slotId, current });
     if (slotId === 'MEMBACA') {
@@ -389,7 +463,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
     return upper.slice(0, 8);
   };
 
-  const handleSaveCell = () => {
+  const handleSaveCell = (forceOverride: boolean = false) => {
     if (!editingCell) return;
     const { grade, day, slotId } = editingCell;
 
@@ -519,19 +593,19 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
       autoPairPKARInGrid(newGrid, academicYear, matrixData);
     }
 
-    const violationMsg = checkDailyHardCapViolation(
+    const saveGuard = commitManualGridWithGuard(
       newGrid,
+      [{ grade, day, slotId }],
       [editTeacherCode].filter(Boolean),
-      [day]
+      [day],
+      forceOverride
     );
-    if (violationMsg) {
-      setWorkloadAlert(violationMsg);
+    if (!saveGuard.ok) {
+      setWorkloadAlert(saveGuard.errorMsg || 'Konflik jadual dikesan.');
+      setConfirmForceModalSave(true);
       return;
     }
-
-    setWorkloadAlert(null);
-    setRepairFeedback(null);
-    onUpdateSchedule(newGrid);
+    setConfirmForceModalSave(false);
     setEditingCell(null);
   };
 
@@ -640,6 +714,17 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
         return;
       }
 
+      const cardUpper = card.subjectCode.trim().toUpperCase();
+      const isCardKlinik = cardUpper === 'KLINIK' || cardUpper.startsWith('KLI');
+      const isCardKlinikAnchor =
+        (targetDay === 'ISNIN' && targetSlotId === 'W11') ||
+        (targetDay === 'SELASA' && targetSlotId === 'W11') ||
+        (targetDay === 'JUMAAT' && targetSlotId === 'W8');
+      if ((targetGrade === 2 || targetGrade === 3) && isCardKlinik && !isCardKlinikAnchor) {
+        setWorkloadAlert('Klinik Tahun 2 & 3 hanya dibenarkan pada Isnin/Selasa W11 (12:45–13:15) dan Jumaat W8 (11:15–11:45).');
+        return;
+      }
+
       const newGrid: ScheduleGrid = JSON.parse(JSON.stringify(schedule));
       if (!newGrid[targetGrade]) newGrid[targetGrade] = {} as any;
       if (!newGrid[targetGrade][targetDay]) newGrid[targetGrade][targetDay] = {};
@@ -660,15 +745,17 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
 
       autoPairPKARInGrid(newGrid, academicYear, matrixData);
 
-      const violationMsg = checkDailyHardCapViolation(newGrid, [card.teacherCode], [targetDay]);
-      if (violationMsg) {
-        setWorkloadAlert(violationMsg);
+      const dockGuard = commitManualGridWithGuard(
+        newGrid,
+        [{ grade: targetGrade, day: targetDay, slotId: targetSlotId }],
+        [card.teacherCode].filter(Boolean),
+        [targetDay],
+        false
+      );
+      if (!dockGuard.ok) {
+        setWorkloadAlert(dockGuard.errorMsg || 'Penempatan kad mencetuskan konflik jadual.');
         return;
       }
-
-      setWorkloadAlert(null);
-      setRepairFeedback(null);
-      onUpdateSchedule(newGrid);
       return;
     }
 
@@ -721,15 +808,17 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
           autoPairPKARInGrid(newGrid, academicYear, matrixData);
         }
 
-        const violationMsg = checkDailyHardCapViolation(newGrid, [nextTeacherCode], [targetDay]);
-        if (violationMsg) {
-          setWorkloadAlert(violationMsg);
+        const teacherDropGuard = commitManualGridWithGuard(
+          newGrid,
+          [{ grade: targetGrade, day: targetDay, slotId: targetSlotId }],
+          [nextTeacherCode].filter(Boolean),
+          [targetDay],
+          false
+        );
+        if (!teacherDropGuard.ok) {
+          setWorkloadAlert(teacherDropGuard.errorMsg || 'Pertukaran guru mencetuskan konflik jadual.');
           return;
         }
-
-        setWorkloadAlert(null);
-        setRepairFeedback(null);
-        onUpdateSchedule(newGrid);
       }
       return;
     }
@@ -775,6 +864,22 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
       return;
     }
 
+    const isKliCell = (c: TimetableCell | null) => {
+      if (!c) return false;
+      const u = (c.subjectCode || '').trim().toUpperCase();
+      return u === 'KLINIK' || u.startsWith('KLI') || (Array.isArray(c.klinikHalfEntries) && c.klinikHalfEntries.length > 0);
+    };
+    const isT23Anchor = (d: DayOfWeek, sid: string) =>
+      (d === 'ISNIN' && sid === 'W11') || (d === 'SELASA' && sid === 'W11') || (d === 'JUMAAT' && sid === 'W8');
+    if ((targetGrade === 2 || targetGrade === 3) && isKliCell(cellA) && !isT23Anchor(targetDay, targetSlotId)) {
+      setWorkloadAlert('Klinik Tahun 2 & 3 hanya dibenarkan pada Isnin/Selasa W11 (12:45–13:15) dan Jumaat W8 (11:15–11:45).');
+      return;
+    }
+    if ((srcGrade === 2 || srcGrade === 3) && isKliCell(cellB) && !isT23Anchor(srcDay, srcSlotId)) {
+      setWorkloadAlert('Klinik Tahun 2 & 3 hanya dibenarkan pada Isnin/Selasa W11 (12:45–13:15) dan Jumaat W8 (11:15–11:45).');
+      return;
+    }
+
     if (
       targetSlotId === 'TASMIK' &&
       (targetDay === 'JUMAAT' || (cellA && cellA.subjectCode?.toUpperCase() !== 'TASMIK'))
@@ -806,15 +911,20 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
       cellA?.teacherCode || '',
       cellB?.teacherCode || '',
     ].filter(Boolean);
-    const violationMsg = checkDailyHardCapViolation(newGrid, affectedTeachers, [srcDay, targetDay]);
-    if (violationMsg) {
-      setWorkloadAlert(violationMsg);
+    const swapGuard = commitManualGridWithGuard(
+      newGrid,
+      [
+        { grade: srcGrade, day: srcDay, slotId: srcSlotId },
+        { grade: targetGrade, day: targetDay, slotId: targetSlotId },
+      ],
+      affectedTeachers,
+      Array.from(new Set([srcDay, targetDay])),
+      false
+    );
+    if (!swapGuard.ok) {
+      setWorkloadAlert(swapGuard.errorMsg || 'Pertukaran petak mencetuskan konflik jadual.');
       return;
     }
-
-    setWorkloadAlert(null);
-    setRepairFeedback(null);
-    onUpdateSchedule(newGrid);
   };
 
   const handleTriggerAutoSchedule = () => {
@@ -1336,7 +1446,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
             <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
             <div>
               <div className="font-black text-rose-300 uppercase tracking-wider text-[11px]">
-                Sekatan Had Maksimum 8 Waktu/Hari
+                Sekatan Konflik / Pelanggaran Jadual
               </div>
               <p className="mt-0.5 font-mono text-[11px]">{workloadAlert}</p>
             </div>
@@ -1927,7 +2037,15 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
 
                                 {isRadarHighlight && !radar?.valid && (
                                   <div className="mt-0.5 text-[8px] font-sans font-bold text-rose-300 leading-tight truncate px-0.5">
-                                    {radar?.workloadExceeded ? 'Had 8w' : 'Bertembung'}
+                                    {radar?.workloadExceeded
+                                      ? 'Had 8w'
+                                      : radar?.ruleViolation === 'CROSS_RECESS'
+                                      ? 'Rentas Rehat'
+                                      : radar?.ruleViolation === 'CONSECUTIVE_6'
+                                      ? '≥6w'
+                                      : radar?.ruleViolation === 'PJ_RULE'
+                                      ? 'Aturan PJ'
+                                      : 'Bertembung'}
                                   </div>
                                 )}
 
@@ -2491,18 +2609,28 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                 <button
                   onClick={() => {
                     setWorkloadAlert(null);
+                    setConfirmForceModalSave(false);
                     setEditingCell(null);
                   }}
                   className="px-3 py-2 rounded-xl text-xs font-bold text-slate-400 hover:text-white cursor-pointer"
                 >
                   Batal
                 </button>
-                <button
-                  onClick={handleSaveCell}
-                  className="flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold uppercase transition cursor-pointer"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" /> Simpan
-                </button>
+                {confirmForceModalSave ? (
+                  <button
+                    onClick={() => handleSaveCell(true)}
+                    className="flex items-center gap-1.5 px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-bold uppercase transition cursor-pointer"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5" /> Simpan Paksa (Ada Konflik)
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => handleSaveCell(false)}
+                    className="flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold uppercase transition cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" /> Simpan
+                  </button>
+                )}
               </div>
             </div>
           </div>
