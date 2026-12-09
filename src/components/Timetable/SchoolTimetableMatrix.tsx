@@ -252,9 +252,9 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
         category: 'KP2027_ONLY',
         subjectName: 'ALAM DAN MANUSIA: PEMBELAJARAN BERSEPADU',
         subjectCode: 'AM',
-        // KP2027 Tahap I (T1 & T2) 专属 3 节 (双师协同教学 Co-Teaching)
+        // KP2027 Tahap I (T1: 5 节, T2: 3 节 · 双师协同教学 Co-Teaching)
         periods: {
-          1: kp(1) ? 3 : 0,
+          1: kp(1) ? 5 : 0,
           2: kp(2) ? 3 : 0,
           3: 0, 4: 0, 5: 0, 6: 0,
         },
@@ -402,9 +402,9 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
       {
         id: 'klibi',
         category: 'COMMON',
-        subjectName: 'KLINIK BI (T.1: W5 + PKAR)',
+        subjectName: 'KLINIK BI (T.2–T.3 Sahaja)',
         subjectCode: 'KLIBI',
-        periods: { 1: 1, 2: 0.5, 3: 0.5, 4: 0, 5: 0, 6: 0 },
+        periods: { 1: 0, 2: 0.5, 3: 0.5, 4: 0, 5: 0, 6: 0 },
         teachers: emptyTeachers(),
       },
       {
@@ -832,9 +832,9 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
             Matriks Agihan Mengajar (Sesi {selectedYear})
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Jadual Seragam T.1–T.6 (07:00–07:15 Membaca/Kerohanian · W1–W5 07:15–09:45 · Rehat 09:45–10:15 · W6–W11 10:15–13:15 · Jumaat T1 11:15 / T2–T6 11:45):{' '}
+            Jadual Seragam T.1–T.6 (T1 Jumaat mula 07:00 tanpa Kerohanian · W5 BI · PKAR 09:30–09:45 JW · T1–T6 Tamat 11:45):{' '}
             <strong className="text-emerald-400">
-              T1: 44 Teras + 5 W5 (Klinik+PKAR) = 49 | T2–T6: 50 waktu
+              T1: 46 Teras + 4 W5 Klinik (Isn–Kha) + PKAR Jum (15m) = 51 | T2–T6: 50 waktu
             </strong>
             . Klinik T.2–T.3 dikunci di Isnin W11, Selasa W11 &amp; Jumaat W8 · TASMIK Isnin–Khamis 14:00–15:00!
           </p>
@@ -1202,17 +1202,17 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
                       <div className="font-mono text-sm">
                         {gradeTotalPeriods[g]} Waktu{' '}
                         {g === 1
-                          ? '(Termasuk 5 W5 Klinik+PKAR)'
+                          ? '(46 Teras + 4 Klinik Isn–Kha + PKAR Jum)'
                           : g === 2 || g === 3
                           ? '(Termasuk Klinik)'
                           : ''}
                       </div>
                       <div className="text-[10px] font-sans text-slate-300 font-bold mt-0.5">
-                        Sasaran: {g === 1 ? '49' : '50'} Waktu
+                        Sasaran: {g === 1 ? '50 (+PKAR 15m)' : '50'} Waktu
                       </div>
                       <div className="text-[9px] font-sans text-slate-500 font-normal">
                         {g === 1
-                          ? 'W5 = Klinik + PKAR (1 Waktu/Hari, Auto)'
+                          ? 'Isn–Kha W5 = Klinik+PKAR · Jum W5=BI, PKAR 09:30 (JW)'
                           : '(Tasmik: Isn–Kha 14:00–15:00 · 07:00 Membaca)'}
                       </div>
                     </td>

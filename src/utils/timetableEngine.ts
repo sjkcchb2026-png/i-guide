@@ -144,8 +144,8 @@ export function getDayPeriodConfig(day: string, classLevel: number = 2, _academi
       };
     case 'JUMAAT':
       return {
-        // 星期五：一年级 7 节课 (tamat 11:15)，二至六年级 8 节课 (tamat 11:45，W8 Dikhaskan Klinik T2-T3)
-        teachingPeriods: isTahun1 ? 7 : 8,
+        // 星期五：全校 T.1–T.6 皆 8 节正课，统一于 11:45 放学（一年级 07:00 直接上课无 Kerohanian，W5 英文 + 09:30–09:45 PKAR 15m）
+        teachingPeriods: 8,
         preRecessPeriod: 5,
         tasmikManualPeriod: 0, // 星期五不设 TASMIK；TASMIK 在拜一至拜四 14:00-15:00
       };
@@ -743,9 +743,9 @@ export function canAssignYear1Period4(
 // --------------------------------------------------------------------------
 // 放学后手动排 Tasmik 时刻配置 (拜一至拜四 14:00 - 15:00；拜五不排 Tasmik):
 // --------------------------------------------------------------------------
-export function getFridayTasmikSlotMeta(classLevel: number) {
+export function getFridayTasmikSlotMeta(_classLevel: number) {
   return {
-    periodNumber: classLevel === 1 ? 8 : 9,
+    periodNumber: 9,
     timeLabel: 'TIADA TASMIK (拜五不设)',
     startMinutes: 840,
     endMinutes: 900,
@@ -846,7 +846,10 @@ export function resolveClassLevel(cls: { level?: number; className?: string; cla
 // 3. 全校一至六年级 07:00 - 07:15 Program Membaca (周一至四) / Kelas Kerohanian (周五) 固定时段（0 节工作量）
 export function seedYear1ProgramMembaca(classes: any[], days: string[], lessons: any[]) {
   classes.forEach((cls) => {
+    const level = resolveClassLevel(cls);
     days.forEach((day) => {
+      const isFri = String(day).toUpperCase() === 'JUMAAT';
+      if (level === 1 && isFri) return;
       if (
         lessons.some(
           (l) =>
@@ -857,7 +860,6 @@ export function seedYear1ProgramMembaca(classes: any[], days: string[], lessons:
       ) {
         return;
       }
-      const isFri = String(day).toUpperCase() === 'JUMAAT';
       lessons.push({
         id: `membaca_${cls.classId}_${day}`,
         day,
@@ -1902,14 +1904,12 @@ export function runTimetableEngine(params: {
   seedManualTasmikSlots(nonPrasekolahClasses, DAYS_OF_WEEK as any, lessons);
 
   // --------------------------------------------------------------------------
-  // STEP 0D: 一年级 W5 (09:15 - 09:45) Klinik + PKAR 结合为 1 节（同师连教，不再拆出多余 PKAR 节次）
-  // --------------------------------------------------------------------------
+  // STEP 0D: 一年级周一至周四 W5 (09:15 - 09:45) Klinik + PKAR 结合为 1 节（周五 W5 留作 BI，09:30-09:45 为 15m PKAR）
   const y1CanonicalPlan: Array<{ day: DayOfWeek; code: string; name: string }> = [
     { day: 'ISNIN', code: 'KLIBM', name: 'KLINIK BAHASA MELAYU' },
-    { day: 'SELASA', code: 'KLIBI', name: 'KLINIK BAHASA INGGERIS' },
+    { day: 'SELASA', code: 'KLIBC', name: 'KLINIK BAHASA CINA' },
     { day: 'RABU', code: 'KLIMT', name: 'KLINIK MATEMATIK' },
     { day: 'KHAMIS', code: 'KLISN', name: 'KLINIK SAINS' },
-    { day: 'JUMAAT', code: 'KLIBC', name: 'KLINIK BAHASA CINA' },
   ];
 
   nonPrasekolahClasses

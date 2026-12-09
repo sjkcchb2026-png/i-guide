@@ -62,21 +62,16 @@ assert.equal(
 console.log('✅ canAssignYear1Period4 passed all tests!');
 
 console.log('\n--- TEST 2: Unified Bell Friday & Tasmik Slot Rules ---');
-// Friday has NO Tasmik; T1 ends at W7 (11:15) while T2-T6 run through W8 (11:45, including T2-T3 Klinik)
+// Friday has NO Tasmik; T1-T6 uniformly run through W8 (11:45, including T2-T3 Klinik and T1 W5 BI + PKAR 15m)
 for (const grade of [1, 2, 3, 4, 5, 6]) {
   const meta = getFridayTasmikSlotMeta(grade);
   const friCfg = getDayPeriodConfig('JUMAAT', grade);
   assert.equal(meta.isManualTasmik, false, `Tahun ${grade} Friday must not have manual Tasmik`);
   assert.equal(friCfg.tasmikManualPeriod, 0, `Tahun ${grade} Friday tasmikManualPeriod must be 0`);
-  if (grade === 1) {
-    assert.equal(friCfg.teachingPeriods, 7, 'Tahun 1 Friday must have 7 periods ending 11:15');
-    assert.equal(meta.periodNumber, 8);
-  } else {
-    assert.equal(friCfg.teachingPeriods, 8, `Tahun ${grade} Friday must have 8 periods ending 11:45`);
-    assert.equal(meta.periodNumber, 9);
-  }
+  assert.equal(friCfg.teachingPeriods, 8, `Tahun ${grade} Friday must have 8 periods ending 11:45`);
+  assert.equal(meta.periodNumber, 9);
 }
-console.log('✅ Friday W7/W8 and no-Friday-Tasmik rules passed all tests!');
+console.log('✅ Friday W8 and no-Friday-Tasmik rules passed all tests!');
 
 console.log('\n--- TEST 3: computeScheduleSignature & isSignificantlyDifferentFromPrevious ---');
 resetScheduleSignature();
@@ -139,11 +134,32 @@ for (const g of [2, 3, 4, 5, 6]) {
   }
 }
 
-// Verify Year 1 W5 (Klinik + PKAR) rotation: count distinct teachers in Year 1 W5
-const y1W5Teachers = ['ISNIN', 'SELASA', 'RABU', 'KHAMIS', 'JUMAAT'].map((d) => {
+// Verify Year 1 Mon–Thu W5 (Klinik + PKAR) rotation & Friday W5 (BI) + PKAR (09:30-09:45 JW)
+const y1MonThuW5Teachers = ['ISNIN', 'SELASA', 'RABU', 'KHAMIS'].map((d) => {
   return (res2.grid as any)[1]?.[d]?.['W5']?.teacherCode || '';
 }).filter(Boolean);
-const distinctY1W5Teachers = new Set(y1W5Teachers);
-assert.ok(distinctY1W5Teachers.size >= 4, 'Year 1 W5 should have diverse Klinik+PKAR teachers (>= 4 distinct teachers)');
+const distinctY1W5Teachers = new Set(y1MonThuW5Teachers);
+assert.ok(distinctY1W5Teachers.size >= 4, 'Year 1 Mon–Thu W5 should have 4 distinct Klinik+PKAR teachers');
+
+assert.equal(
+  (res2.grid as any)[1]?.['JUMAAT']?.['W5']?.subjectCode,
+  'BI',
+  'Year 1 Friday W5 (09:00-09:30) MUST be BI'
+);
+assert.equal(
+  (res2.grid as any)[1]?.['JUMAAT']?.['PKAR']?.subjectCode,
+  'PKAR',
+  'Year 1 Friday PKAR (09:30-09:45) MUST be PKAR'
+);
+assert.equal(
+  (res2.grid as any)[1]?.['JUMAAT']?.['PKAR']?.teacherCode,
+  'JW',
+  'Year 1 Friday PKAR MUST be assigned to JW'
+);
+assert.equal(
+  (res2.grid as any)[1]?.['JUMAAT']?.['PKAR']?.periodLength,
+  0.5,
+  'Year 1 Friday PKAR MUST be 0.5 waktu (15m)'
+);
 
 console.log('\n🎉 ALL TESTS PASSED SUCCESSFULLY! 🎉');

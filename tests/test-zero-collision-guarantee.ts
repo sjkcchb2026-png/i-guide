@@ -105,15 +105,33 @@ assert(
 });
 
 
-// Verify Year 1 W5 Klinik+PKAR daily locked slots (09:15-09:45)
-const pkarDays = ['ISNIN', 'SELASA', 'RABU', 'KHAMIS', 'JUMAAT'] as const;
-pkarDays.forEach((day) => {
+// Verify Year 1 Mon–Thu W5 Klinik+PKAR daily locked slots (09:15-09:45) + Friday W5 BI (09:00-09:30) + Friday PKAR (09:30-09:45 JW)
+const monThuPkarDays = ['ISNIN', 'SELASA', 'RABU', 'KHAMIS'] as const;
+monThuPkarDays.forEach((day) => {
   const pkarCell = result.grid[1][day]['W5'];
   assert(
     `3D: Year 1 has locked Klinik+PKAR in W5 on ${day} 09:15-09:45`,
     Boolean(pkarCell && pkarCell.subjectCode.includes('PKAR') && pkarCell.isLocked && pkarCell.isAutoPKAR)
   );
 });
+
+const friW5Cell = result.grid[1]['JUMAAT']['W5'];
+const friPkarCell = result.grid[1]['JUMAAT']['PKAR'];
+assert(
+  '3E: Year 1 Friday W5 (09:00-09:30) is locked BI & no MEMBACA/KEROHANIAN',
+  Boolean(friW5Cell && friW5Cell.subjectCode === 'BI' && friW5Cell.isLocked && !result.grid[1]['JUMAAT']['MEMBACA'])
+);
+assert(
+  '3F: Year 1 Friday PKAR (09:30-09:45) is locked PKAR assigned to JW (0.5w)',
+  Boolean(
+    friPkarCell &&
+      friPkarCell.subjectCode === 'PKAR' &&
+      friPkarCell.teacherCode === 'JW' &&
+      friPkarCell.periodLength === 0.5 &&
+      friPkarCell.isLocked &&
+      friPkarCell.isAutoPKAR
+  )
+);
 
 console.log('================================================================');
 console.log('ALL ZERO COLLISION & TIMETABLE ENGINE RULES VERIFIED (100% PASS)');

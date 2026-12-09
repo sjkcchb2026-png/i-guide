@@ -556,7 +556,11 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
     }
 
     const matchedRow = matrixData.find((r) => r.subjectCode === editSubjectCode);
-    const isYear1W5KlinikPkar = grade === 1 && slotId === 'W5';
+    const isYear1W5KlinikPkar = grade === 1 && day !== 'JUMAAT' && slotId === 'W5';
+    if (grade === 1 && day === 'JUMAAT' && slotId === 'W5' && editUpper && editUpper !== 'BI') {
+      setWorkloadAlert('Tahun 1 Jumaat W5 (09:00–09:30) dikhaskan untuk Bahasa Inggeris (BI) sahaja.');
+      return;
+    }
     const editTeacherParts = editTeacherCode
       .split('/')
       .map((c) => c.trim().toUpperCase())
@@ -625,7 +629,12 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
   };
 
   const handleParkCellToDock = (grade: number, day: DayOfWeek, slotId: string) => {
-    if (slotId === 'REHAT' || (grade === 1 && slotId === 'W5') || (day === 'SELASA' && slotId === 'W1')) return;
+    if (
+      slotId === 'REHAT' ||
+      slotId === 'PKAR' ||
+      (grade === 1 && day !== 'JUMAAT' && slotId === 'W5') ||
+      (day === 'SELASA' && slotId === 'W1')
+    ) return;
     const newGrid: ScheduleGrid = JSON.parse(JSON.stringify(schedule));
     if (!newGrid[grade]?.[day]?.[slotId]) return;
     if (slotId === 'MEMBACA' || slotId === 'TASMIK') {
@@ -686,9 +695,21 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
 
       if (
         targetSlotId === 'REHAT' ||
-        (targetGrade === 1 && targetSlotId === 'W5') ||
+        targetSlotId === 'PKAR' ||
+        (targetGrade === 1 && targetDay !== 'JUMAAT' && targetSlotId === 'W5') ||
+        (targetGrade === 1 && targetDay === 'JUMAAT' && targetSlotId === 'MEMBACA') ||
         (targetDay === 'SELASA' && targetSlotId === 'W1')
       ) {
+        return;
+      }
+
+      if (
+        targetGrade === 1 &&
+        targetDay === 'JUMAAT' &&
+        targetSlotId === 'W5' &&
+        card.subjectCode.trim().toUpperCase() !== 'BI'
+      ) {
+        setWorkloadAlert('Tahun 1 Jumaat W5 (09:00–09:30) dikhaskan untuk Bahasa Inggeris (BI) sahaja.');
         return;
       }
 
@@ -804,7 +825,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
           updatedCell.isCoTeaching = false;
         }
         newGrid[targetGrade][targetDay][targetSlotId] = updatedCell;
-        if (!(targetGrade === 1 && targetSlotId === 'W5')) {
+        if (!(targetGrade === 1 && ((targetDay !== 'JUMAAT' && targetSlotId === 'W5') || targetSlotId === 'PKAR'))) {
           autoPairPKARInGrid(newGrid, academicYear, matrixData);
         }
 
@@ -842,9 +863,11 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
       return;
     }
 
-    // Guard against swapping REHAT, Tahun 1 W5 (Klinik+PKAR) or locked Tuesday W1 Perhimpunan
+    // Guard against swapping REHAT, PKAR, Tahun 1 Isn-Kha W5 (Klinik+PKAR), T1 Jum MEMBACA, or locked Tuesday W1 Perhimpunan
     if (targetSlotId === 'REHAT' || srcSlotId === 'REHAT') return;
-    if ((targetGrade === 1 && targetSlotId === 'W5') || (srcGrade === 1 && srcSlotId === 'W5')) return;
+    if (targetSlotId === 'PKAR' || srcSlotId === 'PKAR') return;
+    if ((targetGrade === 1 && targetDay !== 'JUMAAT' && targetSlotId === 'W5') || (srcGrade === 1 && srcDay !== 'JUMAAT' && srcSlotId === 'W5')) return;
+    if ((targetGrade === 1 && targetDay === 'JUMAAT' && targetSlotId === 'MEMBACA') || (srcGrade === 1 && srcDay === 'JUMAAT' && srcSlotId === 'MEMBACA')) return;
     if (srcDay === 'SELASA' && srcSlotId === 'W1') return;
     if (targetDay === 'SELASA' && targetSlotId === 'W1') return;
 
@@ -861,6 +884,27 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
       (targetSlotId === 'MEMBACA' && srcSlotId !== 'MEMBACA') ||
       (srcSlotId === 'MEMBACA' && targetSlotId !== 'MEMBACA')
     ) {
+      return;
+    }
+
+    if (
+      targetGrade === 1 &&
+      targetDay === 'JUMAAT' &&
+      targetSlotId === 'W5' &&
+      cellA &&
+      cellA.subjectCode?.trim().toUpperCase() !== 'BI'
+    ) {
+      setWorkloadAlert('Tahun 1 Jumaat W5 (09:00–09:30) dikhaskan untuk Bahasa Inggeris (BI) sahaja.');
+      return;
+    }
+    if (
+      srcGrade === 1 &&
+      srcDay === 'JUMAAT' &&
+      srcSlotId === 'W5' &&
+      cellB &&
+      cellB.subjectCode?.trim().toUpperCase() !== 'BI'
+    ) {
+      setWorkloadAlert('Tahun 1 Jumaat W5 (09:00–09:30) dikhaskan untuk Bahasa Inggeris (BI) sahaja.');
       return;
     }
 
@@ -1009,7 +1053,13 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
       case 'W4':
         return { title: 'W4', sub: '08:45 - 09:15' };
       case 'W5':
-        return { title: 'W5', sub: '09:15 - 09:45\nT1: Klinik+PKAR' };
+        return {
+          title: 'W5',
+          sub:
+            day === 'JUMAAT'
+              ? '09:15 - 09:45\nT1: 09:00 BI + PKAR 09:30'
+              : '09:15 - 09:45\nT1: Klinik+PKAR',
+        };
       case 'REHAT':
         return { title: 'REHAT', sub: '09:45 - 10:15' };
       case 'W6':
@@ -1019,7 +1069,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
       case 'W8':
         return {
           title: 'W8',
-          sub: day === 'JUMAAT' ? '11:15 - 11:45\nT2–3: Klinik' : '11:15 - 11:45',
+          sub: day === 'JUMAAT' ? '11:15 - 11:45\nT1–6 Tamat | T2–3 Klinik' : '11:15 - 11:45',
         };
       case 'W9':
         return { title: 'W9', sub: '11:45 - 12:15' };
@@ -1041,14 +1091,12 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
   };
 
   const getMasterTargetSlotId = (grade: number, slotKey: string, day: DayOfWeek): string | null => {
-    if (slotKey === 'MEMBACA') return 'MEMBACA';
-    if (slotKey === 'REHAT') return 'REHAT';
-    if (slotKey === 'W1' || slotKey === 'W2' || slotKey === 'W3' || slotKey === 'W4' || slotKey === 'W5' || slotKey === 'W6' || slotKey === 'W7') {
-      return slotKey;
+    if (slotKey === 'MEMBACA') {
+      return day === 'JUMAAT' && grade === 1 && isKP(1) ? null : 'MEMBACA';
     }
-    if (slotKey === 'W8') {
-      if (day === 'JUMAAT' && grade === 1) return null;
-      return 'W8';
+    if (slotKey === 'REHAT') return 'REHAT';
+    if (slotKey === 'W1' || slotKey === 'W2' || slotKey === 'W3' || slotKey === 'W4' || slotKey === 'W5' || slotKey === 'W6' || slotKey === 'W7' || slotKey === 'W8') {
+      return slotKey;
     }
     if (slotKey === 'W9' || slotKey === 'W10') {
       if (day === 'JUMAAT') return null;
@@ -1772,7 +1820,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                     </span>
                     <span className="text-xs text-slate-400">
                       {day === 'JUMAAT'
-                        ? 'Waktu Tamat: 11:15 (T1) / 11:45 (T2–T6) · W8: Klinik'
+                        ? 'Waktu Tamat: 11:45 (T1–T6 Seragam) · T1: 07:00 BI W5 + 09:30 PKAR · T2–3 W8: Klinik'
                         : day === 'RABU' || day === 'KHAMIS'
                         ? 'Waktu Tamat: 12:45 · TASMIK: 14:00–15:00'
                         : 'Waktu Tamat: 13:15 · W11: Klinik · TASMIK: 14:00–15:00'}
@@ -1870,9 +1918,14 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                             }
 
                             const cell = schedule[grade]?.[day]?.[targetSlotId];
+                            const friPkarCell =
+                              grade === 1 && day === 'JUMAAT' && targetSlotId === 'W5'
+                                ? schedule[1]?.['JUMAAT']?.['PKAR']
+                                : null;
                             const isLockedSlot =
                               targetSlotId === 'REHAT' ||
-                              (grade === 1 && targetSlotId === 'W5') ||
+                              targetSlotId === 'PKAR' ||
+                              (grade === 1 && day !== 'JUMAAT' && targetSlotId === 'W5') ||
                               (day === 'SELASA' && targetSlotId === 'W1');
                             const isCellDraggable = Boolean(cell) && !isLockedSlot;
                             const cellKey = `m_${grade}_${day}_${targetSlotId}`;
@@ -1965,7 +2018,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                                     : hasClash || isCrossRecessCell || isConsecutiveFiveFatigue
                                     ? 'bg-rose-950/85 ring-2 ring-rose-500 hover:bg-rose-900/70'
                                     : cell
-                                    ? grade === 1 && targetSlotId === 'W5'
+                                    ? grade === 1 && day !== 'JUMAAT' && targetSlotId === 'W5'
                                       ? 'bg-emerald-950/40 hover:bg-emerald-900/50'
                                       : targetSlotId === 'MEMBACA'
                                       ? 'bg-indigo-950/40 hover:bg-indigo-900/50'
@@ -2026,6 +2079,13 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                                         </div>
                                       );
                                     })()}
+                                    {friPkarCell && (
+                                      <div className="pt-0.5">
+                                        <span className="inline-block px-1 py-0.2 rounded text-[7px] font-black tracking-tight bg-emerald-900/80 border border-emerald-500/50 text-emerald-200">
+                                          PKAR 09:30 ({getTeacherLabel(friPkarCell.teacherCode || 'JW')})
+                                        </span>
+                                      </div>
+                                    )}
                                   </div>
                                 ) : timetableValidation.emptyRegularSlotKeys.has(`${grade}_${day}_${targetSlotId}`) ? (
                                   <span className="text-[10px] font-black uppercase tracking-tight text-rose-300">
@@ -2161,9 +2221,14 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                       }
 
                       const cell = schedule[selectedGrade]?.[day]?.[slot.slotId];
-                      // Only Tahun 1 W5 (Klinik+PKAR), REHAT, and SELASA W1 PN are locked; TASMIK & MEMBACA are unlocked for editing/dragging
+                      const friPkarCell =
+                        selectedGrade === 1 && day === 'JUMAAT' && slot.slotId === 'W5'
+                          ? schedule[1]?.['JUMAAT']?.['PKAR']
+                          : null;
+                      // Only Tahun 1 Isn-Kha W5 (Klinik+PKAR), PKAR, REHAT, and SELASA W1 PN are locked; TASMIK & MEMBACA are unlocked for editing/dragging
                       const isLocked =
-                        (selectedGrade === 1 && slot.slotId === 'W5') ||
+                        (selectedGrade === 1 && day !== 'JUMAAT' && slot.slotId === 'W5') ||
+                        slot.slotId === 'PKAR' ||
                         slot.isRecess ||
                         (day === 'SELASA' && slot.slotId === 'W1');
                       const isCellDraggable = Boolean(cell) && !slot.isRecess && !isLocked;
@@ -2304,6 +2369,11 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                                   )}
                                 </div>
                               )}
+                              {selectedGrade === 1 && day === 'JUMAAT' && ['W1', 'W2', 'W3', 'W4', 'W5'].includes(slot.slotId) && (
+                                <div className="text-[8px] font-mono text-slate-400">
+                                  {slot.startTime}-{slot.endTime}
+                                </div>
+                              )}
                               {cell.isPemulihan && (() => {
                                 const pemTeacher = resolveCellPemulihanTeacher(cell, guruPemulihanCode);
                                 const pemTag = resolvePemulihanTagFromSubject(cell.subjectCode, cell.pemulihanSubjectCode);
@@ -2316,6 +2386,13 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                                   </div>
                                 );
                               })()}
+                              {friPkarCell && (
+                                <div className="pt-0.5">
+                                  <span className="inline-block px-1 py-0.2 rounded text-[7px] font-black tracking-tight bg-emerald-900/80 border border-emerald-500/50 text-emerald-200">
+                                    PKAR 09:30–09:45 · {getTeacherLabel(friPkarCell.teacherCode || 'JW')} (0.5w)
+                                  </span>
+                                </div>
+                              )}
                             </div>
                           ) : timetableValidation.emptyRegularSlotKeys.has(`${selectedGrade}_${day}_${slot.slotId}`) ? (
                             <span className="text-[10px] font-black uppercase tracking-tight text-rose-300">

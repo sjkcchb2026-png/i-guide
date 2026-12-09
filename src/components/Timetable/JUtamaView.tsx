@@ -93,7 +93,7 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
         return {
           title: 'W5',
           time: '09:15 - 09:45',
-          t1Time: 'T1: Klinik+PKAR',
+          t1Time: isFri ? 'T1: 09:00 BI + 09:30 PKAR' : 'T1: Klinik+PKAR',
         };
       case 'REHAT':
         return {
@@ -117,7 +117,7 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
         return {
           title: 'W8',
           time: '11:15 - 11:45',
-          t1Time: isFri ? 'T2–3: Klinik · T1 Tamat' : '',
+          t1Time: isFri ? 'T1–6 Tamat 11:45 · T2–3 Klinik' : '',
         };
       case 'W9':
         return {
@@ -175,7 +175,7 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
           JADUAL WAKTU INDUK PERSEKOLAHAN — {formatPenggalSesi(academicYear)}
         </h2>
         <p className="text-[10px] text-slate-700 font-semibold">
-          Program Pagi: 07:00-07:15 · Isnin &amp; Selasa (11w tamat 13:15), Rabu &amp; Khamis (10w tamat 12:45), Jumaat (T1: 7w tamat 11:15 / T2–T6: 8w tamat 11:45) · Klinik: Isnin/Selasa W11 &amp; Jumaat W8 · TASMIK: Isnin–Khamis 14:00–15:00
+          Program Pagi: 07:00-07:15 (Jum T1 mula tepat 07:00) · Isnin &amp; Selasa (11w tamat 13:15), Rabu &amp; Khamis (10w tamat 12:45), Jumaat (T1–T6 seragam 8w tamat 11:45; T1 PKAR 09:30–09:45) · Klinik: Isnin/Selasa W11 &amp; Jumaat W8 · TASMIK: Isnin–Khamis 14:00–15:00
         </p>
       </div>
 
@@ -202,7 +202,7 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
                 </span>
                 <span className="text-[10px] text-black font-bold font-mono">
                   {isFri
-                    ? 'Tamat: 11:15 (T1) / 11:45 (T2–T6) · W8: Klinik'
+                    ? 'Tamat: 11:45 (T1–T6 Seragam) · T1: 07:00–09:30 + PKAR 09:30 · W8: Klinik T2–3'
                     : isMonTue
                     ? 'Tamat: 13:15 · W11: Klinik · TASMIK: 14:00–15:00'
                     : 'Tamat: 12:45 · TASMIK: 14:00–15:00'}
@@ -288,11 +288,10 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
                             }
 
                             const resolveSlotId = (g: number, sk: string): string | null => {
-                              if (sk === 'MEMBACA') return 'MEMBACA';
-                              if (sk === 'W1' || sk === 'W2' || sk === 'W3' || sk === 'W4' || sk === 'W5' || sk === 'W6' || sk === 'W7') {
+                              if (sk === 'MEMBACA') return isFri && g === 1 ? null : 'MEMBACA';
+                              if (sk === 'W1' || sk === 'W2' || sk === 'W3' || sk === 'W4' || sk === 'W5' || sk === 'W6' || sk === 'W7' || sk === 'W8') {
                                 return sk;
                               }
-                              if (isFri && sk === 'W8') return g === 1 ? null : 'W8';
                               if (isFri && (sk === 'W9' || sk === 'W10' || sk === 'W11')) return null;
                               if (isWedThu && sk === 'W11') return null;
                               if (sk === 'TASMIK') return isFri ? null : 'TASMIK';
@@ -301,11 +300,13 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
 
                             const targetSlotId = resolveSlotId(grade, slotKey);
                             const cell = targetSlotId ? schedule[grade]?.[day]?.[targetSlotId] : null;
+                            const friPkarCell =
+                              isFri && grade === 1 && slotKey === 'W5' ? schedule[1]?.['JUMAAT']?.['PKAR'] : null;
 
                             let cellBg = '#FFFFFF';
                             if (targetSlotId === null) {
                               cellBg = '#F1F5F9';
-                            } else if (slotKey === 'W5' && grade === 1) {
+                            } else if (slotKey === 'W5' && grade === 1 && !isFri) {
                               cellBg = '#DCFCE7';
                             } else if (slotKey === 'MEMBACA') {
                               cellBg = '#EEF2FF';
@@ -364,6 +365,14 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
                                       >
                                         {pemTag.code}
                                         {pemulihanTeacher ? ` (${getTeacherLabel(pemulihanTeacher)})` : ''}
+                                      </div>
+                                    )}
+                                    {friPkarCell && (
+                                      <div
+                                        className="mt-0.5 px-1 py-0.2 rounded text-[7px] font-black leading-tight"
+                                        style={{ backgroundColor: '#DCFCE7', color: '#15803D' }}
+                                      >
+                                        PKAR 09:30 ({getTeacherLabel(friPkarCell.teacherCode) || 'JW'})
                                       </div>
                                     )}
                                   </div>

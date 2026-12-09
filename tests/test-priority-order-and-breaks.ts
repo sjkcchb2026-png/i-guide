@@ -70,13 +70,25 @@ for (const year of ['2027', '2026'] as const) {
       assert.equal(res.grid[g]['SELASA']['W1']?.isLocked, true, `${year} T.${g} SELASA W1 PN must be locked`);
     }
 
-    // 2027 Tahun 1 W5 Klinik/PKAR & MEMBACA anchors
+    // 2027 Tahun 1 Mon-Thu W5 Klinik/PKAR & MEMBACA anchors + Friday 07:00 BI W5 + 09:30 PKAR + W8
     if (year === '2027') {
       for (const day of DAYS_OF_WEEK) {
-        const w5 = res.grid[1][day]['W5'];
-        assert.ok(w5?.subjectCode?.includes('PKAR') && w5?.isAutoPKAR && w5?.isLocked, `2027 T.1 ${day} W5 must have locked PKAR anchor`);
-        const expectedMembaca = day === 'JUMAAT' ? 'KEROHANIAN' : 'MEMBACA';
-        assert.equal(res.grid[1][day]['MEMBACA']?.subjectCode, expectedMembaca, `2027 T.1 ${day} must have ${expectedMembaca} anchor`);
+        if (day === 'JUMAAT') {
+          assert.equal(res.grid[1][day]['MEMBACA'] ?? null, null, '2027 T.1 JUMAAT must NOT have MEMBACA/KEROHANIAN (starts 07:00)');
+          const w5 = res.grid[1][day]['W5'];
+          assert.equal(w5?.subjectCode, 'BI', '2027 T.1 JUMAAT W5 (09:00-09:30) MUST be BI');
+          assert.equal(w5?.isLocked, true, '2027 T.1 JUMAAT W5 BI must be locked');
+          const pkar = res.grid[1][day]['PKAR'];
+          assert.equal(pkar?.subjectCode, 'PKAR', '2027 T.1 JUMAAT PKAR (09:30-09:45) must exist');
+          assert.equal(pkar?.teacherCode, 'JW', '2027 T.1 JUMAAT PKAR must be taught by JW');
+          assert.equal(pkar?.periodLength, 0.5, '2027 T.1 JUMAAT PKAR must be 0.5w');
+          assert.ok(pkar?.isAutoPKAR && pkar?.isLocked, '2027 T.1 JUMAAT PKAR must be autoPKAR & locked');
+          assert.ok(res.grid[1][day]['W8']?.subjectCode, '2027 T.1 JUMAAT W8 (11:15-11:45) must be scheduled');
+        } else {
+          const w5 = res.grid[1][day]['W5'];
+          assert.ok(w5?.subjectCode?.includes('PKAR') && w5?.isAutoPKAR && w5?.isLocked, `2027 T.1 ${day} W5 must have locked PKAR anchor`);
+          assert.equal(res.grid[1][day]['MEMBACA']?.subjectCode, 'MEMBACA', `2027 T.1 ${day} must have MEMBACA anchor`);
+        }
       }
     }
 
@@ -113,7 +125,7 @@ console.log('\n[TEST 3] Verifying custom teacherPositions & cross-grade unblock 
     { id: 'bm', category: 'COMMON', subjectCode: 'BM', subjectName: 'BM', periods: { 1: 10, 2: 10, 3: 10, 4: 8, 5: 8, 6: 8 }, teachers: { 1: 'VP2', 2: 'REG3', 3: 'REG4', 4: 'REG9', 5: 'REG9', 6: 'REG10' } },
     { id: 'bi', category: 'COMMON', subjectCode: 'BI', subjectName: 'BI', periods: { 1: 4, 2: 5, 3: 5, 4: 6, 5: 6, 6: 6 }, teachers: { 1: 'REG10', 2: 'REG11', 3: 'REG11', 4: 'REG12', 5: 'REG12', 6: 'REG11' } },
     { id: 'mt', category: 'COMMON', subjectCode: 'MT', subjectName: 'MT', periods: { 1: 7, 2: 6, 3: 6, 4: 6, 5: 6, 6: 6 }, teachers: { 1: 'REG2', 2: 'REG8', 3: 'REG2', 4: 'VP2', 5: 'VP2', 6: 'VP2' } },
-    { id: 'am', category: 'KP2027_ONLY', subjectCode: 'AM', subjectName: 'AM', periods: { 1: 3, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 }, teachers: { 1: 'REG1', 2: '', 3: '', 4: '', 5: '', 6: '' }, secondaryTeachers: { 1: 'REG5', 2: '', 3: '', 4: '', 5: '', 6: '' } },
+    { id: 'am', category: 'KP2027_ONLY', subjectCode: 'AM', subjectName: 'AM', periods: { 1: 5, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 }, teachers: { 1: 'REG1', 2: '', 3: '', 4: '', 5: '', 6: '' }, secondaryTeachers: { 1: 'REG5', 2: '', 3: '', 4: '', 5: '', 6: '' } },
     { id: 'sn', category: 'KSSR_LEGACY', subjectCode: 'SN', subjectName: 'SN', periods: { 1: 0, 2: 3, 3: 3, 4: 4, 5: 4, 6: 4 }, teachers: { 1: '', 2: 'REG1', 3: 'REG1', 4: 'REG1', 5: 'REG5', 6: 'REG5' } },
     { id: 'sej', category: 'COMMON', subjectCode: 'SEJ', subjectName: 'SEJ', periods: { 1: 0, 2: 0, 3: 0, 4: 2, 5: 2, 6: 2 }, teachers: { 1: '', 2: '', 3: '', 4: 'REG8', 5: 'REG8', 6: 'REG2' } },
     { id: 'rbt', category: 'COMMON', subjectCode: 'RBT', subjectName: 'RBT', periods: { 1: 0, 2: 0, 3: 0, 4: 2, 5: 2, 6: 2 }, teachers: { 1: '', 2: '', 3: '', 4: 'REG10', 5: 'REG4', 6: 'REG3' } },

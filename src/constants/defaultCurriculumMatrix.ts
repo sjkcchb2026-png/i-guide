@@ -200,7 +200,7 @@ export function buildDefaultCurriculumMatrix(
       category: 'KP2027_ONLY',
       subjectName: 'ALAM DAN MANUSIA: PEMBELAJARAN BERSEPADU',
       subjectCode: 'AM',
-      periods: { 1: kp(1) ? 3 : 0, 2: kp(2) ? 3 : 0, 3: 0, 4: 0, 5: 0, 6: 0 },
+      periods: { 1: kp(1) ? 5 : 0, 2: kp(2) ? 3 : 0, 3: 0, 4: 0, 5: 0, 6: 0 },
       teachers: t({ 1: 'NCY', 2: 'NCY', 3: '', 4: '', 5: '', 6: '' }),
       secondaryTeachers: t({ 1: 'VY', 2: 'VY', 3: '', 4: '', 5: '', 6: '' }),
     },
@@ -245,10 +245,10 @@ export function buildDefaultCurriculumMatrix(
     {
       id: 'klibi',
       category: 'COMMON',
-      subjectName: 'KLINIK BAHASA INGGERIS (T.1: W5 Klinik+PKAR)',
+      subjectName: 'KLINIK BAHASA INGGERIS (T.2–T.3 Sahaja)',
       subjectCode: 'KLIBI',
-      periods: { 1: 1, 2: 0.5, 3: 0.5, 4: 0, 5: 0, 6: 0 },
-      teachers: t({ 1: 'DT', 2: 'DT', 3: 'DT', 4: '', 5: '', 6: '' }),
+      periods: { 1: 0, 2: 0.5, 3: 0.5, 4: 0, 5: 0, 6: 0 },
+      teachers: t({ 1: '', 2: 'DT', 3: 'DT', 4: '', 5: '', 6: '' }),
     },
     {
       id: 'klimt',

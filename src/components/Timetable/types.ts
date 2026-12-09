@@ -71,42 +71,68 @@ export function isKP2027Year1Active(academicYear?: string): boolean {
 
 /**
  * Returns unified clock slot timing list for all grades (1-6) on any day:
- * - 07:00 - 07:15: Program Membaca (Isnin-Khamis) / Kelas Kerohanian (Jumaat), semua tahun, 0 waktu PdP
- * - 07:15 - 09:45 (W1-W5): Seragam Tahun 1-6 (Tahun 1 W5 dikunci sebagai Klinik 15m + PKAR 15m)
+ * - 07:00 - 07:15: Program Membaca (Isnin-Khamis T1-T6) / Kelas Kerohanian (Jumaat T2-T6 sahaja), 0 waktu PdP
+ * - Isnin-Khamis (T1-T6) & Jumaat (T2-T6): W1-W5 07:15-09:45 (Tahun 1 Isn-Kha W5 dikunci Klinik 15m + PKAR 15m)
+ * - Jumaat Tahun 1: Tiada Kerohanian (mula tepat 07:00) -> W1-W5 (07:00-09:30, W5 = BI), PKAR 15m (09:30-09:45, JW), REHAT (09:45-10:15), W6-W8 (10:15-11:45)
  * - 09:45 - 10:15: REHAT seragam Tahun 1-6
  * - 10:15 - 13:15 (W6-W11):
  *   * Isnin & Selasa: W6-W11 (tamat 13:15, W11 Klinik 12:45-13:15) + TASMIK 14:00-15:00
  *   * Rabu & Khamis: W6-W10 (tamat 12:45) + TASMIK 14:00-15:00
- *   * Jumaat: T1 W6-W7 (tamat 11:15) | T2-T6 W6-W8 (tamat 11:45, W8 Klinik 11:15-11:45)
+ *   * Jumaat: T1-T6 seragam W6-W8 (tamat 11:45; T2-T3 W8 Klinik 11:15-11:45)
  */
 export function getGradeDaySlots(grade: number, day: DayOfWeek, _academicYear?: string): SlotTimeInfo[] {
   const isT1 = grade === 1;
   const isFriday = day === 'JUMAAT';
   const isMonTue = day === 'ISNIN' || day === 'SELASA';
 
-  const slots: SlotTimeInfo[] = [
-    {
-      slotId: 'MEMBACA',
-      label: isFriday ? 'Kerohanian' : 'Membaca',
-      startTime: '07:00',
-      endTime: '07:15',
-      startMinutes: 420,
-      endMinutes: 435,
-      isSpecialLocked: false,
-    },
-    { slotId: 'W1', label: 'W1', startTime: '07:15', endTime: '07:45', startMinutes: 435, endMinutes: 465 },
-    { slotId: 'W2', label: 'W2', startTime: '07:45', endTime: '08:15', startMinutes: 465, endMinutes: 495 },
-    { slotId: 'W3', label: 'W3', startTime: '08:15', endTime: '08:45', startMinutes: 495, endMinutes: 525 },
-    { slotId: 'W4', label: 'W4', startTime: '08:45', endTime: '09:15', startMinutes: 525, endMinutes: 555 },
-    {
-      slotId: 'W5',
-      label: isT1 ? 'Klinik+PKAR' : 'W5',
-      startTime: '09:15',
-      endTime: '09:45',
-      startMinutes: 555,
-      endMinutes: 585,
-      isSpecialLocked: isT1,
-    },
+  const slots: SlotTimeInfo[] = [];
+
+  if (isT1 && isFriday) {
+    // Tahun 1 Jumaat: Tiada Kerohanian, mula 07:00 tepat, W5 (09:00-09:30) = BI, PKAR 15m (09:30-09:45) -> REHAT 09:45-10:15 -> W6-W8 (tamat 11:45)
+    slots.push(
+      { slotId: 'W1', label: 'W1', startTime: '07:00', endTime: '07:30', startMinutes: 420, endMinutes: 450 },
+      { slotId: 'W2', label: 'W2', startTime: '07:30', endTime: '08:00', startMinutes: 450, endMinutes: 480 },
+      { slotId: 'W3', label: 'W3', startTime: '08:00', endTime: '08:30', startMinutes: 480, endMinutes: 510 },
+      { slotId: 'W4', label: 'W4', startTime: '08:30', endTime: '09:00', startMinutes: 510, endMinutes: 540 },
+      { slotId: 'W5', label: 'W5', startTime: '09:00', endTime: '09:30', startMinutes: 540, endMinutes: 570 },
+      {
+        slotId: 'PKAR',
+        label: 'PKAR (15m)',
+        startTime: '09:30',
+        endTime: '09:45',
+        startMinutes: 570,
+        endMinutes: 585,
+        isSpecialLocked: true,
+      }
+    );
+  } else {
+    slots.push(
+      {
+        slotId: 'MEMBACA',
+        label: isFriday ? 'Kerohanian' : 'Membaca',
+        startTime: '07:00',
+        endTime: '07:15',
+        startMinutes: 420,
+        endMinutes: 435,
+        isSpecialLocked: false,
+      },
+      { slotId: 'W1', label: 'W1', startTime: '07:15', endTime: '07:45', startMinutes: 435, endMinutes: 465 },
+      { slotId: 'W2', label: 'W2', startTime: '07:45', endTime: '08:15', startMinutes: 465, endMinutes: 495 },
+      { slotId: 'W3', label: 'W3', startTime: '08:15', endTime: '08:45', startMinutes: 495, endMinutes: 525 },
+      { slotId: 'W4', label: 'W4', startTime: '08:45', endTime: '09:15', startMinutes: 525, endMinutes: 555 },
+      {
+        slotId: 'W5',
+        label: isT1 ? 'Klinik+PKAR' : 'W5',
+        startTime: '09:15',
+        endTime: '09:45',
+        startMinutes: 555,
+        endMinutes: 585,
+        isSpecialLocked: isT1,
+      }
+    );
+  }
+
+  slots.push(
     {
       slotId: 'REHAT',
       label: 'REHAT',
@@ -118,20 +144,18 @@ export function getGradeDaySlots(grade: number, day: DayOfWeek, _academicYear?: 
       isSpecialLocked: true,
     },
     { slotId: 'W6', label: 'W6', startTime: '10:15', endTime: '10:45', startMinutes: 615, endMinutes: 645 },
-    { slotId: 'W7', label: 'W7', startTime: '10:45', endTime: '11:15', startMinutes: 645, endMinutes: 675 },
-  ];
+    { slotId: 'W7', label: 'W7', startTime: '10:45', endTime: '11:15', startMinutes: 645, endMinutes: 675 }
+  );
 
   if (isFriday) {
-    if (!isT1) {
-      slots.push({
-        slotId: 'W8',
-        label: 'W8',
-        startTime: '11:15',
-        endTime: '11:45',
-        startMinutes: 675,
-        endMinutes: 705,
-      });
-    }
+    slots.push({
+      slotId: 'W8',
+      label: 'W8',
+      startTime: '11:15',
+      endTime: '11:45',
+      startMinutes: 675,
+      endMinutes: 705,
+    });
   } else if (isMonTue) {
     slots.push(
       { slotId: 'W8', label: 'W8', startTime: '11:15', endTime: '11:45', startMinutes: 675, endMinutes: 705 },

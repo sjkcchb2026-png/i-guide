@@ -126,7 +126,7 @@ export const LampiranAPrintableSheet: React.FC<LampiranAPrintableSheetProps> = (
         <div className="border-b border-dotted border-black pb-0.5 flex items-baseline gap-1.5">
           <span className="uppercase shrink-0">KURIKULUM :</span>
           <span className="font-black">
-            {isKP ? 'KP2027 (Tahun 1 · 44 Waktu Teras + 5 Klinik/PKAR)' : 'KSSR Semakan'}
+            {isKP ? 'KP2027 (Tahun 1 · 46 Waktu Teras + 4 Klinik + PKAR 15m)' : 'KSSR Semakan'}
           </span>
         </div>
         <div className="border-b border-dotted border-black pb-0.5 flex items-baseline gap-1.5">
@@ -228,8 +228,13 @@ export const LampiranAPrintableSheet: React.FC<LampiranAPrintableSheetProps> = (
                       ? resolvePemulihanTagFromSubject(cell.subjectCode, cell.pemulihanSubjectCode)
                       : null;
 
+                    const friPkarCell =
+                      grade === 1 && day === 'JUMAAT' && slot.slotId === 'W5'
+                        ? schedule[1]?.['JUMAAT']?.['PKAR']
+                        : null;
+
                     let cellBg = '#FFFFFF';
-                    if (grade === 1 && slot.slotId === 'W5') {
+                    if (grade === 1 && day !== 'JUMAAT' && slot.slotId === 'W5') {
                       cellBg = '#DCFCE7';
                     } else if (slot.slotId === 'MEMBACA') {
                       cellBg = '#EEF2FF';
@@ -299,12 +304,25 @@ export const LampiranAPrintableSheet: React.FC<LampiranAPrintableSheetProps> = (
                                 })()}
                               </>
                             )}
-                            {grade === 1 && slot.slotId === 'W5' && (
+                            {grade === 1 && day === 'JUMAAT' && ['W1', 'W2', 'W3', 'W4', 'W5'].includes(slot.slotId) && (
+                              <div className="text-[7px] font-bold text-slate-600 leading-tight">
+                                {slot.startTime}-{slot.endTime}
+                              </div>
+                            )}
+                            {grade === 1 && day !== 'JUMAAT' && slot.slotId === 'W5' && (
                               <div
                                 className="text-[7px] font-black leading-tight"
                                 style={{ color: '#15803D' }}
                               >
                                 Klinik + PKAR (1 Waktu)
+                              </div>
+                            )}
+                            {friPkarCell && (
+                              <div
+                                className="mt-0.5 px-1 py-0.5 rounded text-[7px] font-black leading-tight"
+                                style={{ backgroundColor: '#DCFCE7', color: '#15803D' }}
+                              >
+                                PKAR 09:30–09:45 · {getTeacherDisplay(friPkarCell.teacherCode) || 'JW'} (0.5w)
                               </div>
                             )}
                             {cell.isPemulihan && pemTag && (
@@ -512,7 +530,7 @@ export const ClassTimetableView: React.FC<ClassTimetableViewProps> = ({
           <p className="text-xs text-slate-400 mt-0.5">
             Guru Kelas: <strong className="text-white">{currentClassTeacher}</strong> · Format:{' '}
             <strong className={isKP ? 'text-emerald-400' : 'text-amber-300'}>
-              {isKP ? 'KP2027 (Tahun 1 · 44 Teras + 5 Klinik/PKAR)' : 'KSSR Semakan'}
+              {isKP ? 'KP2027 (Tahun 1 · 46 Teras + 4 Klinik + PKAR 15m)' : 'KSSR Semakan'}
             </strong>
           </p>
         </div>

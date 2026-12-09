@@ -849,13 +849,9 @@ export async function importTimetableFromExcelFile(params: {
     day: DayOfWeek
   ): string | null => {
     if (colSlot === 'REHAT') return null;
-    if (colSlot === 'MEMBACA') return 'MEMBACA';
-    if (colSlot === 'PKAR') return grade === 1 ? 'W5' : null;
-    if (['W1', 'W2', 'W3', 'W4', 'W5', 'W6', 'W7'].includes(colSlot)) return colSlot;
-    if (colSlot === 'W8') {
-      if (day === 'JUMAAT' && grade === 1) return null;
-      return 'W8';
-    }
+    if (colSlot === 'MEMBACA') return grade === 1 && day === 'JUMAAT' ? null : 'MEMBACA';
+    if (colSlot === 'PKAR') return grade === 1 ? (day === 'JUMAAT' ? 'PKAR' : 'W5') : null;
+    if (['W1', 'W2', 'W3', 'W4', 'W5', 'W6', 'W7', 'W8'].includes(colSlot)) return colSlot;
     if (colSlot === 'W9' || colSlot === 'W10') {
       if (day === 'JUMAAT') return null;
       return colSlot;
@@ -1049,7 +1045,7 @@ export async function downloadStandardBellExcelTemplate(params: {
   ws.mergeCells(2, 1, 2, headers.length);
   const sub = ws.getCell(2, 1);
   sub.value =
-    'Pagi (07:00–07:15) | W1–W5 (07:15–09:45, T1 W5: Klinik+PKAR) | Rehat (09:45–10:15) | W6–W11 (10:15–13:15) | Klinik: Isn/Sel W11 & Jum W8 | Tasmik: Isn–Kha 14:00–15:00';
+    'Pagi (07:00–07:15, Jum T1 Mula 07:00) | W1–W5 (Isn–Kha T1 W5: Klinik+PKAR, Jum T1: W5 BI + PKAR 09:30) | Rehat (09:45–10:15) | W6–W11 (10:15–13:15) | Tamat Jum T1–T6: 11:45';
   sub.font = { bold: true, size: 10, color: { argb: 'FF1E3A8A' } };
   sub.alignment = { horizontal: 'center', vertical: 'middle' };
 
@@ -1098,7 +1094,7 @@ export async function downloadStandardBellExcelTemplate(params: {
           return;
         }
         const isDisabledSlot =
-          (day === 'JUMAAT' && (['W9', 'W10', 'W11', 'TASMIK'].includes(sc) || (sc === 'W8' && grade === 1))) ||
+          (day === 'JUMAAT' && (['W9', 'W10', 'W11', 'TASMIK'].includes(sc) || (sc === 'MEMBACA' && grade === 1))) ||
           ((day === 'RABU' || day === 'KHAMIS') && sc === 'W11');
         if (isDisabledSlot) {
           cell.value = '-';

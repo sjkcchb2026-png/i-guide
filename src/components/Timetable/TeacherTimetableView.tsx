@@ -357,7 +357,9 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
                           className="font-bold text-[7.5px] leading-tight mt-0.5"
                           style={{ color: '#15803D' }}
                         >
-                          09:15-09:45 (Klinik + PKAR · 1 Waktu)
+                          {entry.periodLength && entry.periodLength < 1
+                            ? '09:30-09:45 (PKAR · 0.5 Waktu)'
+                            : '09:15-09:45 (Klinik + PKAR · 1 Waktu)'}
                         </div>
                       </td>
                     );
@@ -380,6 +382,11 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
                           <div className="font-bold text-[9px] text-black leading-tight mt-0.5">
                             {entry.gradeLabel || `T.${entry.grade}`}
                           </div>
+                          {entry.grade === 1 && day === 'JUMAAT' && ['W1', 'W2', 'W3', 'W4', 'W5'].includes(col.slotId) && entry.time && (
+                            <div className="text-[7px] font-bold text-slate-600 leading-tight">
+                              ({entry.time})
+                            </div>
+                          )}
                           {entry.isPemulihanSlot && (
                             <div
                               className="text-[7px] font-black leading-tight uppercase mt-0.5"

@@ -758,8 +758,8 @@ export const BilikGuruReliefView: React.FC<BilikGuruReliefViewProps> = ({
       id: 'MEMBACA',
       headerTop: isFriday ? 'KEROHANIAN' : 'MEMBACA',
       headerSub: '07:00 - 07:15',
-      headerT1Sub: '(T1–T6 · 0w)',
-      t1SlotId: 'MEMBACA',
+      headerT1Sub: isFriday && isT1Shifted ? '(T1 Mula 07:00 · Tiada)' : '(T1–T6 · 0w)',
+      t1SlotId: isFriday && isT1Shifted ? undefined : 'MEMBACA',
       t26SlotId: 'MEMBACA',
       isMembaca: true,
     });
@@ -797,7 +797,11 @@ export const BilikGuruReliefView: React.FC<BilikGuruReliefViewProps> = ({
         id: 'COL_5',
         headerTop: 'W5',
         headerSub: '09:15 - 09:45',
-        headerT1Sub: isT1Shifted ? '(T1: Klinik+PKAR)' : undefined,
+        headerT1Sub: isT1Shifted
+          ? isFriday
+            ? '(T1: 09:00 BI + 09:30 PKAR)'
+            : '(T1: Klinik+PKAR)'
+          : undefined,
         t1SlotId: 'W5',
         t26SlotId: 'W5',
       }
@@ -822,8 +826,8 @@ export const BilikGuruReliefView: React.FC<BilikGuruReliefViewProps> = ({
         id: 'COL_8',
         headerTop: 'W8',
         headerSub: '11:15 - 11:45',
-        headerT1Sub: '(T1–T3 TASMIK)',
-        t1SlotId: 'TASMIK',
+        headerT1Sub: '(T1–6 Tamat | T2–3 Klinik)',
+        t1SlotId: 'W8',
         t26SlotId: 'W8',
       });
     } else {
@@ -2000,7 +2004,7 @@ export const BilikGuruReliefView: React.FC<BilikGuruReliefViewProps> = ({
               HARI: {selectedDay}
             </span>
             <span className="text-xs text-slate-400">
-              Waktu Tamat: {isFriday ? '11:15 (T1–T3) / 11:45 (T4–T6)' : isMonTue ? '13:15' : '12:45'}
+              Waktu Tamat: {isFriday ? '11:45 (T1–T6 seragam)' : isMonTue ? '13:15' : '12:45'}
             </span>
           </div>
         </div>
@@ -2095,9 +2099,13 @@ export const BilikGuruReliefView: React.FC<BilikGuruReliefViewProps> = ({
 
                     const cell = schedule[grade]?.[selectedDay]?.[slotId];
                     const reliefItem = reliefSlotByGradeAndSlotId.get(`${grade}__${slotId}`);
+                    const friPkarCell =
+                      grade === 1 && isFriday && slotId === 'W5' ? schedule[1]?.['JUMAAT']?.['PKAR'] : null;
+                    const friPkarRelief =
+                      grade === 1 && isFriday && slotId === 'W5' ? reliefSlotByGradeAndSlotId.get('1__PKAR') : undefined;
                     const cellTeachers = parseTeacherCodes(cell?.teacherCode);
                     const hasAbsentTeacher = Boolean(reliefItem);
-                    const isT1W5Klinik = grade === 1 && slotId === 'W5';
+                    const isT1W5Klinik = grade === 1 && !isFriday && slotId === 'W5';
 
                     return (
                       <td
@@ -2135,6 +2143,14 @@ export const BilikGuruReliefView: React.FC<BilikGuruReliefViewProps> = ({
                                 </div>
                               )}
                             </div>
+                            {friPkarCell && (
+                              <div className="mt-0.5 px-1 py-0.5 rounded bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 print:bg-white print:text-black print:border-black text-[8px] font-bold">
+                                PKAR 09:30 ({getCanonicalCellDisplayTeacherCode(friPkarCell) || 'JW'})
+                                {friPkarRelief && friPkarRelief.assignedSubstituteCode && (
+                                  <span className="ml-1 text-amber-300">→ {friPkarRelief.assignedSubstituteCode}</span>
+                                )}
+                              </div>
+                            )}
                             {hasAbsentTeacher && reliefItem && (
                               <div
                                 className={`mt-1 px-1.5 py-0.5 rounded text-white font-black text-[9px] shadow print:bg-white print:text-black print:border print:border-black ${

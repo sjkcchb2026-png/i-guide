@@ -14,7 +14,7 @@ import {
   checkIntervalOverlap,
   getGradeDaySlots,
 } from './types';
-import { auditScheduleWorkload, autoPairPKARInGrid } from './autoScheduler';
+import { auditScheduleWorkload } from './autoScheduler';
 import { getAllCellTeacherCodes } from '../../utils/lampiranData';
 import {
   getMaxConsecutiveTeachingStreakInHalfDay,
@@ -194,7 +194,7 @@ export function computeUnscheduledLessons(
           s.slotId === 'PKAR' ||
           s.slotId === 'MEMBACA' ||
           s.slotId === 'TASMIK' ||
-          (grade === 1 && s.slotId === 'W5')
+          (grade === 1 && day !== 'JUMAAT' && s.slotId === 'W5')
         ) {
           continue;
         }
@@ -355,7 +355,8 @@ export function evaluateSlotDropRadar(
 ): SlotRadarStatus {
   if (
     targetSlotId === 'REHAT' ||
-    (targetGrade === 1 && targetSlotId === 'W5') ||
+    (targetGrade === 1 && targetDay !== 'JUMAAT' && targetSlotId === 'W5') ||
+    (targetGrade === 1 && targetDay === 'JUMAAT' && targetSlotId === 'PKAR') ||
     (targetDay === 'SELASA' && targetSlotId === 'W1')
   ) {
     return {
@@ -363,7 +364,25 @@ export function evaluateSlotDropRadar(
       locked: true,
       hasTeacherClash: false,
       workloadExceeded: false,
-      reason: 'Slot dikunci (REHAT / PN / T1 Klinik+PKAR)',
+      reason: 'Slot dikunci (REHAT / PN / T1 Klinik+PKAR / T1 PKAR Jumaat)',
+    };
+  }
+
+  if (
+    (targetGrade === 1 &&
+      targetDay === 'JUMAAT' &&
+      targetSlotId === 'W5' &&
+      candidate.subjectCode.trim().toUpperCase() !== 'BI') ||
+    (candidate.fromSlot?.grade === 1 &&
+      candidate.fromSlot?.day === 'JUMAAT' &&
+      candidate.fromSlot?.slotId === 'W5')
+  ) {
+    return {
+      valid: false,
+      locked: true,
+      hasTeacherClash: false,
+      workloadExceeded: false,
+      reason: 'Slot W5 (43) Jumaat Tahun 1 (09:00–09:30) dikhaskan untuk Bahasa Inggeris (BI)',
     };
   }
 
@@ -508,7 +527,6 @@ export function evaluateSlotDropRadar(
   }
 
   simGrid[targetGrade][targetDay][targetSlotId] = movedCell;
-  autoPairPKARInGrid(simGrid, academicYear);
 
   // 1. Check minute-level clash at destination
   const targetClash = findMinuteLevelClash(
@@ -633,7 +651,7 @@ export function evaluateSlotDropRadar(
     let hasPre = false;
     let hasPost = false;
     for (const s of getGradeDaySlots(gCheck, dCheck, academicYear)) {
-      if (s.isRecess || s.slotId === 'MEMBACA' || s.slotId === 'TASMIK' || s.slotId === 'PKAR' || (gCheck === 1 && s.slotId === 'W5')) continue;
+      if (s.isRecess || s.slotId === 'MEMBACA' || s.slotId === 'TASMIK' || s.slotId === 'PKAR' || (gCheck === 1 && dCheck !== 'JUMAAT' && s.slotId === 'W5')) continue;
       const cell = gSource[gCheck]?.[dCheck]?.[s.slotId];
       if (!cell || (cell.subjectCode || '').trim().toUpperCase() !== scU) continue;
       if (s.endMinutes <= 585) hasPre = true;

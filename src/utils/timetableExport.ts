@@ -160,12 +160,16 @@ export function buildJadualIndukSheet(
     if (h === 'W2') return 'W2\n07:45 - 08:15';
     if (h === 'W3') return 'W3\n08:15 - 08:45';
     if (h === 'W4') return 'W4\n08:45 - 09:15';
-    if (h === 'W5') return 'W5\n09:15 - 09:45\n(T1: Klinik+PKAR)';
+    if (h === 'W5') {
+      return day === 'JUMAAT'
+        ? 'W5\n09:15 - 09:45\n(T1: BI 09:00 + PKAR 09:30)'
+        : 'W5\n09:15 - 09:45\n(T1: Klinik+PKAR)';
+    }
     if (h === 'REHAT') return 'REHAT\n09:45 - 10:15';
     if (h === 'W6') return 'W6\n10:15 - 10:45';
     if (h === 'W7') return 'W7\n10:45 - 11:15';
     if (h === 'W8') {
-      return day === 'JUMAAT' ? 'W8\n11:15 - 11:45\n(T2-3 Klinik)' : 'W8\n11:15 - 11:45';
+      return day === 'JUMAAT' ? 'W8\n11:15 - 11:45\n(T1-6 Tamat | T2-3 Klinik)' : 'W8\n11:15 - 11:45';
     }
     if (h === 'W9') return 'W9\n11:45 - 12:15';
     if (h === 'W10') return 'W10\n12:15 - 12:45';
@@ -202,13 +206,11 @@ export function buildJadualIndukSheet(
   let rowCursor = 5;
 
   const resolveMasterSlotId = (g: number, colHeader: string, day: DayOfWeek): string | null => {
-    if (colHeader === 'PAGI (07:00)') return 'MEMBACA';
-    if (colHeader === 'REHAT') return 'REHAT';
-    if (['W1', 'W2', 'W3', 'W4', 'W5', 'W6', 'W7'].includes(colHeader)) return colHeader;
-    if (colHeader === 'W8') {
-      if (day === 'JUMAAT' && g === 1) return null;
-      return 'W8';
+    if (colHeader === 'PAGI (07:00)') {
+      return day === 'JUMAAT' && g === 1 && isKP2027Year1Active(academicYear) ? null : 'MEMBACA';
     }
+    if (colHeader === 'REHAT') return 'REHAT';
+    if (['W1', 'W2', 'W3', 'W4', 'W5', 'W6', 'W7', 'W8'].includes(colHeader)) return colHeader;
     if (colHeader === 'W9' || colHeader === 'W10') {
       if (day === 'JUMAAT') return null;
       return colHeader;
@@ -230,7 +232,7 @@ export function buildJadualIndukSheet(
       day === 'RABU' || day === 'KHAMIS'
         ? `HARI : ${day}  (07:00-07:15 MEMBACA | W1–W10 TAMAT 12:45 | TASMIK 14:00–15:00)`
         : day === 'JUMAAT'
-        ? `HARI : ${day}  (07:00-07:15 KEROHANIAN | T1 TAMAT 11:15 / T2–T6 W8 11:45 KLINIK)`
+        ? `HARI : ${day}  (T1: 07:00-09:30 W1-W5 + PKAR 09:30-09:45 | T2-T6: 07:00 KEROHANIAN | T1-T6 W8 TAMAT 11:45)`
         : `HARI : ${day}  (07:00-07:15 MEMBACA | W1–W11 TAMAT 13:15 (W11 KLINIK) | TASMIK 14:00–15:00)`;
     dayBanner.font = { bold: true, size: 11, color: { argb: 'FF800020' } };
     dayBanner.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFF99' } };
@@ -307,9 +309,17 @@ export function buildJadualIndukSheet(
               pemCode ? ` (${resolveTeacherDisplay(pemCode, displayMode, teacherMapping.list)})` : ''
             }`
           : '';
-        cell.value = (tLabel ? `${entry.subjectCode}\n${tLabel}` : entry.subjectCode) + pemTag;
+        const friPkarEntry =
+          grade === 1 && day === 'JUMAAT' && slotId === 'W5' ? schedule[1]?.['JUMAAT']?.['PKAR'] : null;
+        const friPkarTag =
+          friPkarEntry && friPkarEntry.teacherCode
+            ? `\nPKAR 15m (${resolveTeacherDisplay(friPkarEntry.teacherCode, displayMode, teacherMapping.list)})`
+            : friPkarEntry
+            ? '\nPKAR 15m'
+            : '';
+        cell.value = (tLabel ? `${entry.subjectCode}\n${tLabel}` : entry.subjectCode) + pemTag + friPkarTag;
         cell.font = { bold: true, size: 8.5 };
-        if (grade === 1 && slotId === 'W5') {
+        if (grade === 1 && day !== 'JUMAAT' && slotId === 'W5') {
           cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
         } else if (slotId === 'MEMBACA') {
           cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEEF2FF' } };
@@ -506,9 +516,13 @@ export function buildLampiranBTeacherSheet(
         return;
       }
 
-      // 2. Year 1 W5 (Klinik 15m + PKAR 15m): soft green #DCFCE7
+      // 2. Year 1 Klinik+PKAR / Fri 15m PKAR: soft green #DCFCE7
       if (entry.isPKAR) {
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
+        const pkarTimeSub =
+          entry.periodLength && entry.periodLength < 1
+            ? '09:30-09:45 (PKAR · 0.5 Waktu)'
+            : '09:15-09:45 (Klinik + PKAR · 1 Waktu)';
         cell.value = {
           richText: [
             {
@@ -516,7 +530,7 @@ export function buildLampiranBTeacherSheet(
               font: { bold: true, size: 9.5, color: { argb: 'FF000000' } },
             },
             {
-              text: '09:15-09:45 (Klinik + PKAR · 1 Waktu)',
+              text: pkarTimeSub,
               font: { bold: true, size: 7.5, color: { argb: 'FF15803D' } },
             },
           ],
@@ -525,12 +539,16 @@ export function buildLampiranBTeacherSheet(
       }
 
       // 3. Regular lesson (White background, or soft emerald #ECFDF5 for Klinik / Pemulihan)
+      const t1FriShiftedNote =
+        entry.grade === 1 && day === 'JUMAAT' && ['W1', 'W2', 'W3', 'W4', 'W5'].includes(col.slotId) && entry.time
+          ? `\n(${entry.time})`
+          : '';
       cell.fill = {
         type: 'pattern',
         pattern: 'solid',
         fgColor: { argb: entry.isPemulihanSlot ? 'FFECFDF5' : 'FFFFFFFF' },
       };
-      cell.value = `${entry.subjectCode}\n${entry.gradeLabel || `T.${entry.grade}`}${
+      cell.value = `${entry.subjectCode}\n${entry.gradeLabel || `T.${entry.grade}`}${t1FriShiftedNote}${
         entry.isPemulihanSlot ? '\nKLINIK / PEMULIHAN' : ''
       }`;
       cell.font = { bold: true, size: 9.5, color: { argb: 'FF000000' } };
@@ -706,7 +724,7 @@ export function buildLampiranAClassSheet(
   ws.getCell(3, midCol + 1).border = { bottom: { style: 'dotted', color: { argb: 'FF000000' } } };
 
   ws.mergeCells(4, 1, 4, midCol);
-  ws.getCell(4, 1).value = `KURIKULUM : ${isT1Shifted ? 'KP2027 (Tahun 1 · 44 Teras + 5 Klinik/PKAR)' : 'KSSR SEMAKAN'}`;
+  ws.getCell(4, 1).value = `KURIKULUM : ${isT1Shifted ? 'KP2027 (Tahun 1 · 46 Teras + 4 Klinik + PKAR 15m)' : 'KSSR SEMAKAN'}`;
   ws.getCell(4, 1).font = { size: 10, bold: true };
   ws.getCell(4, 1).border = { bottom: { style: 'dotted', color: { argb: 'FF000000' } } };
 
@@ -810,13 +828,26 @@ export function buildLampiranAClassSheet(
             pemCode ? ` (${resolveTeacherDisplay(pemCode, displayMode, teacherMapping.list)})` : ''
           }`
         : '';
+      const friPkarEntry =
+        grade === 1 && day === 'JUMAAT' && matchedSlot.slotId === 'W5'
+          ? schedule[1]?.['JUMAAT']?.['PKAR']
+          : null;
+      const friPkarSuffix = friPkarEntry
+        ? `\nPKAR 09:30-09:45 (${resolveTeacherDisplay(friPkarEntry.teacherCode, displayMode, teacherMapping.list) || 'JW'})`
+        : '';
+      const t1FriTimePrefix =
+        grade === 1 && day === 'JUMAAT' && ['W1', 'W2', 'W3', 'W4', 'W5'].includes(matchedSlot.slotId)
+          ? `[${matchedSlot.startTime}-${matchedSlot.endTime}]\n`
+          : '';
       cell.value =
+        t1FriTimePrefix +
         (tDisplay ? `${entry.subjectCode}\n${tDisplay}` : entry.subjectCode) +
         (matchedSlot.slotId === 'TASMIK' ? `\n${entry.customTime || '14:00-15:00'}` : '') +
-        pemTag;
-      cell.font = { bold: true, size: 9.5, color: { argb: 'FF000000' } };
+        pemTag +
+        friPkarSuffix;
+      cell.font = { bold: true, size: 9, color: { argb: 'FF000000' } };
 
-      if (grade === 1 && matchedSlot.slotId === 'W5') {
+      if (grade === 1 && day !== 'JUMAAT' && matchedSlot.slotId === 'W5') {
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
       } else if (matchedSlot.slotId === 'MEMBACA') {
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEEF2FF' } };
