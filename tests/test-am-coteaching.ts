@@ -134,9 +134,10 @@ let amSlotCount = 0;
   });
 });
 
-console.log(`  - Total AM slots scheduled for Grade 1: ${amSlotCount}`);
-if (amSlotCount !== 3) {
-  throw new Error(`Expected 3 AM slots for Grade 1, got ${amSlotCount}`);
+const expectedAmPeriods = amRow.periods[1] || 5;
+console.log(`  - Total AM slots scheduled for Grade 1: ${amSlotCount} (expected ${expectedAmPeriods})`);
+if (amSlotCount !== expectedAmPeriods) {
+  throw new Error(`Expected ${expectedAmPeriods} AM slots for Grade 1, got ${amSlotCount}`);
 }
 console.log('  ✓ PASSED: Year 1 AM scheduled with combined teacher codes and marked isCoTeaching: true');
 

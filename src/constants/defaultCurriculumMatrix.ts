@@ -369,3 +369,64 @@ export function hydrateMatrixTeachers(
   });
 }
 
+/**
+ * Normalizes saved matrixData loaded from Firestore/localStorage to align with
+ * Tahun 1 KP2027 Friday schedule (no Kerohanian/Klinik BI on Tahun 1).
+ * Preserves all user-customized Teras period & teacher allocations.
+ */
+export function normalizeSavedMatrixForKP2027(
+  rows: SubjectAllocationRow[],
+  yearStr: string,
+  includeLegacyTeachers: boolean = false
+): SubjectAllocationRow[] {
+  if (!Array.isArray(rows) || rows.length === 0) return rows;
+  const defaults = buildDefaultCurriculumMatrix(yearStr, { includeLegacyTeachers });
+  const defaultMap = new Map(defaults.map((r) => [r.subjectCode.toUpperCase(), r]));
+  const isT1KP2027 = isGradeKP2027(yearStr, 1);
+
+  const cloned: SubjectAllocationRow[] = rows.map((row) => {
+    const code = (row.subjectCode || '').trim().toUpperCase();
+    const defRow = defaultMap.get(code);
+    const nextRow: SubjectAllocationRow = {
+      ...row,
+      periods: { ...(row.periods || {}) },
+      teachers: { ...(row.teachers || {}) },
+      ...(row.secondaryTeachers ? { secondaryTeachers: { ...row.secondaryTeachers } } : {}),
+    };
+    if (isKlinikSubjectCode(code) && defRow) {
+      nextRow.subjectName = defRow.subjectName;
+    }
+    return nextRow;
+  });
+
+  if (isT1KP2027) {
+    const klibiRow = cloned.find((r) => (r.subjectCode || '').trim().toUpperCase() === 'KLIBI');
+    if (klibiRow && Number(klibiRow.periods?.[1] || 0) > 0) {
+      klibiRow.periods[1] = 0;
+      klibiRow.teachers[1] = '';
+
+      const activeT1OtherKlinik = cloned
+        .filter((r) => {
+          const c = (r.subjectCode || '').trim().toUpperCase();
+          return c === 'KLIBM' || c === 'KLIBC' || c === 'KLIMT' || c === 'KLISN';
+        })
+        .reduce((acc, r) => acc + Number(r.periods?.[1] || 0), 0);
+
+      const klimtRow = cloned.find((r) => (r.subjectCode || '').trim().toUpperCase() === 'KLIMT');
+      if (activeT1OtherKlinik < 4 && klimtRow && Number(klimtRow.periods?.[1] || 0) === 0) {
+        klimtRow.periods[1] = 1;
+        if (!klimtRow.teachers?.[1]?.trim()) {
+          const mtRow = cloned.find((r) => (r.subjectCode || '').trim().toUpperCase() === 'MT');
+          const mtTeacher = (mtRow?.teachers?.[1] || '').trim();
+          if (mtTeacher) {
+            klimtRow.teachers[1] = mtTeacher;
+          } else if (includeLegacyTeachers) {
+            klimtRow.teachers[1] = 'VY';
+          }
+        }
+      }
+    }
+  }
+
+  return cloned;
+}

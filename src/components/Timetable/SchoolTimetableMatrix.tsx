@@ -17,6 +17,7 @@ import {
   getEffectiveMatrixRowPeriods,
   hasAnyTeacherAssigned,
   hydrateMatrixTeachers,
+  normalizeSavedMatrixForKP2027,
 } from '../../constants/defaultCurriculumMatrix';
 import { useSchoolTenant } from '../../contexts/SchoolTenantContext';
 import {
@@ -495,7 +496,9 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
           localBackup: localMat,
         });
 
-        const resolvedMatrix = decision.matrixData ? [...decision.matrixData] : buildPresetRows(selectedYear);
+        const resolvedMatrix = decision.matrixData
+          ? normalizeSavedMatrixForKP2027([...decision.matrixData], selectedYear, isLegacySchool)
+          : buildPresetRows(selectedYear);
         const resolvedTeachers =
           decision.classTeachers && Object.values(decision.classTeachers).filter(Boolean).length > 0
             ? { ...decision.classTeachers }
@@ -834,7 +837,7 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
           <p className="text-xs text-slate-400 mt-0.5">
             Jadual Seragam T.1–T.6 (T1 Jumaat mula 07:00 tanpa Kerohanian · W5 BI · PKAR 09:30–09:45 JW · T1–T6 Tamat 11:45):{' '}
             <strong className="text-emerald-400">
-              T1: 46 Teras + 4 W5 Klinik (Isn–Kha) + PKAR Jum (15m) = 51 | T2–T6: 50 waktu
+              T1: 46 Teras + 4 W5 Klinik (Isn–Kha) + PKAR Jum (15m) = 50 (+PKAR 15m) | T2–T6: 50 waktu
             </strong>
             . Klinik T.2–T.3 dikunci di Isnin W11, Selasa W11 &amp; Jumaat W8 · TASMIK Isnin–Khamis 14:00–15:00!
           </p>

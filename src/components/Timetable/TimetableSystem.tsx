@@ -32,6 +32,7 @@ import {
   getDefaultClassTeachers,
   hasAnyTeacherAssigned,
   hydrateMatrixTeachers,
+  normalizeSavedMatrixForKP2027,
 } from '../../constants/defaultCurriculumMatrix';
 import { useSchoolTenant } from '../../contexts/SchoolTenantContext';
 import {
@@ -306,6 +307,18 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
     pemCode?: string
   ): ScheduleGrid => {
     const cleaned = hydrateSchedulePemulihanLinks(JSON.parse(JSON.stringify(rawGrid)), pemCode);
+    // Tahun 1 Friday starts directly at 07:00 without Kerohanian; strip any stale MEMBACA/PKAR
+    if (cleaned[1]?.['JUMAAT']?.['MEMBACA']) {
+      delete cleaned[1]['JUMAAT']['MEMBACA'];
+    }
+    [1, 2, 3, 4, 5, 6].forEach((g) => {
+      DAYS_OF_WEEK.forEach((d) => {
+        if (g === 1 && d === 'JUMAAT') return;
+        if (cleaned[g]?.[d]?.['PKAR']) {
+          delete cleaned[g][d]['PKAR'];
+        }
+      });
+    });
     const effectiveMat =
       isLegacySchool && !hasAnyTeacherAssigned(mat)
         ? hydrateMatrixTeachers(mat, year, true)
@@ -342,7 +355,11 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
   // Immediately hydrate local backup when school/year changes before Firestore snapshot arrives
   useEffect(() => {
     const localMat = readLocalMatrixBackup(activeSchoolCode, selectedYear);
-    const activeMat = localMat && localMat.matrixData.length > 0 ? [...localMat.matrixData] : matrixData;
+    const normalizedLocalMat =
+      localMat && localMat.matrixData.length > 0
+        ? normalizeSavedMatrixForKP2027([...localMat.matrixData], selectedYear, isLegacySchool)
+        : null;
+    const activeMat = normalizedLocalMat && normalizedLocalMat.length > 0 ? normalizedLocalMat : matrixData;
     const localSched = readLocalScheduleBackup(activeSchoolCode, selectedYear);
     if (localSched && localSched.schedule) {
       setSchedule(sanitizeLoadedGrid(localSched.schedule, activeMat, selectedYear, guruPemulihanCode));
@@ -351,9 +368,9 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
       }
       loadedSavedScheduleFromFirestoreRef.current = true;
     }
-    if (localMat && localMat.matrixData.length > 0) {
-      setMatrixData([...localMat.matrixData]);
-      if (localMat.classTeachers && Object.values(localMat.classTeachers).filter(Boolean).length > 0) {
+    if (normalizedLocalMat && normalizedLocalMat.length > 0) {
+      setMatrixData(normalizedLocalMat);
+      if (localMat?.classTeachers && Object.values(localMat.classTeachers).filter(Boolean).length > 0) {
         setClassTeachers({ ...localMat.classTeachers });
       }
     }
@@ -442,7 +459,7 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
         });
 
         let resolvedMatrix: SubjectAllocationRow[] = matDecision.matrixData
-          ? [...matDecision.matrixData]
+          ? normalizeSavedMatrixForKP2027([...matDecision.matrixData], selectedYear, isLegacySchool)
           : defaultMat;
         let resolvedClassTeachers: Record<number, string> =
           matDecision.classTeachers && Object.values(matDecision.classTeachers).filter(Boolean).length > 0
@@ -1013,9 +1030,16 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
       let grid = generated.grid;
       const unplaced = generated.unplaced;
 
-      // Preserve user-customized 07:00-07:15 Program Membaca / Kelas Kerohanian across all grades T1-T6
+      // Preserve user-customized 07:00-07:15 Program Membaca / Kelas Kerohanian across T1 Mon-Thu & T2-T6
+      // (Tahun 1 Friday starts directly at 07:00 without Kerohanian)
       [1, 2, 3, 4, 5, 6].forEach((grade) => {
         DAYS_OF_WEEK.forEach((day) => {
+          if (grade === 1 && day === 'JUMAAT') {
+            if (grid[1]?.['JUMAAT']?.['MEMBACA']) {
+              delete grid[1]['JUMAAT']['MEMBACA'];
+            }
+            return;
+          }
           const prevMemb = schedule[grade]?.[day]?.['MEMBACA'];
           if (
             prevMemb &&
