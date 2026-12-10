@@ -169,12 +169,38 @@ async function runTests() {
   assert.equal(ncyBundle.grid.ISNIN.W5?.periodLength, 1);
   assert.equal(ncyBundle.daily.ISNIN, 2.0);
 
-  // MFA has T1 SELASA W5 Klinik+PKAR and RABU TASMIK (14:00-15:00)
+  // MFA has T1 SELASA W5 Klinik+PKAR (1w = 30m) and RABU TASMIK 14:00-15:00 (2w = 60m, even if saved with legacy periodLength: 1)
   const mfaBundle = buildTeacherOptionAMatrix(grid, 'MFA', academicYear);
   assert.equal(mfaBundle.grid.SELASA.W5?.isPKAR, true);
   assert.equal(mfaBundle.tasmikSessions.length, 1, 'MFA must have 1 Mon-Thu 14:00-15:00 Tasmik session recorded');
   assert.equal(mfaBundle.tasmikSessions[0].time, '14:00-15:00');
-  assert.equal(mfaBundle.daily.RABU, 1.0);
+  assert.equal(mfaBundle.tasmikSessions[0].periodLength, 2, '14:00-15:00 TASMIK must resolve to 2 waktu (60 minit)');
+  assert.equal(mfaBundle.daily.RABU, 2.0, 'RABU 14:00-15:00 TASMIK must count as 2.0 waktu (60 minit)');
+  assert.equal(mfaBundle.totalMinit, 120, 'MFA totalMinit must equal SELASA W1 PN (30m) + SELASA W5 (30m) + RABU TASMIK (60m) = 120m');
+
+  // Verify legacy TASMIK without customTime defaults to 60m (2w), while explicit 14:00-14:30 stays 30m (1w)
+  const tasmikEdgeGrid = createEmptyScheduleGrid();
+  tasmikEdgeGrid[2].ISNIN.TASMIK = {
+    subjectId: 'tasmik',
+    subjectCode: 'TASMIK',
+    subjectName: 'PROGRAM TASMIK',
+    teacherCode: 'MFA',
+    periodLength: 1,
+    isManualSlot: true,
+  };
+  tasmikEdgeGrid[2].SELASA.TASMIK = {
+    subjectId: 'tasmik',
+    subjectCode: 'TASMIK',
+    subjectName: 'PROGRAM TASMIK',
+    teacherCode: 'MFA',
+    periodLength: 1,
+    customTime: '14:00-14:30',
+    isManualSlot: true,
+  };
+  const edgeMfa = buildTeacherOptionAMatrix(tasmikEdgeGrid, 'MFA', academicYear);
+  assert.equal(edgeMfa.daily.ISNIN, 2.0, 'Legacy TASMIK without customTime must resolve to 2.0 waktu (60 minit)');
+  assert.equal(edgeMfa.daily.SELASA, 2.0, 'SELASA = W1 PN (1.0w) + explicit 14:00-14:30 TASMIK (1.0w) = 2.0w');
+  assert.equal(edgeMfa.totalMinit, 120, 'PN (30m) + legacy 60m TASMIK + explicit 30m TASMIK must total 120 minit');
 
   assert.equal(
     lrrBundle.totalMinit,
@@ -201,6 +227,19 @@ async function runTests() {
     class1Analysis.totalMinit,
     class1Analysis.analysisRows.reduce((acc, r) => acc + r.minit, 0)
   );
+
+  const class2Analysis = buildClassLampiranAAnalysis(
+    grid,
+    2,
+    academicYear,
+    matrixData,
+    teacherMapping,
+    'CODE'
+  );
+  const tasmikClass2Row = class2Analysis.analysisRows.find((r) => r.mp.includes('TASMIK'));
+  assert.ok(tasmikClass2Row, 'Class 2 Lampiran A must include TASMIK row');
+  assert.equal(tasmikClass2Row.bilWaktu, 2, 'Class 2 RABU TASMIK 14:00-15:00 must show 2 waktu');
+  assert.equal(tasmikClass2Row.minit, 60, 'Class 2 RABU TASMIK 14:00-15:00 must show 60 minit');
 
   // ============================================================================
   // TEST 3: Styled Bulk Excel Workbook (Jadual Induk + 6 Lampiran A + 14 Lampiran B)

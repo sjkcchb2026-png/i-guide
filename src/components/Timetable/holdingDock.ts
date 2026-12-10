@@ -481,6 +481,9 @@ export function evaluateSlotDropRadar(
   const existingTargetCell = isEmptyManualPlaceholder(rawTargetCell) ? null : rawTargetCell;
   let movedCell: TimetableCell;
 
+  const isTasmikTarget =
+    targetSlotId === 'TASMIK' || candidate.subjectCode.trim().toUpperCase() === 'TASMIK';
+
   if (candidate.fromSlot) {
     const { slotId: fSlot } = candidate.fromSlot;
     if (
@@ -498,7 +501,13 @@ export function evaluateSlotDropRadar(
     }
     const srcCell = simGrid[candidate.fromSlot.grade]?.[candidate.fromSlot.day]?.[candidate.fromSlot.slotId];
     movedCell = srcCell
-      ? { ...srcCell }
+      ? {
+          ...srcCell,
+          ...(isTasmikTarget && !srcCell.customTime ? { customTime: '14:00-15:00' } : {}),
+          ...(isTasmikTarget && (!srcCell.customTime || srcCell.customTime === '14:00-15:00') && (!srcCell.periodLength || srcCell.periodLength < 2)
+            ? { periodLength: 2 }
+            : {}),
+        }
       : {
           subjectId: candidate.subjectId || candidate.subjectCode.toLowerCase(),
           subjectCode: candidate.subjectCode,
@@ -506,7 +515,8 @@ export function evaluateSlotDropRadar(
           teacherCode: candidate.teacherCode,
           secondaryTeacherCode: candidate.secondaryTeacherCode,
           isCoTeaching: candidate.isCoTeaching,
-          periodLength: targetSlotId === 'MEMBACA' ? 0 : 1,
+          periodLength: targetSlotId === 'MEMBACA' ? 0 : isTasmikTarget ? 2 : 1,
+          ...(isTasmikTarget ? { customTime: '14:00-15:00' } : {}),
         };
     simGrid[candidate.fromSlot.grade][candidate.fromSlot.day][candidate.fromSlot.slotId] =
       existingTargetCell;
@@ -518,7 +528,8 @@ export function evaluateSlotDropRadar(
       teacherCode: candidate.teacherCode,
       secondaryTeacherCode: candidate.secondaryTeacherCode,
       isCoTeaching: candidate.isCoTeaching,
-      periodLength: targetSlotId === 'MEMBACA' ? 0 : 1,
+      periodLength: targetSlotId === 'MEMBACA' ? 0 : isTasmikTarget ? 2 : 1,
+      ...(isTasmikTarget ? { customTime: '14:00-15:00' } : {}),
       isManualSlot:
         targetSlotId === 'TASMIK' ||
         targetSlotId === 'MEMBACA' ||

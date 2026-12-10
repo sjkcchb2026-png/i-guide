@@ -696,7 +696,8 @@ export function createEmptyScheduleGrid(academicYear: string = '2027'): Schedule
             subjectName: 'Slot Khas Tasmik (Selepas Sekolah)',
             teacherCode: '',
             teacherName: 'Klik untuk pilih Ustaz/Ustazah',
-            periodLength: 1,
+            periodLength: 2,
+            customTime: '14:00-15:00',
             isLocked: false,
             isManualSlot: true,
           };
@@ -825,10 +826,12 @@ export function auditScheduleWorkload(
     tahap1SubjectExcessDays = 0;
   let tahap1Over5Days = 0,
     tahap2SubjectCapViolations = 0,
-    subjectDailyPeriodCapViolations = 0;
+    subjectDailyPeriodCapViolations = 0,
+    fragmentedSubjectViolations = 0;
   let totalDistinctSubjectDays = 0,
     middleGaps = 0,
     intactBlockBonus = 0;
+  const NO_FRAGMENT_PAIR_SUBJECTS = new Set(['PSV', 'RBT', 'SEJ', 'MT']);
   const buildWeeklyMapForAudit = (): Map<string, number> => {
     const counts = new Map<string, number>();
     [1, 2, 3, 4, 5, 6].forEach((g) => {
@@ -862,6 +865,7 @@ export function auditScheduleWorkload(
       pkDays: string[] = [];
     let pmPaiDaysCount = 0,
       pmPaiTotalPeriods = 0;
+    const pairSingleDaysBySubj = new Map<string, number>();
     DAYS_OF_WEEK.forEach((day) => {
       const regSlots = getGradeDaySlots(grade, day, academicYear).filter(
         (s) =>
@@ -996,6 +1000,9 @@ export function auditScheduleWorkload(
         const weeklyForSub = gridWeeklyCounts.get(`${grade}_${sc}`) || 0;
         const maxDailyCap = weeklyForSub > 0 ? getMaxDailyPeriodsForSubject(weeklyForSub, sc) : getMaxDailyPeriodsForSubject(sc);
         if (subSlots.length > maxDailyCap) subjectDailyPeriodCapViolations++;
+        if (NO_FRAGMENT_PAIR_SUBJECTS.has(sc) && subSlots.length === 1) {
+          pairSingleDaysBySubj.set(sc, (pairSingleDaysBySubj.get(sc) || 0) + 1);
+        }
       });
       const pmPaiOnDay =
         (daySubPos.get('PM/PAI')?.length || 0) +
@@ -1019,6 +1026,11 @@ export function auditScheduleWorkload(
       const expectedPmPaiDays = pmPaiTotalPeriods === 5 ? 2 : Math.ceil(pmPaiTotalPeriods / 2);
       pmPaiFragmentedDays += Math.max(0, pmPaiDaysCount - expectedPmPaiDays);
     }
+    pairSingleDaysBySubj.forEach((singleDays) => {
+      if (singleDays >= 2) {
+        fragmentedSubjectViolations += Math.floor(singleDays / 2);
+      }
+    });
     if (pjDays.some((d, idx) => isPJConsecutiveDayViolated(grade, pjDays.slice(0, idx), d)))
       pjConsecutiveViolations++;
     pkDays.forEach((d) => {
@@ -1091,7 +1103,7 @@ export function auditScheduleWorkload(
     tahap1Over5Days,
     tahap2SubjectCapViolations,
     subjectDailyPeriodCapViolations,
-    fragmentedSubjectViolations: 0,
+    fragmentedSubjectViolations,
     totalDistinctSubjectDays,
     middleGaps,
     spreadPenalty,
@@ -1922,8 +1934,7 @@ function runSingleScheduleAttempt(
       }
       return;
     }
-    // Non-core 2-period subjects (SEJ, RBT, PSV, etc.): promote heavy teachers (>=28w, non-admin, e.g. VY 31w RBT)
-    // to Step 3 so 18-22w teachers don't consume all Friday 2p capacity before VY finishes scheduling!
+    // Non-core 2-period subjects (SEJ, RBT, PSV): promote heavy-load regular teachers (>=28w) into Step 3
     if (b.length >= 2) {
       if (b.adminTier === 'REGULAR' && b.teacherWeeklyLoad >= 28) {
         step3RegularCoreBlocks.push(b);
@@ -1942,8 +1953,7 @@ function runSingleScheduleAttempt(
     return a.grade - b.grade;
   });
 
-  // Sort Step 3: Dual-teacher co-taught blocks (e.g. AM) first, then 10p cap-2 daily blocks (BM T1-T6, BC T4-T6)
-  // that must fit 2p on JUMAAT, then highest weekly load teachers first, then 3p -> 2p
+  // Sort Step 3: 5-day cap-2 subjects first, then dual-teacher (AM), then teacher weekly load DESC
   const teacherJitter: Record<string, number> = {};
   Object.keys(teacherWeeklyLoadMap).forEach((t) => {
     teacherJitter[t] = rand() * 0.4;
@@ -2240,10 +2250,17 @@ function runSingleScheduleAttempt(
           if (existingSameSub > 0) {
             score -= wouldCreateCrossRecessSplit(block.grade, day, candSlots, block.subjectCode) ? 100000 : 4000;
           }
-          // Preserve JUMAAT's 2-slot windows across T.1-T.6 for 10w+ daily subjects (BM/BC) first
+          // Preserve JUMAAT's 2-slot windows across T.1-T.6 for 10w+ daily subjects (BM/BC) first,
+          // and prevent 3-period blocks on JUMAAT for heavy >=25w teachers (avoids forced 5-consec Friday pre-recess streak)
           if (day === 'JUMAAT' && block.length >= 2) {
             if (block.grade === 1 && block.length === 3 && hIdx === 0) {
               score -= 65000;
+            }
+            if (
+              block.length === 3 &&
+              cellTeacherWeights.some((w) => (teacherWeeklyLoadMap[w.teacher] || 0) >= 25)
+            ) {
+              score -= 55000;
             }
             const scW = gradeSubjectWeeklyMap.get(`${block.grade}_${block.subjectCode}`) || 0;
             const isFiveDayCap2Self = scW >= 10 && getGradeSubjectDailyCap(block.grade, block.subjectCode) === 2;
@@ -2381,8 +2398,13 @@ function runSingleScheduleAttempt(
                 score -= 9000;
               }
             } else if (!hasHeavyTeacherInBlock && estWeeklyTotal < 24 && day === 'JUMAAT') {
-              // Reserve scarce Friday (44-slot) capacity for heavy teachers
-              score -= 5500;
+              // Reserve scarce Friday capacity for heavy teachers unless a 3p block restores odd half-day parity
+              const emptyInHalf = half.filter((s) => grid[block.grade]?.[day]?.[s.slotId] === null).length;
+              if (block.length === 3 && emptyInHalf % 2 === 1) {
+                score += 2500;
+              } else {
+                score -= 5500;
+              }
             }
           }
 
@@ -2564,6 +2586,54 @@ function runSingleScheduleAttempt(
               return true;
             }
             bookSlots(grade, d1, targetSlots, displacedCell);
+          }
+        }
+      }
+    }
+
+    // Intra-half-day compaction for length === 2 when a half-day has >= 2 non-adjacent empty slots (e.g. [A, null, B, null])
+    if (block.length === 2) {
+      for (const d1 of shuffleWithPrng([...DAYS_OF_WEEK], rand)) {
+        const exSame = countSubjectPeriodsOnDay(grade, d1, block.subjectCode);
+        if (!allowSameDayDuplicate && exSame > 0) continue;
+        if (!bypassDailySubjectCap && exSame + 2 > getGradeSubjectDailyCap(grade, block.subjectCode)) continue;
+        if (
+          !bypassDailySubjectCap &&
+          getDistinctSubjectGroupsOnDay(grade, d1, block.subjectCode) > hardDistinctCap
+        ) {
+          continue;
+        }
+        const reg1 = getRegSlots(grade, d1);
+        for (const half1 of [reg1.filter((s) => s.endMinutes <= 585), reg1.filter((s) => s.startMinutes >= 615)]) {
+          const emptyCount = half1.filter((s) => grid[grade]?.[d1]?.[s.slotId] === null).length;
+          if (emptyCount < 2) continue;
+          for (let i = 0; i + 2 <= half1.length; i++) {
+            const targetSlots = half1.slice(i, i + 2);
+            const occInTarget = targetSlots.filter((s) => grid[grade]?.[d1]?.[s.slotId] !== null);
+            if (occInTarget.length !== 1) continue;
+            const occSlot = occInTarget[0];
+            const occCell = grid[grade]?.[d1]?.[occSlot.slotId];
+            if (!occCell || occCell.isLocked || occCell.subjectCode === 'PN' || occCell.subjectCode === 'PJ' || occCell.subjectCode === 'PK') {
+              continue;
+            }
+            if (countSubjectPeriodsOnDay(grade, d1, occCell.subjectCode) > 1) continue;
+            const otherEmpties = half1.filter(
+              (s) => s.slotId !== targetSlots[0].slotId && s.slotId !== targetSlots[1].slotId && grid[grade]?.[d1]?.[s.slotId] === null
+            );
+            for (const dstEmpty of otherEmpties) {
+              unbookSlots(grade, d1, [occSlot]);
+              if (
+                !wouldViolateSameDaySubjectRules(grade, d1, [dstEmpty], occCell.subjectCode, false, true, true) &&
+                canPlaceAt(grade, d1, [dstEmpty], occCell, allowStreak5Fallback, maxTeacherDailyLoad) &&
+                !wouldViolateSameDaySubjectRules(grade, d1, targetSlots, block.subjectCode, bypassDailySubjectCap, forbidCrossRecessSameDay, forbidCrossRecessSameDay) &&
+                canPlaceAt(grade, d1, targetSlots, cell, allowStreak5Fallback, maxTeacherDailyLoad)
+              ) {
+                bookSlots(grade, d1, [dstEmpty], occCell);
+                bookSlots(grade, d1, targetSlots, cell);
+                return true;
+              }
+              bookSlots(grade, d1, [occSlot], occCell);
+            }
           }
         }
       }
@@ -3036,7 +3106,7 @@ function runSingleScheduleAttempt(
           const rollbacks: Array<() => void> = [];
           let freedAll = true;
           let blockLibOps = 0;
-          const MAX_BLOCK_LIB_OPS = 450;
+          const MAX_BLOCK_LIB_OPS = 800;
           for (const b of blockers) {
             if (blockLibOps >= MAX_BLOCK_LIB_OPS) {
               freedAll = false;
@@ -3150,6 +3220,179 @@ function runSingleScheduleAttempt(
       const part1: SchedBlock = { ...block, id: `${block.id}_split1`, length: 1, fromSplit: true };
       placeBlockWithElasticSplit(part2, deferredSingles);
       deferredSingles.push(part1);
+      return;
+    }
+
+    if (
+      block.length === 2 &&
+      (block.subjectCode === 'PSV' || block.subjectCode === 'RBT' || block.subjectCode === 'SEJ' || block.subjectCode === 'MT')
+    ) {
+      // Compact any half-day that has >=2 non-adjacent empty slots (e.g. [PJ@W1, empty@W2, BM@W3-4, empty@W5])
+      // before trying cross-day swaps or splitting into [1]+[1]
+      const cell = buildCellFromBlock(block);
+      const grade = block.grade;
+      const hardDistinctCap = grade <= 3 ? 5 : 6;
+      const tryCompactHalfForProtected2p = (): boolean => {
+        for (const d1 of DAYS_OF_WEEK) {
+          const exSame = countSubjectPeriodsOnDay(grade, d1, block.subjectCode);
+          if (exSame > 0) continue;
+          if (getDistinctSubjectGroupsOnDay(grade, d1, block.subjectCode) > hardDistinctCap) continue;
+          const reg1 = getRegSlots(grade, d1);
+          for (const half of [reg1.filter((s) => s.endMinutes <= 585), reg1.filter((s) => s.startMinutes >= 615)]) {
+            const emptyCnt = half.filter((s) => grid[grade]?.[d1]?.[s.slotId] === null).length;
+            if (emptyCnt < 2) continue;
+            // Extract movable contiguous subject runs in this half (never move PJ/PN/locked slots)
+            type RunItem = { origSlots: SlotTimeInfo[]; cell: TimetableCell; len: number; subj: string };
+            const fixedMask = half.map((s) => {
+              const c = grid[grade]?.[d1]?.[s.slotId];
+              return Boolean(c && (c.isLocked || c.subjectCode === 'PN' || c.subjectCode === 'PJ'));
+            });
+            const runs: RunItem[] = [];
+            let ri = 0;
+            while (ri < half.length) {
+              const s0 = half[ri];
+              const c0 = grid[grade]?.[d1]?.[s0.slotId];
+              if (!c0 || fixedMask[ri]) {
+                ri++;
+                continue;
+              }
+              const subj0 = (c0.subjectCode || '').trim().toUpperCase();
+              let rj = ri;
+              while (rj + 1 < half.length && !fixedMask[rj + 1]) {
+                const cn = grid[grade]?.[d1]?.[half[rj + 1].slotId];
+                if (!cn || (cn.subjectCode || '').trim().toUpperCase() !== subj0) break;
+                rj++;
+              }
+              runs.push({ origSlots: half.slice(ri, rj + 1), cell: c0, len: rj - ri + 1, subj: subj0 });
+              ri = rj + 1;
+            }
+            if (runs.length === 0) continue;
+            // Unbook movable runs temporarily (updates occupancy/load caches accurately)
+            runs.forEach((r) => unbookSlots(grade, d1, r.origSlots));
+            const allItems: Array<{ cell: TimetableCell; len: number; subj: string; isNew: boolean }> = [
+              ...runs.map((r) => ({ cell: r.cell, len: r.len, subj: r.subj, isNew: false })),
+              { cell, len: 2, subj: block.subjectCode.trim().toUpperCase(), isNew: true },
+            ];
+            const placedMask = new Array<boolean>(allItems.length).fill(false);
+            const curAssign: Array<typeof allItems[0] | null> = half.map(() => null);
+            const solveHalf = (pos: number): boolean => {
+              while (pos < half.length && (fixedMask[pos] || curAssign[pos] !== null)) pos++;
+              if (pos >= half.length) {
+                if (!placedMask.every(Boolean)) return false;
+                // Keep remaining empty slots in this half contiguous (at most 1 empty segment)
+                let emptySegments = 0;
+                let inEmpty = false;
+                for (let k = 0; k < half.length; k++) {
+                  const isEm = !fixedMask[k] && curAssign[k] === null;
+                  if (isEm && !inEmpty) {
+                    emptySegments++;
+                    inEmpty = true;
+                  } else if (!isEm) {
+                    inEmpty = false;
+                  }
+                }
+                return emptySegments <= 1;
+              }
+              for (let idx = 0; idx < allItems.length; idx++) {
+                if (placedMask[idx]) continue;
+                const it = allItems[idx];
+                if (pos + it.len > half.length) continue;
+                const slice = half.slice(pos, pos + it.len);
+                if (slice.some((_, k) => fixedMask[pos + k] || curAssign[pos + k] !== null)) continue;
+                if (
+                  it.isNew &&
+                  wouldViolateSameDaySubjectRules(grade, d1, slice, block.subjectCode, false, true, true)
+                ) {
+                  continue;
+                }
+                if (!canPlaceAt(grade, d1, slice, it.cell, 4, 8.0)) continue;
+                placedMask[idx] = true;
+                for (let k = 0; k < it.len; k++) curAssign[pos + k] = it;
+                bookSlots(grade, d1, slice, it.cell);
+                if (solveHalf(pos + it.len)) return true;
+                unbookSlots(grade, d1, slice);
+                for (let k = 0; k < it.len; k++) curAssign[pos + k] = null;
+                placedMask[idx] = false;
+              }
+              if (emptyCnt > 2 && solveHalf(pos + 1)) {
+                return true;
+              }
+              return false;
+            };
+            if (solveHalf(0)) {
+              return true;
+            }
+            // Restore original runs cleanly
+            runs.forEach((r) => bookSlots(grade, d1, r.origSlots, r.cell));
+          }
+        }
+        return false;
+      };
+      if (tryCompactHalfForProtected2p()) {
+        return;
+      }
+
+      // Relocate a non-protected 2p block (e.g. BM/BC/BI/SN) to an empty 2p window elsewhere so protected pair sits intact
+      const trySwapProtected2p = (allowSameDayDupBlock: boolean): boolean => {
+        for (const d1 of shuffleWithPrng([...DAYS_OF_WEEK], rand)) {
+          const exSame = countSubjectPeriodsOnDay(grade, d1, block.subjectCode);
+          if (!allowSameDayDupBlock && exSame > 0) continue;
+          if (exSame + 2 > getGradeSubjectDailyCap(grade, block.subjectCode)) continue;
+          const reg1 = getRegSlots(grade, d1);
+          for (const half1 of [reg1.filter((s) => s.endMinutes <= 585), reg1.filter((s) => s.startMinutes >= 615)]) {
+            for (let i = 0; i + 2 <= half1.length; i++) {
+              const w1 = half1.slice(i, i + 2);
+              const occ0 = grid[grade]?.[d1]?.[w1[0].slotId];
+              const occ1 = grid[grade]?.[d1]?.[w1[1].slotId];
+              if (!occ0 || !occ1 || occ0.isLocked || occ1.isLocked) continue;
+              const sc0 = (occ0.subjectCode || '').trim().toUpperCase();
+              const sc1 = (occ1.subjectCode || '').trim().toUpperCase();
+              if (sc0 !== sc1 || sc0 === 'PN' || sc0 === 'PJ' || sc0 === 'PK') continue;
+              if (sc0 === 'PM/PAI' || sc0 === 'PM' || sc0 === 'PAI') continue;
+              if (sc0 === 'PSV' || sc0 === 'RBT' || sc0 === 'SEJ' || sc0 === 'MT') continue;
+              if (countSubjectPeriodsOnDay(grade, d1, sc0) !== 2) continue;
+
+              unbookSlots(grade, d1, w1);
+              const canPutHere =
+                getDistinctSubjectGroupsOnDay(grade, d1, block.subjectCode) <= hardDistinctCap &&
+                !wouldViolateSameDaySubjectRules(grade, d1, w1, block.subjectCode, false, true, true) &&
+                canPlaceAt(grade, d1, w1, cell, 5, 8.0);
+              if (canPutHere) {
+                for (const dAlt of shuffleWithPrng([...DAYS_OF_WEEK], rand)) {
+                  if (dAlt === d1) continue;
+                  if (countSubjectPeriodsOnDay(grade, dAlt, sc0) > 0) continue;
+                  if (getDistinctSubjectGroupsOnDay(grade, dAlt, sc0) > hardDistinctCap) continue;
+                  const regAlt = getRegSlots(grade, dAlt);
+                  for (const halfAlt of [regAlt.filter((s) => s.endMinutes <= 585), regAlt.filter((s) => s.startMinutes >= 615)]) {
+                    for (let j = 0; j + 2 <= halfAlt.length; j++) {
+                      const wAlt = halfAlt.slice(j, j + 2);
+                      if (wAlt.some((s) => grid[grade]?.[dAlt]?.[s.slotId] !== null)) continue;
+                      if (
+                        !wouldViolateSameDaySubjectRules(grade, dAlt, wAlt, occ0.subjectCode, false, true, true) &&
+                        canPlaceAt(grade, dAlt, wAlt, occ0, 5, 8.0)
+                      ) {
+                        bookSlots(grade, dAlt, wAlt, occ0);
+                        bookSlots(grade, d1, w1, cell);
+                        return true;
+                      }
+                    }
+                  }
+                }
+              }
+              bookSlots(grade, d1, w1, occ0);
+            }
+          }
+        }
+        return false;
+      };
+      if (trySwapProtected2p(false) || trySwapProtected2p(true)) {
+        return;
+      }
+
+      deferredSingles.push(
+        { ...block, id: `${block.id}_s1`, length: 1, fromSplit: true },
+        { ...block, id: `${block.id}_s2`, length: 1, fromSplit: true }
+      );
       return;
     }
 
@@ -3626,15 +3869,20 @@ function runSingleScheduleAttempt(
   ];
 
   // Grade 1 goes first so its 3 PJ periods avoid W1 islands (SELASA W2 or Mon/Wed/Thu W1);
-  // then Grades 2-6 with 3 PJ periods, then Grades 2-6 with <=2 PJ periods
+  // then Grades 2-6 sorted by PJ periods DESC, then core (BC+BM) demand DESC (so T.2 goes before T.3!)
   const pjGradesOrder = [
     1,
-    ...shuffleWithPrng([2, 3, 4, 5, 6], rand).sort(
-      (ga, gb) => (pjByGradeMap.get(gb)?.length || 0) - (pjByGradeMap.get(ga)?.length || 0)
-    ),
+    ...shuffleWithPrng([2, 3, 4, 5, 6], rand).sort((ga, gb) => {
+      const cntDiff = (pjByGradeMap.get(gb)?.length || 0) - (pjByGradeMap.get(ga)?.length || 0);
+      if (cntDiff !== 0) return cntDiff;
+      const coreDemandA = (gradeSubjectWeeklyMap.get(`${ga}_BC`) || 0) + (gradeSubjectWeeklyMap.get(`${ga}_BM`) || 0);
+      const coreDemandB = (gradeSubjectWeeklyMap.get(`${gb}_BC`) || 0) + (gradeSubjectWeeklyMap.get(`${gb}_BM`) || 0);
+      return coreDemandB - coreDemandA;
+    }),
   ];
 
-  for (const g of pjGradesOrder) {
+  for (let gOrderIdx = 0; gOrderIdx < pjGradesOrder.length; gOrderIdx++) {
+    const g = pjGradesOrder[gOrderIdx];
     const gPjs = pjByGradeMap.get(g) || [];
     if (gPjs.length === 0) continue;
     if (g >= 2 && gPjs.length === 3) {
@@ -3673,6 +3921,21 @@ function runSingleScheduleAttempt(
       const pjA = gPjs[0];
       const pjB = gPjs[1];
       const pjTeacher = (pjA.teacherCode || '').trim().toUpperCase();
+      // Reserve at least one free W1 slot for each remaining grade sharing pjTeacher
+      // so no grade is starved into [W2, W2] (which cuts its >=2p block capacity by 1).
+      const remainingSiblingCount = pjGradesOrder
+        .slice(gOrderIdx + 1)
+        .filter((og) => {
+          const ogPjs = pjByGradeMap.get(og) || [];
+          return ogPjs.length > 0 && (ogPjs[0].teacherCode || '').trim().toUpperCase() === pjTeacher;
+        }).length;
+      const freeW1DaysNow = pjTeacher
+        ? DAYS_OF_WEEK.filter(
+            (d) => d !== 'SELASA' && !isTeacherBusyInTimeRange(ensureTeacherDay(pjTeacher, d), d, 435, 465, 'PJ')
+          ).length
+        : 4;
+      const allowBothW1 = freeW1DaysNow - 2 >= remainingSiblingCount;
+
       const scoredPairs = shuffleWithPrng([...NON_CONSEC_PAIRS], rand)
         .map((pair) => {
           const [dA, dB] = pair;
@@ -3694,31 +3957,41 @@ function runSingleScheduleAttempt(
         .sort((a, b) => b.score - a.score)
         .map((x) => x.pair);
 
-      // Pass 1: Strict W1-only pair placement (maximizes W1 usage and keeps orthogonal Mon+Thu / Wed+Fri splits)
-      // Pass 2: Allow W1 -> W2 fallback (e.g. SELASA W2 or JUMAAT W2)
-      for (const allowW2 of [false, true]) {
+      // Pass 1: [W1, W1] if enough W1 slots remain for sibling grades
+      // Pass 2: [W1, W2] or [W2, W1] (prioritizing W1 on non-JUMAAT 10p/11p day over JUMAAT!)
+      // Pass 3: [W2, W2] fallback only if neither [W1, W1] nor [W1, W2] works
+      const pjSlotModes: Array<Array<['W1' | 'W2', 'W1' | 'W2']>> = [
+        ...(allowBothW1 ? [[['W1', 'W1'] as ['W1' | 'W2', 'W1' | 'W2']]] : []),
+        [['W1', 'W2'], ['W2', 'W1']],
+        [['W2', 'W2']],
+      ];
+      for (const modePatterns of pjSlotModes) {
         if (pairPlaced) break;
         for (const pair of scoredPairs) {
+          if (pairPlaced) break;
           const [dA, dB] = pair;
-          if (!allowW2 && (dA === 'SELASA' || dB === 'SELASA')) continue;
-          const placedA = allowW2
-            ? tryPlacePJInSlot(pjA, 'W1', dA) || tryPlacePJInSlot(pjA, 'W2', dA)
-            : tryPlacePJInSlot(pjA, 'W1', dA);
-          if (!placedA) continue;
-          pjDaysByGrade[g].push(placedA);
-          const placedB = allowW2
-            ? tryPlacePJInSlot(pjB, 'W1', dB) || tryPlacePJInSlot(pjB, 'W2', dB)
-            : tryPlacePJInSlot(pjB, 'W1', dB);
-          if (placedB) {
-            pjDaysByGrade[g].push(placedB);
-            pairPlaced = true;
-            break;
+          const orderedPatterns: Array<['W1' | 'W2', 'W1' | 'W2']> =
+            modePatterns.length === 2 && dA === 'JUMAAT' && dB !== 'JUMAAT'
+              ? [['W2', 'W1'], ['W1', 'W2']]
+              : modePatterns;
+          for (const [sA, sB] of orderedPatterns) {
+            if (sA === 'W1' && dA === 'SELASA') continue;
+            if (sB === 'W1' && dB === 'SELASA') continue;
+            const placedA = tryPlacePJInSlot(pjA, sA, dA);
+            if (!placedA) continue;
+            pjDaysByGrade[g].push(placedA);
+            const placedB = tryPlacePJInSlot(pjB, sB, dB);
+            if (placedB) {
+              pjDaysByGrade[g].push(placedB);
+              pairPlaced = true;
+              break;
+            }
+            const slotA = getRegSlots(g, placedA).find(
+              (s) => (grid[g]?.[placedA]?.[s.slotId]?.subjectCode || '').toUpperCase() === 'PJ'
+            );
+            if (slotA) unbookSlots(g, placedA, [slotA]);
+            pjDaysByGrade[g] = [];
           }
-          const slotA = getRegSlots(g, placedA).find(
-            (s) => (grid[g]?.[placedA]?.[s.slotId]?.subjectCode || '').toUpperCase() === 'PJ'
-          );
-          if (slotA) unbookSlots(g, placedA, [slotA]);
-          pjDaysByGrade[g] = [];
         }
       }
       if (pairPlaced) continue;
@@ -3939,12 +4212,17 @@ function runSingleScheduleAttempt(
       let swappedCo = false;
       for (const cg of coGrades) {
         if (swappedCo) break;
-        for (const dSrc of DAYS_OF_WEEK) {
-          if (swappedCo || dSrc === 'JUMAAT') continue;
-          const cgSlots = getRegSlots(cg, dSrc).filter(
-            (s) => (grid[cg]?.[dSrc]?.[s.slotId]?.subjectCode || '').toUpperCase() === 'PM/PAI' && !grid[cg]?.[dSrc]?.[s.slotId]?.isLocked
-          );
-          if (cgSlots.length < 2) continue;
+        const srcCandidates = DAYS_OF_WEEK.filter((d) => d !== 'JUMAAT')
+          .map((dSrc) => ({
+            dSrc,
+            cgSlots: getRegSlots(cg, dSrc).filter(
+              (s) => (grid[cg]?.[dSrc]?.[s.slotId]?.subjectCode || '').toUpperCase() === 'PM/PAI' && !grid[cg]?.[dSrc]?.[s.slotId]?.isLocked
+            ),
+          }))
+          .filter((x) => x.cgSlots.length >= 2)
+          .sort((a, b) => a.cgSlots.length - b.cgSlots.length);
+        for (const { dSrc, cgSlots } of srcCandidates) {
+          if (swappedCo) break;
           const cgTemplate = grid[cg][dSrc][cgSlots[0].slotId]!;
           // First try direct move onto JUMAAT if room exists
           unbookSlots(cg, dSrc, cgSlots);
@@ -5191,11 +5469,18 @@ export function repairScheduleViolations(
     const u = (raw || '').trim().toUpperCase();
     return u === 'PM/PAI' || u === 'PM' || u === 'PAI';
   };
+  const isProtectedTwoPeriodPairCodeFast = (raw: string | undefined): boolean => {
+    const u = (raw || '').trim().toUpperCase();
+    return u === 'PM/PAI' || u === 'PM' || u === 'PAI' || u === 'PSV' || u === 'RBT' || u === 'SEJ' || u === 'MT';
+  };
   const isBreakingTwoPeriodPmPaiFast = (g: number, d: DayOfWeek, cell: TimetableCell | null | undefined): boolean => {
-    if (!cell || !isPmPaiCodeFast(cell.subjectCode)) return false;
+    if (!cell || !isProtectedTwoPeriodPairCodeFast(cell.subjectCode)) return false;
+    const targetSc = (cell.subjectCode || '').trim().toUpperCase();
+    const isTargetPm = isPmPaiCodeFast(targetSc);
     let cnt = 0;
     for (const rs of getRegSlotsCached(g, d)) {
-      if (isPmPaiCodeFast(grid[g]?.[d]?.[rs.slotId]?.subjectCode)) cnt++;
+      const rsc = (grid[g]?.[d]?.[rs.slotId]?.subjectCode || '').trim().toUpperCase();
+      if (isTargetPm ? isPmPaiCodeFast(rsc) : rsc === targetSc) cnt++;
     }
     return cnt >= 2;
   };
@@ -9990,11 +10275,2626 @@ export function repairScheduleViolations(
     }
   }
 
-  // Post-1E Cleanup: Re-run full Phase 1C layout repair (including Tiers 3 & 4B) if 1D/1E left any layout/cap split
+  // Phase 1F: Consolidate fragmented 2-period blocks ([1]+[1] -> [2]) for PSV, RBT, SEJ, MT
+  // Guarantees 2-period blocks stay contiguous without increasing clashes, streaks >=6, cross-recess, or PJ/PK violations
+  const consolidateTwoPeriodPairSubjects = (budgetMs: number = 650) => {
+    const phase1FStart = Date.now();
+    const PAIR_CONSOLIDATE_CODES = ['PSV', 'RBT', 'SEJ', 'MT'] as const;
+
+    type PairBlock1F = {
+      subjNorm: string;
+      cells: TimetableCell[];
+      teachers: string[];
+    };
+    const normSubj1F = (raw: string | undefined): string => {
+      const u = (raw || '').trim().toUpperCase();
+      return u === 'PM' || u === 'PAI' || u === 'PM/PAI' ? 'PM/PAI' : u;
+    };
+    const extractHalfFor1F = (g: number, d: DayOfWeek, halfSlots: SlotTimeInfo[], allowMovePj = false) => {
+      const fixedMask = halfSlots.map((s) => {
+        const c = grid[g]?.[d]?.[s.slotId];
+        return !c || Boolean(c.isLocked) || c.subjectCode === 'PN' || (!allowMovePj && c.subjectCode === 'PJ');
+      });
+      const origCells = halfSlots.map((s) => grid[g]?.[d]?.[s.slotId] || null);
+      const blocks: PairBlock1F[] = [];
+      let i = 0;
+      while (i < halfSlots.length) {
+        if (fixedMask[i] || !origCells[i]) {
+          i++;
+          continue;
+        }
+        const sNorm = normSubj1F(origCells[i]!.subjectCode);
+        let j = i;
+        while (
+          j + 1 < halfSlots.length &&
+          !fixedMask[j + 1] &&
+          origCells[j + 1] &&
+          normSubj1F(origCells[j + 1]!.subjectCode) === sNorm
+        ) {
+          j++;
+        }
+        const cells = origCells.slice(i, j + 1) as TimetableCell[];
+        const teachers = Array.from(new Set(cells.flatMap((c) => getCellTeachersFast(c))));
+        blocks.push({ subjNorm: sNorm, cells, teachers });
+        i = j + 1;
+      }
+      return { fixedMask, origCells, blocks };
+    };
+    const isConflictingAt1F = (
+      teachers: string[],
+      targetGrade: number,
+      targetDay: DayOfWeek,
+      targetSlot: SlotTimeInfo
+    ): boolean => {
+      for (const { og, os } of getOverlappingSlotsCached(targetGrade, targetDay, targetSlot)) {
+        const c = grid[og]?.[targetDay]?.[os.slotId];
+        if (!c || c.subjectCode === 'PN') continue;
+        const oTeachers = getCellTeachersFast(c);
+        if (teachers.some((t) => oTeachers.includes(t))) return true;
+      }
+      return false;
+    };
+    const findHalfPlacements1F = (
+      g: number,
+      d: DayOfWeek,
+      halfSlots: SlotTimeInfo[],
+      fixedMask: boolean[],
+      origCells: Array<TimetableCell | null>,
+      blocks: PairBlock1F[],
+      enforceZeroClash: boolean,
+      maxOut = 6
+    ): Array<Array<TimetableCell | null>> => {
+      const out: Array<Array<TimetableCell | null>> = [];
+      const cur: Array<TimetableCell | null> = fixedMask.map((f, idx) => (f ? origCells[idx] : null));
+      const used = new Array<boolean>(blocks.length).fill(false);
+      const dfs = (pos: number) => {
+        if (out.length >= maxOut) return;
+        while (pos < halfSlots.length && (fixedMask[pos] || cur[pos] !== null)) pos++;
+        if (pos >= halfSlots.length) {
+          let contigOk = true;
+          const seenPos = new Map<string, number>();
+          for (let k = 0; k < cur.length; k++) {
+            const sc = cur[k] ? normSubj1F(cur[k]!.subjectCode) : '';
+            if (!sc || sc === 'PN') continue;
+            const prev = seenPos.get(sc);
+            if (prev !== undefined && prev !== k - 1) {
+              contigOk = false;
+              break;
+            }
+            seenPos.set(sc, k);
+          }
+          if (contigOk) out.push([...cur]);
+          return;
+        }
+        for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+          if (used[bIdx]) continue;
+          const blk = blocks[bIdx];
+          const len = blk.cells.length;
+          if (pos + len > halfSlots.length) continue;
+          let fits = true;
+          for (let k = 0; k < len; k++) {
+            const targetSlot = halfSlots[pos + k];
+            if (fixedMask[pos + k] || cur[pos + k] !== null) {
+              fits = false;
+              break;
+            }
+            if (blk.subjNorm === 'PJ' && targetSlot.slotId !== 'W1' && targetSlot.slotId !== 'W2') {
+              fits = false;
+              break;
+            }
+            if (enforceZeroClash && isConflictingAt1F(blk.teachers, g, d, targetSlot)) {
+              fits = false;
+              break;
+            }
+          }
+          if (!fits) continue;
+          used[bIdx] = true;
+          for (let k = 0; k < len; k++) cur[pos + k] = blk.cells[k];
+          dfs(pos + len);
+          for (let k = 0; k < len; k++) cur[pos + k] = null;
+          used[bIdx] = false;
+          if (out.length >= maxOut) return;
+        }
+      };
+      dfs(0);
+      return out;
+    };
+    const buildDayLayouts1F = (
+      g: number,
+      d: DayOfWeek,
+      basePre: PairBlock1F[],
+      basePost: PairBlock1F[],
+      preSlots: SlotTimeInfo[],
+      postSlots: SlotTimeInfo[],
+      preInfo: ReturnType<typeof extractHalfFor1F>,
+      postInfo: ReturnType<typeof extractHalfFor1F>,
+      incomingBlk: PairBlock1F,
+      allowPre: boolean,
+      allowPost: boolean,
+      enforceZeroClash: boolean
+    ): Array<{ pre: Array<TimetableCell | null>; post: Array<TimetableCell | null> }> => {
+      const results: Array<{ pre: Array<TimetableCell | null>; post: Array<TimetableCell | null> }> = [];
+      const incLen = incomingBlk.cells.length;
+      if (allowPre) {
+        const newPre = [...basePre, incomingBlk];
+        const sPre = new Set(newPre.map((b) => b.subjNorm));
+        if (!basePost.some((b) => sPre.has(b.subjNorm))) {
+          for (const pPre of findHalfPlacements1F(g, d, preSlots, preInfo.fixedMask, preInfo.origCells, newPre, enforceZeroClash, 4)) {
+            results.push({ pre: pPre, post: postInfo.origCells });
+            if (results.length >= 4) return results;
+          }
+        }
+        // Cross-half shift: put incomingBlk into Post, move matching-length block from Post to Pre
+        for (let pi = 0; pi < basePost.length; pi++) {
+          if (basePost[pi].cells.length !== incLen || basePost[pi].subjNorm === 'PJ') continue;
+          const mv = basePost[pi];
+          const shPre = [...basePre, mv];
+          const shPost = [...basePost.filter((_, x) => x !== pi), incomingBlk];
+          const sSet = new Set(shPre.map((b) => b.subjNorm));
+          if (shPost.some((b) => sSet.has(b.subjNorm))) continue;
+          const pPls = findHalfPlacements1F(g, d, preSlots, preInfo.fixedMask, preInfo.origCells, shPre, enforceZeroClash, 2);
+          if (pPls.length === 0) continue;
+          const qPls = findHalfPlacements1F(g, d, postSlots, postInfo.fixedMask, postInfo.origCells, shPost, enforceZeroClash, 2);
+          for (const pPre of pPls) {
+            for (const pPost of qPls) {
+              results.push({ pre: pPre, post: pPost });
+              if (results.length >= 4) return results;
+            }
+          }
+        }
+      }
+      if (allowPost) {
+        const newPost = [...basePost, incomingBlk];
+        const sPost = new Set(newPost.map((b) => b.subjNorm));
+        if (!basePre.some((b) => sPost.has(b.subjNorm))) {
+          for (const pPost of findHalfPlacements1F(g, d, postSlots, postInfo.fixedMask, postInfo.origCells, newPost, enforceZeroClash, 4)) {
+            results.push({ pre: preInfo.origCells, post: pPost });
+            if (results.length >= 4) return results;
+          }
+        }
+        for (let pi = 0; pi < basePre.length; pi++) {
+          if (basePre[pi].cells.length !== incLen || basePre[pi].subjNorm === 'PJ') continue;
+          const mv = basePre[pi];
+          const shPre = [...basePre.filter((_, x) => x !== pi), incomingBlk];
+          const shPost = [...basePost, mv];
+          const sSet = new Set(shPre.map((b) => b.subjNorm));
+          if (shPost.some((b) => sSet.has(b.subjNorm))) continue;
+          const pPls = findHalfPlacements1F(g, d, preSlots, preInfo.fixedMask, preInfo.origCells, shPre, enforceZeroClash, 2);
+          if (pPls.length === 0) continue;
+          const qPls = findHalfPlacements1F(g, d, postSlots, postInfo.fixedMask, postInfo.origCells, shPost, enforceZeroClash, 2);
+          for (const pPre of pPls) {
+            for (const pPost of qPls) {
+              results.push({ pre: pPre, post: pPost });
+              if (results.length >= 4) return results;
+            }
+          }
+        }
+      }
+      return results;
+    };
+
+    for (let pass = 0; pass < 28; pass++) {
+      if (Date.now() - phase1FStart > budgetMs) break;
+      const enforceZeroClash = detectScheduleClashes(grid, academicYear, normalizedPemCode).length === 0;
+      let consolidated = false;
+
+      for (let grade = 1; grade <= 6 && !consolidated; grade++) {
+        const beforePj = getPjPkPenaltyForGrade(grid, grade);
+
+        for (const targetCode of PAIR_CONSOLIDATE_CODES) {
+          if (consolidated || Date.now() - phase1FStart > budgetMs) break;
+          const singleDays: Array<{ day: DayOfWeek; slot: SlotTimeInfo; regIdx: number; cell: TimetableCell }> = [];
+          for (const d of DAYS_OF_WEEK) {
+            const reg = getRegSlotsCached(grade, d);
+            const matches: Array<{ slot: SlotTimeInfo; regIdx: number; cell: TimetableCell }> = [];
+            reg.forEach((s, idx) => {
+              const c = grid[grade]?.[d]?.[s.slotId];
+              if (c && !c.isLocked && (c.subjectCode || '').trim().toUpperCase() === targetCode) {
+                matches.push({ slot: s, regIdx: idx, cell: c });
+              }
+            });
+            if (matches.length === 1) {
+              singleDays.push({ day: d, ...matches[0] });
+            }
+          }
+          if (singleDays.length < 2) continue;
+
+          // Pass 1F-A (+ 1-Blocker Cross-Grade Liberation): Swap p2@(p2.day, p2.slot) next to p1@(p1.day, sAdj)
+          for (let a = 0; a < singleDays.length && !consolidated; a++) {
+            const p1 = singleDays[a];
+            const reg1 = getRegSlotsCached(grade, p1.day);
+            const adjIndices = [p1.regIdx - 1, p1.regIdx + 1].filter(
+              (idx) =>
+                idx >= 0 &&
+                idx < reg1.length &&
+                (reg1[idx].endMinutes <= 585) === (p1.slot.endMinutes <= 585)
+            );
+            for (const adjIdx of adjIndices) {
+              if (consolidated || Date.now() - phase1FStart > budgetMs) break;
+              const sAdj = reg1[adjIdx];
+              if (p1.day === 'SELASA' && sAdj.slotId === 'W1') continue;
+              const cAdj = grid[grade]?.[p1.day]?.[sAdj.slotId] || null;
+              if (
+                cAdj &&
+                (cAdj.isLocked ||
+                  cAdj.subjectCode === 'PN' ||
+                  cAdj.subjectCode === 'PJ' ||
+                  cAdj.subjectCode === 'PK' ||
+                  (cAdj.subjectCode || '').trim().toUpperCase() === targetCode ||
+                  isBreakingTwoPeriodPmPaiFast(grade, p1.day, cAdj))
+              ) {
+                continue;
+              }
+
+              for (let b = 0; b < singleDays.length && !consolidated; b++) {
+                if (b === a) continue;
+                const p2 = singleDays[b];
+                const beforeB1 = getDayLayoutBreakdown(grade, p1.day);
+                const beforeB2 = getDayLayoutBreakdown(grade, p2.day);
+                const coords = [
+                  { grade, day: p1.day, slot: sAdj },
+                  { grade, day: p2.day, slot: p2.slot },
+                ];
+                const beforeLocal = sumLocalClashes(coords);
+                const affTeachers = Array.from(
+                  new Set([
+                    ...getAllCellTeacherCodes(p2.cell, normalizedPemCode),
+                    ...(cAdj ? getAllCellTeacherCodes(cAdj, normalizedPemCode) : []),
+                  ])
+                );
+                const snap1fA = captureTeacherSafetySnap(affTeachers, [p1.day, p2.day]);
+
+                grid[grade][p1.day][sAdj.slotId] = p2.cell;
+                grid[grade][p2.day][p2.slot.slotId] = cAdj;
+
+                const layoutOk = isDayLayoutNonWorsening(
+                  [beforeB1, beforeB2],
+                  [getDayLayoutBreakdown(grade, p1.day), getDayLayoutBreakdown(grade, p2.day)]
+                );
+                const pjAfter = getPjPkPenaltyForGrade(grid, grade);
+                const afterLocal = layoutOk && pjAfter <= beforePj ? sumLocalClashes(coords) : 9999;
+
+                if (
+                  layoutOk &&
+                  pjAfter <= beforePj &&
+                  afterLocal <= beforeLocal &&
+                  isStreak6OrOver8Safe(affTeachers, [p1.day, p2.day], snap1fA.over8, snap1fA.streak6, snap1fA.excess)
+                ) {
+                  fixedCount++;
+                  consolidated = true;
+                  break;
+                }
+
+                // Cross-grade 1-blocker liberation if direct swap only failed due to 1 cross-grade clash
+                if (layoutOk && pjAfter <= beforePj && afterLocal > beforeLocal) {
+                  const crossBlockers: Array<{ og: number; day: DayOfWeek; os: SlotTimeInfo; oc: TimetableCell }> = [];
+                  const gatherBlk = (day: DayOfWeek, slot: SlotTimeInfo, cell: TimetableCell | null) => {
+                    if (!cell || cell.subjectCode === 'PN') return;
+                    const ts = getAllCellTeacherCodes(cell, normalizedPemCode);
+                    for (let og = 1; og <= 6; og++) {
+                      if (og === grade) continue;
+                      for (const os of getAllActiveSlotsCached(og, day)) {
+                        if (Math.max(os.startMinutes, slot.startMinutes) >= Math.min(os.endMinutes, slot.endMinutes)) continue;
+                        const oc = grid[og]?.[day]?.[os.slotId];
+                        if (!oc || oc.subjectCode === 'PN') continue;
+                        if (ts.some((t) => getAllCellTeacherCodes(oc, normalizedPemCode).includes(t))) {
+                          crossBlockers.push({ og, day, os, oc });
+                        }
+                      }
+                    }
+                  };
+                  gatherBlk(p1.day, sAdj, p2.cell);
+                  gatherBlk(p2.day, p2.slot, cAdj);
+
+                  grid[grade][p1.day][sAdj.slotId] = cAdj;
+                  grid[grade][p2.day][p2.slot.slotId] = p2.cell;
+
+                  if (crossBlockers.length === 1) {
+                    const blk = crossBlockers[0];
+                    if (
+                      !blk.oc.isLocked &&
+                      blk.oc.subjectCode !== 'PN' &&
+                      blk.oc.subjectCode !== 'PJ' &&
+                      blk.oc.subjectCode !== 'PK' &&
+                      !(blk.day === 'SELASA' && blk.os.slotId === 'W1') &&
+                      !(blk.og === 1 && blk.day !== 'JUMAAT' && blk.os.slotId === 'W5') &&
+                      !isBreakingTwoPeriodPmPaiFast(blk.og, blk.day, blk.oc)
+                    ) {
+                      const beforePjOg = getPjPkPenaltyForGrade(grid, blk.og);
+                      let ops1fLib = 0;
+                      for (const d3 of DAYS_OF_WEEK) {
+                        if (consolidated || ops1fLib > 300) break;
+                        if (d3 === blk.day) continue;
+                        const beforeBlkBr = [
+                          getDayLayoutBreakdown(blk.og, blk.day),
+                          getDayLayoutBreakdown(blk.og, d3),
+                        ];
+                        for (const s3 of getRegSlotsCached(blk.og, d3)) {
+                          if (++ops1fLib > 300) break;
+                          if (d3 === 'SELASA' && s3.slotId === 'W1') continue;
+                          const c3 = grid[blk.og]?.[d3]?.[s3.slotId] || null;
+                          if (
+                            c3 &&
+                            (c3.isLocked ||
+                              c3.subjectCode === 'PN' ||
+                              c3.subjectCode === 'PJ' ||
+                              c3.subjectCode === 'PK' ||
+                              isBreakingTwoPeriodPmPaiFast(blk.og, d3, c3))
+                          ) {
+                            continue;
+                          }
+                          const libCoords = [
+                            ...coords,
+                            { grade: blk.og, day: blk.day, slot: blk.os },
+                            { grade: blk.og, day: d3, slot: s3 },
+                          ];
+                          const libAff = Array.from(
+                            new Set([
+                              ...affTeachers,
+                              ...getAllCellTeacherCodes(blk.oc, normalizedPemCode),
+                              ...(c3 ? getAllCellTeacherCodes(c3, normalizedPemCode) : []),
+                            ])
+                          );
+                          const touchDays = Array.from(new Set([p1.day, p2.day, blk.day, d3]));
+                          const snap1fLib = captureTeacherSafetySnap(libAff, touchDays);
+                          const beforeLibLocal = sumLocalClashes(libCoords);
+
+                          grid[grade][p1.day][sAdj.slotId] = p2.cell;
+                          grid[grade][p2.day][p2.slot.slotId] = cAdj;
+                          grid[blk.og][blk.day][blk.os.slotId] = c3;
+                          grid[blk.og][d3][s3.slotId] = blk.oc;
+
+                          const layoutOgOk = isDayLayoutNonWorsening(beforeBlkBr, [
+                            getDayLayoutBreakdown(blk.og, blk.day),
+                            getDayLayoutBreakdown(blk.og, d3),
+                          ]);
+                          const pjAfterOg = getPjPkPenaltyForGrade(grid, blk.og);
+                          const afterLibLocal =
+                            layoutOgOk && pjAfterOg <= beforePjOg ? sumLocalClashes(libCoords) : 9999;
+
+                          if (
+                            layoutOgOk &&
+                            pjAfterOg <= beforePjOg &&
+                            afterLibLocal <= beforeLibLocal &&
+                            isStreak6OrOver8Safe(libAff, touchDays, snap1fLib.over8, snap1fLib.streak6, snap1fLib.excess)
+                          ) {
+                            fixedCount++;
+                            consolidated = true;
+                            break;
+                          }
+
+                          grid[grade][p1.day][sAdj.slotId] = cAdj;
+                          grid[grade][p2.day][p2.slot.slotId] = p2.cell;
+                          grid[blk.og][blk.day][blk.os.slotId] = blk.oc;
+                          grid[blk.og][d3][s3.slotId] = c3;
+                        }
+                      }
+                    }
+                  }
+                } else {
+                  grid[grade][p1.day][sAdj.slotId] = cAdj;
+                  grid[grade][p2.day][p2.slot.slotId] = p2.cell;
+                }
+              }
+            }
+          }
+
+          // Pass 1F-A2: Slide an adjacent 2p block inside the same half-day on p1.day to open a slot next to p1, then swap p2 into it
+          if (!consolidated) {
+            for (let a = 0; a < singleDays.length && !consolidated; a++) {
+              const p1 = singleDays[a];
+              const reg1 = getRegSlotsCached(grade, p1.day);
+              const p1Pre = p1.slot.endMinutes <= 585;
+              const halfIndices = reg1.map((s, idx) => ({ s, idx })).filter((x) => (x.s.endMinutes <= 585) === p1Pre);
+              if (halfIndices.length < 3) continue;
+              const halfPos = halfIndices.findIndex((x) => x.idx === p1.regIdx);
+              if (halfPos < 0) continue;
+
+              for (const dir of [-1, 1] as const) {
+                if (consolidated) break;
+                const adj1Pos = halfPos + dir;
+                const adj2Pos = halfPos + dir * 2;
+                const adj3Pos = halfPos + dir * 3;
+                if (adj2Pos < 0 || adj2Pos >= halfIndices.length) continue;
+                const s1Adj = halfIndices[adj1Pos].s;
+                const s2Adj = halfIndices[adj2Pos].s;
+                if (p1.day === 'SELASA' && (s1Adj.slotId === 'W1' || s2Adj.slotId === 'W1')) continue;
+                const c1Adj = grid[grade]?.[p1.day]?.[s1Adj.slotId] || null;
+                const c2Adj = grid[grade]?.[p1.day]?.[s2Adj.slotId] || null;
+                if (!c1Adj || !c2Adj || c1Adj.isLocked || c2Adj.isLocked || c1Adj.subjectCode === 'PN' || c2Adj.subjectCode === 'PN')
+                  continue;
+                if (c1Adj.subjectCode !== c2Adj.subjectCode || c1Adj.subjectCode === 'PJ' || c1Adj.subjectCode === 'PK')
+                  continue;
+
+                if (adj3Pos >= 0 && adj3Pos < halfIndices.length) {
+                  const s3Adj = halfIndices[adj3Pos].s;
+                  const c3Adj = grid[grade]?.[p1.day]?.[s3Adj.slotId] || null;
+                  const canUseC3 =
+                    !(p1.day === 'SELASA' && s3Adj.slotId === 'W1') &&
+                    (!c3Adj ||
+                      (!c3Adj.isLocked &&
+                        c3Adj.subjectCode !== 'PN' &&
+                        c3Adj.subjectCode !== 'PJ' &&
+                        c3Adj.subjectCode !== 'PK' &&
+                        !isBreakingTwoPeriodPmPaiFast(grade, p1.day, c3Adj) &&
+                        c3Adj.subjectCode !== c1Adj.subjectCode &&
+                        (c3Adj.subjectCode || '').trim().toUpperCase() !== targetCode));
+                  if (canUseC3) {
+                    for (let b = 0; b < singleDays.length && !consolidated; b++) {
+                      if (b === a) continue;
+                      const p2 = singleDays[b];
+                      const beforeB1 = getDayLayoutBreakdown(grade, p1.day);
+                      const beforeB2 = getDayLayoutBreakdown(grade, p2.day);
+                      const coords = [
+                        { grade, day: p1.day, slot: s1Adj },
+                        { grade, day: p1.day, slot: s2Adj },
+                        { grade, day: p1.day, slot: s3Adj },
+                        { grade, day: p2.day, slot: p2.slot },
+                      ];
+                      const beforeLocal = sumLocalClashes(coords);
+                      const affTeachers = Array.from(
+                        new Set([
+                          ...getAllCellTeacherCodes(p2.cell, normalizedPemCode),
+                          ...getAllCellTeacherCodes(c1Adj, normalizedPemCode),
+                          ...(c3Adj ? getAllCellTeacherCodes(c3Adj, normalizedPemCode) : []),
+                        ])
+                      );
+                      const snap1fA2i = captureTeacherSafetySnap(affTeachers, [p1.day, p2.day]);
+
+                      grid[grade][p1.day][s1Adj.slotId] = p2.cell;
+                      grid[grade][p1.day][s2Adj.slotId] = c1Adj;
+                      grid[grade][p1.day][s3Adj.slotId] = c2Adj;
+                      grid[grade][p2.day][p2.slot.slotId] = c3Adj;
+
+                      const layoutOk = isDayLayoutNonWorsening(
+                        [beforeB1, beforeB2],
+                        [getDayLayoutBreakdown(grade, p1.day), getDayLayoutBreakdown(grade, p2.day)]
+                      );
+                      const pjAfter = getPjPkPenaltyForGrade(grid, grade);
+                      const afterLocal = layoutOk && pjAfter <= beforePj ? sumLocalClashes(coords) : 9999;
+
+                      if (
+                        layoutOk &&
+                        pjAfter <= beforePj &&
+                        afterLocal <= beforeLocal &&
+                        isStreak6OrOver8Safe(affTeachers, [p1.day, p2.day], snap1fA2i.over8, snap1fA2i.streak6, snap1fA2i.excess)
+                      ) {
+                        fixedCount++;
+                        consolidated = true;
+                        break;
+                      }
+
+                      grid[grade][p1.day][s1Adj.slotId] = c1Adj;
+                      grid[grade][p1.day][s2Adj.slotId] = c2Adj;
+                      grid[grade][p1.day][s3Adj.slotId] = c3Adj;
+                      grid[grade][p2.day][p2.slot.slotId] = p2.cell;
+                    }
+                  }
+                }
+
+                if (!consolidated && adj3Pos >= 0 && adj3Pos < halfIndices.length) {
+                  const s3Adj = halfIndices[adj3Pos].s;
+                  const c3Adj = grid[grade]?.[p1.day]?.[s3Adj.slotId] || null;
+                  if (
+                    !(p1.day === 'SELASA' && s3Adj.slotId === 'W1') &&
+                    (!c3Adj ||
+                      (!c3Adj.isLocked &&
+                        c3Adj.subjectCode !== 'PN' &&
+                        c3Adj.subjectCode !== 'PJ' &&
+                        c3Adj.subjectCode !== 'PK' &&
+                        !isBreakingTwoPeriodPmPaiFast(grade, p1.day, c3Adj) &&
+                        (c3Adj.subjectCode || '').trim().toUpperCase() !== targetCode))
+                  ) {
+                    for (let b = 0; b < singleDays.length && !consolidated; b++) {
+                      if (b === a) continue;
+                      const p2 = singleDays[b];
+                      const beforeB1 = getDayLayoutBreakdown(grade, p1.day);
+                      const beforeB2 = getDayLayoutBreakdown(grade, p2.day);
+                      const coords = [
+                        { grade, day: p1.day, slot: p1.slot },
+                        { grade, day: p1.day, slot: s1Adj },
+                        { grade, day: p1.day, slot: s2Adj },
+                        { grade, day: p1.day, slot: s3Adj },
+                        { grade, day: p2.day, slot: p2.slot },
+                      ];
+                      const beforeLocal = sumLocalClashes(coords);
+                      const affTeachers = Array.from(
+                        new Set([
+                          ...getAllCellTeacherCodes(p1.cell, normalizedPemCode),
+                          ...getAllCellTeacherCodes(p2.cell, normalizedPemCode),
+                          ...getAllCellTeacherCodes(c1Adj, normalizedPemCode),
+                          ...(c3Adj ? getAllCellTeacherCodes(c3Adj, normalizedPemCode) : []),
+                        ])
+                      );
+                      const snap1fA2ii = captureTeacherSafetySnap(affTeachers, [p1.day, p2.day]);
+
+                      grid[grade][p1.day][p1.slot.slotId] = c1Adj;
+                      grid[grade][p1.day][s1Adj.slotId] = c2Adj;
+                      grid[grade][p1.day][s2Adj.slotId] = p1.cell;
+                      grid[grade][p1.day][s3Adj.slotId] = p2.cell;
+                      grid[grade][p2.day][p2.slot.slotId] = c3Adj;
+
+                      const layoutOk = isDayLayoutNonWorsening(
+                        [beforeB1, beforeB2],
+                        [getDayLayoutBreakdown(grade, p1.day), getDayLayoutBreakdown(grade, p2.day)]
+                      );
+                      const pjAfter = getPjPkPenaltyForGrade(grid, grade);
+                      const afterLocal = layoutOk && pjAfter <= beforePj ? sumLocalClashes(coords) : 9999;
+
+                      if (
+                        layoutOk &&
+                        pjAfter <= beforePj &&
+                        afterLocal <= beforeLocal &&
+                        isStreak6OrOver8Safe(affTeachers, [p1.day, p2.day], snap1fA2ii.over8, snap1fA2ii.streak6, snap1fA2ii.excess)
+                      ) {
+                        fixedCount++;
+                        consolidated = true;
+                        break;
+                      }
+
+                      grid[grade][p1.day][p1.slot.slotId] = p1.cell;
+                      grid[grade][p1.day][s1Adj.slotId] = c1Adj;
+                      grid[grade][p1.day][s2Adj.slotId] = c2Adj;
+                      grid[grade][p1.day][s3Adj.slotId] = c3Adj;
+                      grid[grade][p2.day][p2.slot.slotId] = p2.cell;
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          // Pass 1F-B: Relocate two singles (p1, p2) together into a clean 2-slot half-day window on any day d3
+          if (!consolidated) {
+            const daySubCounts = new Map<string, number>();
+            for (const d of DAYS_OF_WEEK) {
+              for (const s of getRegSlotsCached(grade, d)) {
+                const sc = (grid[grade]?.[d]?.[s.slotId]?.subjectCode || '').trim().toUpperCase();
+                if (sc) daySubCounts.set(`${d}_${sc}`, (daySubCounts.get(`${d}_${sc}`) || 0) + 1);
+              }
+            }
+
+            for (let a = 0; a < singleDays.length && !consolidated; a++) {
+              for (let b = a + 1; b < singleDays.length && !consolidated; b++) {
+                const p1 = singleDays[a];
+                const p2 = singleDays[b];
+                for (const d3 of DAYS_OF_WEEK) {
+                  if (consolidated || Date.now() - phase1FStart > budgetMs) break;
+                  if ((daySubCounts.get(`${d3}_${targetCode}`) || 0) > 0) continue;
+                  const reg3 = getRegSlotsCached(grade, d3);
+                  for (let k = 0; k + 1 < reg3.length && !consolidated; k++) {
+                    const a3 = reg3[k];
+                    const b3 = reg3[k + 1];
+                    if ((a3.endMinutes <= 585) !== (b3.endMinutes <= 585)) continue;
+                    if (d3 === 'SELASA' && a3.slotId === 'W1') continue;
+                    const ca = grid[grade]?.[d3]?.[a3.slotId] || null;
+                    const cb = grid[grade]?.[d3]?.[b3.slotId] || null;
+                    if (
+                      ca &&
+                      (ca.isLocked ||
+                        ca.subjectCode === 'PN' ||
+                        ca.subjectCode === 'PJ' ||
+                        ca.subjectCode === 'PK' ||
+                        isBreakingTwoPeriodPmPaiFast(grade, d3, ca))
+                    )
+                      continue;
+                    if (
+                      cb &&
+                      (cb.isLocked ||
+                        cb.subjectCode === 'PN' ||
+                        cb.subjectCode === 'PJ' ||
+                        cb.subjectCode === 'PK' ||
+                        isBreakingTwoPeriodPmPaiFast(grade, d3, cb))
+                    )
+                      continue;
+                    if (ca && cb && ca.subjectCode.trim().toUpperCase() === cb.subjectCode.trim().toUpperCase()) continue;
+                    if (ca && (daySubCounts.get(`${d3}_${ca.subjectCode.trim().toUpperCase()}`) || 0) >= 2) continue;
+                    if (cb && (daySubCounts.get(`${d3}_${cb.subjectCode.trim().toUpperCase()}`) || 0) >= 2) continue;
+
+                    const daySet = Array.from(new Set([p1.day, p2.day, d3]));
+                    const beforeBreakdowns = daySet.map((d) => getDayLayoutBreakdown(grade, d));
+                    const coords = [
+                      { grade, day: p1.day, slot: p1.slot },
+                      { grade, day: p2.day, slot: p2.slot },
+                      { grade, day: d3, slot: a3 },
+                      { grade, day: d3, slot: b3 },
+                    ];
+                    const beforeLocal = sumLocalClashes(coords);
+                    const affTeachers = Array.from(
+                      new Set([
+                        ...getAllCellTeacherCodes(p1.cell, normalizedPemCode),
+                        ...getAllCellTeacherCodes(p2.cell, normalizedPemCode),
+                        ...(ca ? getAllCellTeacherCodes(ca, normalizedPemCode) : []),
+                        ...(cb ? getAllCellTeacherCodes(cb, normalizedPemCode) : []),
+                      ])
+                    );
+                    const snap1fB = captureTeacherSafetySnap(affTeachers, daySet);
+
+                    const arrangements: Array<[TimetableCell | null, TimetableCell | null]> =
+                      ca?.subjectCode === cb?.subjectCode ? [[ca, cb]] : [[ca, cb], [cb, ca]];
+
+                    for (const [toP1, toP2] of arrangements) {
+                      if (consolidated) break;
+                      grid[grade][d3][a3.slotId] = p1.cell;
+                      grid[grade][d3][b3.slotId] = p2.cell;
+                      grid[grade][p1.day][p1.slot.slotId] = toP1;
+                      grid[grade][p2.day][p2.slot.slotId] = toP2;
+
+                      const layoutOk = isDayLayoutNonWorsening(
+                        beforeBreakdowns,
+                        daySet.map((d) => getDayLayoutBreakdown(grade, d))
+                      );
+                      const pjAfter = getPjPkPenaltyForGrade(grid, grade);
+                      const afterLocal = layoutOk && pjAfter <= beforePj ? sumLocalClashes(coords) : 9999;
+
+                      if (
+                        layoutOk &&
+                        pjAfter <= beforePj &&
+                        afterLocal <= beforeLocal &&
+                        isStreak6OrOver8Safe(affTeachers, daySet, snap1fB.over8, snap1fB.streak6, snap1fB.excess)
+                      ) {
+                        fixedCount++;
+                        consolidated = true;
+                        break;
+                      }
+
+                      if (layoutOk && pjAfter <= beforePj && afterLocal > beforeLocal) {
+                        const crossBlockers: Array<{ og: number; day: DayOfWeek; os: SlotTimeInfo; oc: TimetableCell }> = [];
+                        const gatherB = (day: DayOfWeek, slot: SlotTimeInfo, cell: TimetableCell | null) => {
+                          if (!cell || cell.subjectCode === 'PN') return;
+                          const ts = getAllCellTeacherCodes(cell, normalizedPemCode);
+                          for (let og = 1; og <= 6; og++) {
+                            if (og === grade) continue;
+                            for (const os of getAllActiveSlotsCached(og, day)) {
+                              if (Math.max(os.startMinutes, slot.startMinutes) >= Math.min(os.endMinutes, slot.endMinutes)) continue;
+                              const oc = grid[og]?.[day]?.[os.slotId];
+                              if (!oc || oc.subjectCode === 'PN') continue;
+                              if (ts.some((t) => getAllCellTeacherCodes(oc, normalizedPemCode).includes(t))) {
+                                crossBlockers.push({ og, day, os, oc });
+                              }
+                            }
+                          }
+                        };
+                        gatherB(d3, a3, p1.cell);
+                        gatherB(d3, b3, p2.cell);
+                        gatherB(p1.day, p1.slot, toP1);
+                        gatherB(p2.day, p2.slot, toP2);
+
+                        grid[grade][p1.day][p1.slot.slotId] = p1.cell;
+                        grid[grade][p2.day][p2.slot.slotId] = p2.cell;
+                        grid[grade][d3][a3.slotId] = ca;
+                        grid[grade][d3][b3.slotId] = cb;
+
+                        if (crossBlockers.length === 1) {
+                          const blk = crossBlockers[0];
+                          if (
+                            !blk.oc.isLocked &&
+                            blk.oc.subjectCode !== 'PN' &&
+                            blk.oc.subjectCode !== 'PJ' &&
+                            blk.oc.subjectCode !== 'PK' &&
+                            !(blk.day === 'SELASA' && blk.os.slotId === 'W1') &&
+                            !(blk.og === 1 && blk.day !== 'JUMAAT' && blk.os.slotId === 'W5') &&
+                            !isBreakingTwoPeriodPmPaiFast(blk.og, blk.day, blk.oc)
+                          ) {
+                            const beforePjOg = getPjPkPenaltyForGrade(grid, blk.og);
+                            let opsBLib = 0;
+                            for (const d4 of DAYS_OF_WEEK) {
+                              if (consolidated || opsBLib > 220) break;
+                              if (d4 === blk.day) continue;
+                              const beforeBlkBrB = [
+                                getDayLayoutBreakdown(blk.og, blk.day),
+                                getDayLayoutBreakdown(blk.og, d4),
+                              ];
+                              for (const s4 of getRegSlotsCached(blk.og, d4)) {
+                                if (++opsBLib > 220) break;
+                                if (d4 === 'SELASA' && s4.slotId === 'W1') continue;
+                                const c4 = grid[blk.og]?.[d4]?.[s4.slotId] || null;
+                                if (
+                                  c4 &&
+                                  (c4.isLocked ||
+                                    c4.subjectCode === 'PN' ||
+                                    c4.subjectCode === 'PJ' ||
+                                    c4.subjectCode === 'PK' ||
+                                    isBreakingTwoPeriodPmPaiFast(blk.og, d4, c4))
+                                ) {
+                                  continue;
+                                }
+                                const libCoords = [
+                                  ...coords,
+                                  { grade: blk.og, day: blk.day, slot: blk.os },
+                                  { grade: blk.og, day: d4, slot: s4 },
+                                ];
+                                const libAff = Array.from(
+                                  new Set([
+                                    ...affTeachers,
+                                    ...getAllCellTeacherCodes(blk.oc, normalizedPemCode),
+                                    ...(c4 ? getAllCellTeacherCodes(c4, normalizedPemCode) : []),
+                                  ])
+                                );
+                                const touchDays = Array.from(new Set([...daySet, blk.day, d4]));
+                                const snapBLib = captureTeacherSafetySnap(libAff, touchDays);
+                                const beforeLibLocal = sumLocalClashes(libCoords);
+
+                                grid[grade][d3][a3.slotId] = p1.cell;
+                                grid[grade][d3][b3.slotId] = p2.cell;
+                                grid[grade][p1.day][p1.slot.slotId] = toP1;
+                                grid[grade][p2.day][p2.slot.slotId] = toP2;
+                                grid[blk.og][blk.day][blk.os.slotId] = c4;
+                                grid[blk.og][d4][s4.slotId] = blk.oc;
+
+                                const layoutOgBOk = isDayLayoutNonWorsening(beforeBlkBrB, [
+                                  getDayLayoutBreakdown(blk.og, blk.day),
+                                  getDayLayoutBreakdown(blk.og, d4),
+                                ]);
+                                const pjAfterOg = getPjPkPenaltyForGrade(grid, blk.og);
+                                const afterLibLocal =
+                                  layoutOgBOk && pjAfterOg <= beforePjOg ? sumLocalClashes(libCoords) : 9999;
+
+                                if (
+                                  layoutOgBOk &&
+                                  pjAfterOg <= beforePjOg &&
+                                  afterLibLocal <= beforeLibLocal &&
+                                  isStreak6OrOver8Safe(libAff, touchDays, snapBLib.over8, snapBLib.streak6, snapBLib.excess)
+                                ) {
+                                  fixedCount++;
+                                  consolidated = true;
+                                  break;
+                                }
+
+                                grid[grade][p1.day][p1.slot.slotId] = p1.cell;
+                                grid[grade][p2.day][p2.slot.slotId] = p2.cell;
+                                grid[grade][d3][a3.slotId] = ca;
+                                grid[grade][d3][b3.slotId] = cb;
+                                grid[blk.og][blk.day][blk.os.slotId] = blk.oc;
+                                grid[blk.og][d4][s4.slotId] = c4;
+                              }
+                            }
+                          }
+                        }
+                      } else {
+                        grid[grade][p1.day][p1.slot.slotId] = p1.cell;
+                        grid[grade][p2.day][p2.slot.slotId] = p2.cell;
+                        grid[grade][d3][a3.slotId] = ca;
+                        grid[grade][d3][b3.slotId] = cb;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          // Pass 1F-C: 3-way same-grade cycle [p1@(d1,s1)->(d2,sAdj), cAdj@(d2,sAdj)->(d3,s3), c3@(d3,s3)->(d1,s1)]
+          if (!consolidated) {
+            let ops1fC = 0;
+            for (let a = 0; a < singleDays.length && !consolidated && ops1fC < 600; a++) {
+              const p1 = singleDays[a];
+              for (let b = 0; b < singleDays.length && !consolidated && ops1fC < 600; b++) {
+                if (b === a) continue;
+                const p2 = singleDays[b];
+                const reg2 = getRegSlotsCached(grade, p2.day);
+                const adjIndices = [p2.regIdx - 1, p2.regIdx + 1].filter(
+                  (idx) =>
+                    idx >= 0 &&
+                    idx < reg2.length &&
+                    (reg2[idx].endMinutes <= 585) === (p2.slot.endMinutes <= 585)
+                );
+                for (const adjIdx of adjIndices) {
+                  if (consolidated || ops1fC >= 600) break;
+                  const sAdj = reg2[adjIdx];
+                  if (p2.day === 'SELASA' && sAdj.slotId === 'W1') continue;
+                  const cAdj = grid[grade]?.[p2.day]?.[sAdj.slotId] || null;
+                  if (
+                    !cAdj ||
+                    cAdj.isLocked ||
+                    cAdj.subjectCode === 'PN' ||
+                    cAdj.subjectCode === 'PJ' ||
+                    cAdj.subjectCode === 'PK' ||
+                    (cAdj.subjectCode || '').trim().toUpperCase() === targetCode ||
+                    isBreakingTwoPeriodPmPaiFast(grade, p2.day, cAdj)
+                  ) {
+                    continue;
+                  }
+                  for (const d3 of DAYS_OF_WEEK) {
+                    if (consolidated || ops1fC >= 600) break;
+                    if (d3 === p1.day || d3 === p2.day) continue;
+                    for (const s3 of getRegSlotsCached(grade, d3)) {
+                      if (++ops1fC > 600) break;
+                      if (d3 === 'SELASA' && s3.slotId === 'W1') continue;
+                      const c3 = grid[grade]?.[d3]?.[s3.slotId] || null;
+                      if (
+                        c3 &&
+                        (c3.isLocked ||
+                          c3.subjectCode === 'PN' ||
+                          c3.subjectCode === 'PJ' ||
+                          c3.subjectCode === 'PK' ||
+                          (c3.subjectCode || '').trim().toUpperCase() === targetCode ||
+                          isBreakingTwoPeriodPmPaiFast(grade, d3, c3))
+                      ) {
+                        continue;
+                      }
+                      const daySet: DayOfWeek[] = [p1.day, p2.day, d3];
+                      const beforeBreakdownsC = daySet.map((d) => getDayLayoutBreakdown(grade, d));
+                      const coords = [
+                        { grade, day: p1.day, slot: p1.slot },
+                        { grade, day: p2.day, slot: sAdj },
+                        { grade, day: d3, slot: s3 },
+                      ];
+                      const beforeLocal = sumLocalClashes(coords);
+                      const affTeachers = Array.from(
+                        new Set([
+                          ...getAllCellTeacherCodes(p1.cell, normalizedPemCode),
+                          ...getAllCellTeacherCodes(cAdj, normalizedPemCode),
+                          ...(c3 ? getAllCellTeacherCodes(c3, normalizedPemCode) : []),
+                        ])
+                      );
+                      const snap1fC = captureTeacherSafetySnap(affTeachers, daySet);
+
+                      grid[grade][p2.day][sAdj.slotId] = p1.cell;
+                      grid[grade][d3][s3.slotId] = cAdj;
+                      grid[grade][p1.day][p1.slot.slotId] = c3;
+
+                      const layoutOk = isDayLayoutNonWorsening(
+                        beforeBreakdownsC,
+                        daySet.map((d) => getDayLayoutBreakdown(grade, d))
+                      );
+                      const pjAfter = getPjPkPenaltyForGrade(grid, grade);
+                      const afterLocal = layoutOk && pjAfter <= beforePj ? sumLocalClashes(coords) : 9999;
+
+                      if (
+                        layoutOk &&
+                        pjAfter <= beforePj &&
+                        afterLocal <= beforeLocal &&
+                        isStreak6OrOver8Safe(affTeachers, daySet, snap1fC.over8, snap1fC.streak6, snap1fC.excess)
+                      ) {
+                        fixedCount++;
+                        consolidated = true;
+                        break;
+                      }
+
+                      grid[grade][p1.day][p1.slot.slotId] = p1.cell;
+                      grid[grade][p2.day][sAdj.slotId] = cAdj;
+                      grid[grade][d3][s3.slotId] = c3;
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          // Pass 1F-D: Whole-day Half-Day Repack Swap (replace p1 + any 1p block q on d1 with [p1, p2] paired 2p,
+          // placing q onto d2 via full half-day permutation + optional PJ W1<->W2 slide!)
+          if (!consolidated && Date.now() - phase1FStart <= budgetMs) {
+            for (const allowMovePj of [false, true]) {
+              if (consolidated) break;
+              for (let a = 0; a < singleDays.length && !consolidated; a++) {
+                const p1 = singleDays[a];
+                const d1 = p1.day;
+                const reg1 = getRegSlotsCached(grade, d1);
+                const pre1Slots = reg1.filter((s) => s.endMinutes <= 585);
+                const post1Slots = reg1.filter((s) => s.endMinutes > 585);
+                const pre1Info = extractHalfFor1F(grade, d1, pre1Slots, allowMovePj);
+                const post1Info = extractHalfFor1F(grade, d1, post1Slots, allowMovePj);
+                if (pre1Info.blocks.length > 5 || post1Info.blocks.length > 5) continue;
+
+                const p1PreIdx = pre1Info.blocks.findIndex((blk) => blk.subjNorm === targetCode && blk.cells.length === 1);
+                const p1PostIdx = post1Info.blocks.findIndex((blk) => blk.subjNorm === targetCode && blk.cells.length === 1);
+                const p1InPre = p1PreIdx >= 0;
+                const p1Idx = p1InPre ? p1PreIdx : p1PostIdx;
+                if (p1Idx < 0) continue;
+
+                const qCands: Array<{ isPre: boolean; idx: number; blk: PairBlock1F }> = [
+                  ...pre1Info.blocks.map((blk, idx) => ({ isPre: true, idx, blk })),
+                  ...post1Info.blocks.map((blk, idx) => ({ isPre: false, idx, blk })),
+                ].filter(
+                  (it) =>
+                    it.blk.cells.length === 1 &&
+                    it.blk.subjNorm !== targetCode &&
+                    it.blk.subjNorm !== 'PJ' &&
+                    it.blk.subjNorm !== 'PN'
+                );
+
+                for (const qItem of qCands) {
+                  if (consolidated || Date.now() - phase1FStart > budgetMs) break;
+                  for (let b = 0; b < singleDays.length && !consolidated; b++) {
+                    if (b === a) continue;
+                    const p2 = singleDays[b];
+                    const d2 = p2.day;
+                    const reg2 = getRegSlotsCached(grade, d2);
+                    if (
+                      qItem.blk.subjNorm === 'PK' &&
+                      !reg2.some((s) => (grid[grade]?.[d2]?.[s.slotId]?.subjectCode || '').trim().toUpperCase() === 'PJ')
+                    ) {
+                      continue;
+                    }
+                    const pre2Slots = reg2.filter((s) => s.endMinutes <= 585);
+                    const post2Slots = reg2.filter((s) => s.endMinutes > 585);
+                    const pre2Info = extractHalfFor1F(grade, d2, pre2Slots, allowMovePj);
+                    const post2Info = extractHalfFor1F(grade, d2, post2Slots, allowMovePj);
+                    if (pre2Info.blocks.length > 5 || post2Info.blocks.length > 5) continue;
+
+                    const p2PreIdx = pre2Info.blocks.findIndex((blk) => blk.subjNorm === targetCode && blk.cells.length === 1);
+                    const p2PostIdx = post2Info.blocks.findIndex((blk) => blk.subjNorm === targetCode && blk.cells.length === 1);
+                    const p2InPre = p2PreIdx >= 0;
+                    const p2Idx = p2InPre ? p2PreIdx : p2PostIdx;
+                    if (p2Idx < 0) continue;
+
+                    // Merge [p1, p2] into 2p block on d1 (replacing p1 + qItem)
+                    const mergedPair: PairBlock1F = {
+                      subjNorm: targetCode,
+                      cells: [p1.cell, p2.cell],
+                      teachers: Array.from(new Set([...getCellTeachersFast(p1.cell), ...getCellTeachersFast(p2.cell)])),
+                    };
+                    const base1Pre = pre1Info.blocks.filter((_, idx) => !(p1InPre && idx === p1Idx) && !(qItem.isPre && idx === qItem.idx));
+                    const base1Post = post1Info.blocks.filter((_, idx) => !(!p1InPre && idx === p1Idx) && !(!qItem.isPre && idx === qItem.idx));
+
+                    // Build d1 layouts placing mergedPair (len 2)
+                    const d1Layouts: Array<{ pre: Array<TimetableCell | null>; post: Array<TimetableCell | null> }> = [];
+                    if (p1InPre === qItem.isPre) {
+                      const lds = buildDayLayouts1F(
+                        grade, d1, base1Pre, base1Post, pre1Slots, post1Slots, pre1Info, post1Info,
+                        mergedPair, p1InPre, !p1InPre, enforceZeroClash
+                      );
+                      d1Layouts.push(...lds);
+                    } else {
+                      // p1 and qItem are on opposite halves of d1: balance half lengths by moving a 1p donor from p1's half (+1) to qItem's half (-1)
+                      const tgtInPre = p1InPre;
+                      const donorList = tgtInPre ? base1Pre : base1Post;
+                      for (let di = 0; di < donorList.length && d1Layouts.length < 4; di++) {
+                        if (donorList[di].cells.length !== 1 || donorList[di].subjNorm === 'PJ') continue;
+                        const sh = donorList[di];
+                        const finalPre = tgtInPre
+                          ? [...base1Pre.filter((_, x) => x !== di), mergedPair]
+                          : [...base1Pre, sh];
+                        const finalPost = tgtInPre
+                          ? [...base1Post, sh]
+                          : [...base1Post.filter((_, x) => x !== di), mergedPair];
+                        const sPre = new Set(finalPre.map((b) => b.subjNorm));
+                        if (finalPost.some((b) => sPre.has(b.subjNorm))) continue;
+                        const pPls = findHalfPlacements1F(grade, d1, pre1Slots, pre1Info.fixedMask, pre1Info.origCells, finalPre, enforceZeroClash, 2);
+                        if (pPls.length === 0) continue;
+                        const qPls = findHalfPlacements1F(grade, d1, post1Slots, post1Info.fixedMask, post1Info.origCells, finalPost, enforceZeroClash, 2);
+                        for (const pPre of pPls) {
+                          for (const pPost of qPls) {
+                            d1Layouts.push({ pre: pPre, post: pPost });
+                            if (d1Layouts.length >= 4) break;
+                          }
+                          if (d1Layouts.length >= 4) break;
+                        }
+                      }
+                    }
+                    if (d1Layouts.length === 0) continue;
+
+                    // Put qItem on d2 (if d2 already has 1 period of qItem.blk.subjNorm in a half, merge [q_d2, qItem] -> 2p!)
+                    const base2Pre = pre2Info.blocks.filter((_, idx) => !(p2InPre && idx === p2Idx));
+                    const base2Post = post2Info.blocks.filter((_, idx) => !(!p2InPre && idx === p2Idx));
+                    const qOnPreIdx = base2Pre.findIndex((blk) => blk.subjNorm === qItem.blk.subjNorm);
+                    const qOnPostIdx = base2Post.findIndex((blk) => blk.subjNorm === qItem.blk.subjNorm);
+                    const d2Layouts: Array<{ pre: Array<TimetableCell | null>; post: Array<TimetableCell | null> }> = [];
+                    if (qOnPreIdx >= 0 || qOnPostIdx >= 0) {
+                      const qInPre2 = qOnPreIdx >= 0;
+                      const qIdx2 = qInPre2 ? qOnPreIdx : qOnPostIdx;
+                      const existingQ = qInPre2 ? base2Pre[qIdx2] : base2Post[qIdx2];
+                      if (existingQ.cells.length + 1 > getRepairDailyCap(grade, qItem.blk.subjNorm)) continue;
+                      const grownQ: PairBlock1F = {
+                        subjNorm: existingQ.subjNorm,
+                        cells: [...existingQ.cells, qItem.blk.cells[0]],
+                        teachers: Array.from(new Set([...existingQ.teachers, ...qItem.blk.teachers])),
+                      };
+                      const b2PreNoQ = base2Pre.filter((_, idx) => !(qInPre2 && idx === qIdx2));
+                      const b2PostNoQ = base2Post.filter((_, idx) => !(!qInPre2 && idx === qIdx2));
+                      if (qInPre2 === p2InPre) {
+                        const nPre = qInPre2 ? [...b2PreNoQ, grownQ] : b2PreNoQ;
+                        const nPost = qInPre2 ? b2PostNoQ : [...b2PostNoQ, grownQ];
+                        const pls = findHalfPlacements1F(
+                          grade, d2, qInPre2 ? pre2Slots : post2Slots,
+                          qInPre2 ? pre2Info.fixedMask : post2Info.fixedMask,
+                          qInPre2 ? pre2Info.origCells : post2Info.origCells,
+                          qInPre2 ? nPre : nPost,
+                          enforceZeroClash, 4
+                        );
+                        for (const pHalf of pls) {
+                          d2Layouts.push(qInPre2 ? { pre: pHalf, post: post2Info.origCells } : { pre: pre2Info.origCells, post: pHalf });
+                        }
+                      } else {
+                        // Option 1: Put grownQ into p2's half (+2 - 1 = +1) and move a 1p block mv from p2's half -> q's half
+                        const mvList = p2InPre ? b2PreNoQ : b2PostNoQ;
+                        for (let mi = 0; mi < mvList.length && d2Layouts.length < 4; mi++) {
+                          if (mvList[mi].cells.length !== 1 || mvList[mi].subjNorm === 'PJ') continue;
+                          const mv = mvList[mi];
+                          const nPre = p2InPre ? [...b2PreNoQ.filter((_, x) => x !== mi), grownQ] : [...b2PreNoQ, mv];
+                          const nPost = p2InPre ? [...b2PostNoQ, mv] : [...b2PostNoQ.filter((_, x) => x !== mi), grownQ];
+                          const sP = new Set(nPre.map((b) => b.subjNorm));
+                          if (nPost.some((b) => sP.has(b.subjNorm))) continue;
+                          const pPls = findHalfPlacements1F(grade, d2, pre2Slots, pre2Info.fixedMask, pre2Info.origCells, nPre, enforceZeroClash, 2);
+                          if (pPls.length === 0) continue;
+                          const qPls = findHalfPlacements1F(grade, d2, post2Slots, post2Info.fixedMask, post2Info.origCells, nPost, enforceZeroClash, 2);
+                          for (const pPre of pPls) {
+                            for (const pPost of qPls) {
+                              d2Layouts.push({ pre: pPre, post: pPost });
+                              if (d2Layouts.length >= 4) break;
+                            }
+                            if (d2Layouts.length >= 4) break;
+                          }
+                        }
+                        // Option 2: Keep grownQ in q's half (+1) and move a 1p block mv from q's half -> p2's half
+                        const mvPoolQ = qInPre2 ? b2PreNoQ : b2PostNoQ;
+                        for (let mi = 0; mi < mvPoolQ.length && d2Layouts.length < 4; mi++) {
+                          if (mvPoolQ[mi].cells.length !== 1 || mvPoolQ[mi].subjNorm === 'PJ') continue;
+                          const mv = mvPoolQ[mi];
+                          const nPre = qInPre2 ? [...b2PreNoQ.filter((_, x) => x !== mi), grownQ] : [...b2PreNoQ, mv];
+                          const nPost = qInPre2 ? [...b2PostNoQ, mv] : [...b2PostNoQ.filter((_, x) => x !== mi), grownQ];
+                          const sP = new Set(nPre.map((b) => b.subjNorm));
+                          if (nPost.some((b) => sP.has(b.subjNorm))) continue;
+                          const pPls = findHalfPlacements1F(grade, d2, pre2Slots, pre2Info.fixedMask, pre2Info.origCells, nPre, enforceZeroClash, 2);
+                          if (pPls.length === 0) continue;
+                          const qPls = findHalfPlacements1F(grade, d2, post2Slots, post2Info.fixedMask, post2Info.origCells, nPost, enforceZeroClash, 2);
+                          for (const pPre of pPls) {
+                            for (const pPost of qPls) {
+                              d2Layouts.push({ pre: pPre, post: pPost });
+                              if (d2Layouts.length >= 4) break;
+                            }
+                            if (d2Layouts.length >= 4) break;
+                          }
+                        }
+                      }
+                    } else {
+                      d2Layouts.push(
+                        ...buildDayLayouts1F(
+                          grade, d2, base2Pre, base2Post, pre2Slots, post2Slots, pre2Info, post2Info,
+                          qItem.blk, p2InPre, !p2InPre, enforceZeroClash
+                        )
+                      );
+                    }
+                    if (d2Layouts.length === 0) continue;
+
+                    const beforeB1D = getDayLayoutBreakdown(grade, d1);
+                    const beforeB2D = getDayLayoutBreakdown(grade, d2);
+                    const allCoordsD = [
+                      ...reg1.map((s) => ({ grade, day: d1, slot: s })),
+                      ...reg2.map((s) => ({ grade, day: d2, slot: s })),
+                    ];
+                    const beforeLocD = sumLocalClashes(allCoordsD);
+                    const affD = Array.from(
+                      new Set([
+                        ...pre1Info.blocks.flatMap((x) => x.teachers),
+                        ...post1Info.blocks.flatMap((x) => x.teachers),
+                        ...pre2Info.blocks.flatMap((x) => x.teachers),
+                        ...post2Info.blocks.flatMap((x) => x.teachers),
+                      ])
+                    );
+                    const snapD = captureTeacherSafetySnap(affD, [d1, d2]);
+
+                    for (const l1 of d1Layouts) {
+                      if (consolidated) break;
+                      pre1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = l1.pre[k]; });
+                      post1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = l1.post[k]; });
+                      for (const l2 of d2Layouts) {
+                        pre2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = l2.pre[k]; });
+                        post2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = l2.post[k]; });
+                        const layoutOkD = isDayLayoutNonWorsening(
+                          [beforeB1D, beforeB2D],
+                          [getDayLayoutBreakdown(grade, d1), getDayLayoutBreakdown(grade, d2)]
+                        );
+                        const pjAfterD = getPjPkPenaltyForGrade(grid, grade);
+                        if (
+                          layoutOkD &&
+                          pjAfterD <= beforePj &&
+                          sumLocalClashes(allCoordsD) <= beforeLocD &&
+                          isStreak6OrOver8Safe(affD, [d1, d2], snapD.over8, snapD.streak6, snapD.excess)
+                        ) {
+                          fixedCount++;
+                          consolidated = true;
+                          break;
+                        }
+                      }
+                      if (!consolidated) {
+                        pre2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = pre2Info.origCells[k]; });
+                        post2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = post2Info.origCells[k]; });
+                      }
+                    }
+                    if (!consolidated) {
+                      pre1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = pre1Info.origCells[k]; });
+                      post1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = post1Info.origCells[k]; });
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          // Pass 1F-E: 3-Period Resize Swap ([2p X + 1p targetCode]@(d1) <-> [3p X]@(d3)),
+          // either merging directly into existing p2 on d3 OR enabling immediate 1-step consolidation on d3!
+          if (!consolidated && Date.now() - phase1FStart <= budgetMs) {
+            for (const allowMovePjE of [false, true]) {
+              if (consolidated || Date.now() - phase1FStart > budgetMs) break;
+              for (const allowRelay of [false, true]) {
+                if (consolidated) break;
+                for (let a = 0; a < singleDays.length && !consolidated; a++) {
+                  const p1 = singleDays[a];
+                  const d1 = p1.day;
+                  const reg1 = getRegSlotsCached(grade, d1);
+                  const pre1Slots = reg1.filter((s) => s.endMinutes <= 585);
+                  const post1Slots = reg1.filter((s) => s.endMinutes > 585);
+                  const pre1Info = extractHalfFor1F(grade, d1, pre1Slots, allowMovePjE);
+                  const post1Info = extractHalfFor1F(grade, d1, post1Slots, allowMovePjE);
+                  if (pre1Info.blocks.length > 5 || post1Info.blocks.length > 5) continue;
+
+                const p1PreIdx = pre1Info.blocks.findIndex((blk) => blk.subjNorm === targetCode && blk.cells.length === 1);
+                const p1PostIdx = post1Info.blocks.findIndex((blk) => blk.subjNorm === targetCode && blk.cells.length === 1);
+                const p1InPre = p1PreIdx >= 0;
+                const p1Idx = p1InPre ? p1PreIdx : p1PostIdx;
+                if (p1Idx < 0) continue;
+
+                const twoBlocksD1: Array<{ isPre: boolean; idx: number; blk: PairBlock1F }> = [
+                  ...pre1Info.blocks.map((blk, idx) => ({ isPre: true, idx, blk })),
+                  ...post1Info.blocks.map((blk, idx) => ({ isPre: false, idx, blk })),
+                ].filter(
+                  (it) =>
+                    it.blk.cells.length === 2 &&
+                    it.blk.subjNorm !== targetCode &&
+                    getRepairDailyCap(grade, it.blk.subjNorm) >= 3
+                );
+
+                for (const b2Item of twoBlocksD1) {
+                  if (consolidated || Date.now() - phase1FStart > budgetMs) break;
+                  const subjX = b2Item.blk.subjNorm;
+                  for (const d3 of DAYS_OF_WEEK) {
+                    if (consolidated || d3 === d1) continue;
+                    const reg3 = getRegSlotsCached(grade, d3);
+                    const pre3Slots = reg3.filter((s) => s.endMinutes <= 585);
+                    const post3Slots = reg3.filter((s) => s.endMinutes > 585);
+                    const pre3Info = extractHalfFor1F(grade, d3, pre3Slots, allowMovePjE);
+                    const post3Info = extractHalfFor1F(grade, d3, post3Slots, allowMovePjE);
+                    if (pre3Info.blocks.length > 5 || post3Info.blocks.length > 5) continue;
+
+                    const c3PreIdx = pre3Info.blocks.findIndex((blk) => blk.subjNorm === subjX && blk.cells.length === 3);
+                    const c3PostIdx = post3Info.blocks.findIndex((blk) => blk.subjNorm === subjX && blk.cells.length === 3);
+                    const c3InPre = c3PreIdx >= 0;
+                    const c3Idx = c3InPre ? c3PreIdx : c3PostIdx;
+                    if (c3Idx < 0) continue;
+                    const blkC3 = c3InPre ? pre3Info.blocks[c3Idx] : post3Info.blocks[c3Idx];
+
+                    const p2OnD3 = singleDays.find((sd) => sd.day === d3);
+                    if (!allowRelay && !p2OnD3) continue;
+                    if (allowRelay && p2OnD3) continue;
+                    const hasAnyTargetOnD3 = [...pre3Info.blocks, ...post3Info.blocks].some((blk) => blk.subjNorm === targetCode);
+                    if (!p2OnD3 && hasAnyTargetOnD3) continue;
+
+                    // If relay mode: only consider d3 if p2's day and d3 together have an immediate 1-step partner or single q
+                    if (allowRelay) {
+                      const d3Singles = [...pre3Info.blocks, ...post3Info.blocks].filter(
+                        (blk) => blk.cells.length === 1 && blk.subjNorm !== 'PJ' && blk.subjNorm !== 'PK' && blk.subjNorm !== 'PN'
+                      );
+                      if (d3Singles.length === 0) continue;
+                    }
+
+                    // On d1: remove p1 (1) + b2Item (2), insert blkC3 (3)
+                    const base1Pre = pre1Info.blocks.filter((_, idx) => !(p1InPre && idx === p1Idx) && !(b2Item.isPre && idx === b2Item.idx));
+                    const base1Post = post1Info.blocks.filter((_, idx) => !(!p1InPre && idx === p1Idx) && !(!b2Item.isPre && idx === b2Item.idx));
+                    const d1Layouts: Array<{ pre: Array<TimetableCell | null>; post: Array<TimetableCell | null> }> = [];
+                    if (p1InPre === b2Item.isPre) {
+                      d1Layouts.push(
+                        ...buildDayLayouts1F(
+                          grade, d1, base1Pre, base1Post, pre1Slots, post1Slots, pre1Info, post1Info,
+                          blkC3, p1InPre, !p1InPre, enforceZeroClash
+                        )
+                      );
+                    } else {
+                      // p1 and b2Item on opposite halves of d1 -> move 1p from b2Item's half to p1's half, insert blkC3 in b2Item's half
+                      const c3IntoPre = b2Item.isPre;
+                      const mvPool = c3IntoPre ? base1Pre : base1Post;
+                      for (let mi = 0; mi < mvPool.length && d1Layouts.length < 4; mi++) {
+                        if (mvPool[mi].cells.length !== 1 || mvPool[mi].subjNorm === 'PJ') continue;
+                        const mv = mvPool[mi];
+                        const nPre = c3IntoPre ? [...base1Pre.filter((_, x) => x !== mi), blkC3] : [...base1Pre, mv];
+                        const nPost = c3IntoPre ? [...base1Post, mv] : [...base1Post.filter((_, x) => x !== mi), blkC3];
+                        const sP = new Set(nPre.map((b) => b.subjNorm));
+                        if (nPost.some((b) => sP.has(b.subjNorm))) continue;
+                        const pPls = findHalfPlacements1F(grade, d1, pre1Slots, pre1Info.fixedMask, pre1Info.origCells, nPre, enforceZeroClash, 2);
+                        if (pPls.length === 0) continue;
+                        const qPls = findHalfPlacements1F(grade, d1, post1Slots, post1Info.fixedMask, post1Info.origCells, nPost, enforceZeroClash, 2);
+                        for (const pPre of pPls) {
+                          for (const pPost of qPls) {
+                            d1Layouts.push({ pre: pPre, post: pPost });
+                            if (d1Layouts.length >= 4) break;
+                          }
+                          if (d1Layouts.length >= 4) break;
+                        }
+                      }
+                    }
+                    if (d1Layouts.length === 0) continue;
+
+                    // On d3: replace blkC3 (3) with b2Item.blk (2) + p1 (1), OR merge p1 with p2OnD3 -> [2]!
+                    const d3Layouts: Array<{ pre: Array<TimetableCell | null>; post: Array<TimetableCell | null> }> = [];
+                    if (p2OnD3) {
+                      const p2PreIdx3 = pre3Info.blocks.findIndex((blk) => blk.subjNorm === targetCode && blk.cells.length === 1);
+                      const p2PostIdx3 = post3Info.blocks.findIndex((blk) => blk.subjNorm === targetCode && blk.cells.length === 1);
+                      const p2InPre3 = p2PreIdx3 >= 0;
+                      const p2Idx3 = p2InPre3 ? p2PreIdx3 : p2PostIdx3;
+                      if (p2Idx3 < 0) continue;
+                      const merged3: PairBlock1F = {
+                        subjNorm: targetCode,
+                        cells: [p2OnD3.cell, p1.cell],
+                        teachers: Array.from(new Set([...getCellTeachersFast(p2OnD3.cell), ...getCellTeachersFast(p1.cell)])),
+                      };
+                      const b3Pre = pre3Info.blocks.filter((_, idx) => !(c3InPre && idx === c3Idx) && !(p2InPre3 && idx === p2Idx3));
+                      const b3Post = post3Info.blocks.filter((_, idx) => !(!c3InPre && idx === c3Idx) && !(!p2InPre3 && idx === p2Idx3));
+                      if (c3InPre === p2InPre3) {
+                        const nPre = c3InPre ? [...b3Pre, b2Item.blk, merged3] : b3Pre;
+                        const nPost = c3InPre ? b3Post : [...b3Post, b2Item.blk, merged3];
+                        const pls = findHalfPlacements1F(
+                          grade, d3, c3InPre ? pre3Slots : post3Slots,
+                          c3InPre ? pre3Info.fixedMask : post3Info.fixedMask,
+                          c3InPre ? pre3Info.origCells : post3Info.origCells,
+                          c3InPre ? nPre : nPost,
+                          enforceZeroClash, 4
+                        );
+                        for (const pH of pls) {
+                          d3Layouts.push(c3InPre ? { pre: pH, post: post3Info.origCells } : { pre: pre3Info.origCells, post: pH });
+                        }
+                      } else {
+                        // Opposite halves on d3: swap a 1p block sh3 from p2's half into c3's half (-3 + 2 + 1 = 0, -1 + 2 - 1 = 0)
+                        const shPool = p2InPre3 ? b3Pre : b3Post;
+                        for (let si = 0; si < shPool.length && d3Layouts.length < 4; si++) {
+                          if (shPool[si].cells.length !== 1 || shPool[si].subjNorm === 'PJ') continue;
+                          const sh3 = shPool[si];
+                          for (const swapHalves of [false, true]) {
+                            const blkC3Half = swapHalves ? merged3 : b2Item.blk;
+                            const blkP2Half = swapHalves ? b2Item.blk : merged3;
+                            const nPre = c3InPre
+                              ? [...b3Pre.filter((_, x) => x !== si), blkC3Half, sh3]
+                              : [...b3Pre.filter((_, x) => x !== si), blkP2Half];
+                            const nPost = c3InPre
+                              ? [...b3Post.filter((_, x) => x !== si), blkP2Half]
+                              : [...b3Post.filter((_, x) => x !== si), blkC3Half, sh3];
+                            const sP = new Set(nPre.map((b) => b.subjNorm));
+                            if (nPost.some((b) => sP.has(b.subjNorm))) continue;
+                            const pPls = findHalfPlacements1F(grade, d3, pre3Slots, pre3Info.fixedMask, pre3Info.origCells, nPre, enforceZeroClash, 2);
+                            if (pPls.length === 0) continue;
+                            const qPls = findHalfPlacements1F(grade, d3, post3Slots, post3Info.fixedMask, post3Info.origCells, nPost, enforceZeroClash, 2);
+                            for (const pPre of pPls) {
+                              for (const pPost of qPls) {
+                                d3Layouts.push({ pre: pPre, post: pPost });
+                                if (d3Layouts.length >= 4) break;
+                              }
+                              if (d3Layouts.length >= 4) break;
+                            }
+                          }
+                        }
+                      }
+                    } else {
+                      // Relay mode: place b2Item.blk (2) + p1 (1) inside c3's half on d3
+                      const b3Pre = pre3Info.blocks.filter((_, idx) => !(c3InPre && idx === c3Idx));
+                      const b3Post = post3Info.blocks.filter((_, idx) => !(!c3InPre && idx === c3Idx));
+                      const p1Blk: PairBlock1F = { subjNorm: targetCode, cells: [p1.cell], teachers: getCellTeachersFast(p1.cell) };
+                      const nPre = c3InPre ? [...b3Pre, b2Item.blk, p1Blk] : b3Pre;
+                      const nPost = c3InPre ? b3Post : [...b3Post, b2Item.blk, p1Blk];
+                      const sP = new Set(nPre.map((b) => b.subjNorm));
+                      if (!nPost.some((b) => sP.has(b.subjNorm))) {
+                        const pls = findHalfPlacements1F(
+                          grade, d3, c3InPre ? pre3Slots : post3Slots,
+                          c3InPre ? pre3Info.fixedMask : post3Info.fixedMask,
+                          c3InPre ? pre3Info.origCells : post3Info.origCells,
+                          c3InPre ? nPre : nPost,
+                          enforceZeroClash, 4
+                        );
+                        for (const pH of pls) {
+                          d3Layouts.push(c3InPre ? { pre: pH, post: post3Info.origCells } : { pre: pre3Info.origCells, post: pH });
+                        }
+                      }
+                    }
+                    if (d3Layouts.length === 0) continue;
+
+                    const beforeB1E = getDayLayoutBreakdown(grade, d1);
+                    const beforeB3E = getDayLayoutBreakdown(grade, d3);
+                    const allCoordsE = [
+                      ...reg1.map((s) => ({ grade, day: d1, slot: s })),
+                      ...reg3.map((s) => ({ grade, day: d3, slot: s })),
+                    ];
+                    const beforeLocE = sumLocalClashes(allCoordsE);
+                    const affE = Array.from(
+                      new Set([
+                        ...pre1Info.blocks.flatMap((x) => x.teachers),
+                        ...post1Info.blocks.flatMap((x) => x.teachers),
+                        ...pre3Info.blocks.flatMap((x) => x.teachers),
+                        ...post3Info.blocks.flatMap((x) => x.teachers),
+                      ])
+                    );
+                    const snapE = captureTeacherSafetySnap(affE, [d1, d3]);
+
+                    for (const l1 of d1Layouts) {
+                      if (consolidated) break;
+                      pre1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = l1.pre[k]; });
+                      post1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = l1.post[k]; });
+                      for (const l3 of d3Layouts) {
+                        pre3Slots.forEach((s, k) => { grid[grade][d3][s.slotId] = l3.pre[k]; });
+                        post3Slots.forEach((s, k) => { grid[grade][d3][s.slotId] = l3.post[k]; });
+                        const layoutOkE = isDayLayoutNonWorsening(
+                          [beforeB1E, beforeB3E],
+                          [getDayLayoutBreakdown(grade, d1), getDayLayoutBreakdown(grade, d3)]
+                        );
+                        const pjAfterE = getPjPkPenaltyForGrade(grid, grade);
+                        if (
+                          layoutOkE &&
+                          pjAfterE <= beforePj &&
+                          sumLocalClashes(allCoordsE) <= beforeLocE &&
+                          isStreak6OrOver8Safe(affE, [d1, d3], snapE.over8, snapE.streak6, snapE.excess)
+                        ) {
+                          if (!allowRelay) {
+                            fixedCount++;
+                            consolidated = true;
+                            break;
+                          }
+                          // Relay commit ONLY if it opens an immediate 1-step merge on d3 (verified with 0 net regression)
+                          const newReg3 = getRegSlotsCached(grade, d3);
+                          const p1New = newReg3.map((s, idx) => ({ s, idx, c: grid[grade]?.[d3]?.[s.slotId] })).find((x) => (x.c?.subjectCode || '').trim().toUpperCase() === targetCode);
+                          const p2Other = singleDays.find((sd) => sd.day !== d1 && sd.day !== d3);
+                          if (p1New && p2Other) {
+                            const pre3B = newReg3.filter((s) => s.endMinutes <= 585);
+                            const post3B = newReg3.filter((s) => s.endMinutes > 585);
+                            const infoPre3B = extractHalfFor1F(grade, d3, pre3B, false);
+                            const infoPost3B = extractHalfFor1F(grade, d3, post3B, false);
+                            const qRelay = [
+                              ...infoPre3B.blocks.map((blk, idx) => ({ isPre: true, idx, blk })),
+                              ...infoPost3B.blocks.map((blk, idx) => ({ isPre: false, idx, blk })),
+                            ].find((it) => it.blk.cells.length === 1 && it.blk.subjNorm !== targetCode && it.blk.subjNorm !== 'PJ' && it.blk.subjNorm !== 'PK' && it.blk.subjNorm !== 'PN');
+                            if (qRelay) {
+                              const d2R = p2Other.day;
+                              const reg2R = getRegSlotsCached(grade, d2R);
+                              const pre2R = reg2R.filter((s) => s.endMinutes <= 585);
+                              const post2R = reg2R.filter((s) => s.endMinutes > 585);
+                              const infoPre2R = extractHalfFor1F(grade, d2R, pre2R, false);
+                              const infoPost2R = extractHalfFor1F(grade, d2R, post2R, false);
+                              const p1InPre3B = infoPre3B.blocks.some((blk) => blk.subjNorm === targetCode);
+                              const p2InPre2R = infoPre2R.blocks.some((blk) => blk.subjNorm === targetCode);
+                              if (p1InPre3B === qRelay.isPre) {
+                                const merged3R: PairBlock1F = {
+                                  subjNorm: targetCode,
+                                  cells: [p1New.c!, p2Other.cell],
+                                  teachers: Array.from(new Set([...getCellTeachersFast(p1New.c!), ...getCellTeachersFast(p2Other.cell)])),
+                                };
+                                const base3Pre = infoPre3B.blocks.filter((blk) => blk.subjNorm !== targetCode && blk.subjNorm !== qRelay.blk.subjNorm);
+                                const base3Post = infoPost3B.blocks.filter((blk) => blk.subjNorm !== targetCode && blk.subjNorm !== qRelay.blk.subjNorm);
+                                const l3R = buildDayLayouts1F(grade, d3, base3Pre, base3Post, pre3B, post3B, infoPre3B, infoPost3B, merged3R, p1InPre3B, !p1InPre3B, enforceZeroClash);
+                                const base2PreR = infoPre2R.blocks.filter((blk) => blk.subjNorm !== targetCode);
+                                const base2PostR = infoPost2R.blocks.filter((blk) => blk.subjNorm !== targetCode);
+                                const l2R = buildDayLayouts1F(grade, d2R, base2PreR, base2PostR, pre2R, post2R, infoPre2R, infoPost2R, qRelay.blk, p2InPre2R, !p2InPre2R, enforceZeroClash);
+                                const b2R = getDayLayoutBreakdown(grade, d2R);
+                                const b3R = getDayLayoutBreakdown(grade, d3);
+                                const affR = Array.from(new Set([...affE, ...infoPre2R.blocks.flatMap((x) => x.teachers), ...infoPost2R.blocks.flatMap((x) => x.teachers)]));
+                                const snapR = captureTeacherSafetySnap(affR, [d1, d2R, d3]);
+                                const coordsR = [...allCoordsE, ...reg2R.map((s) => ({ grade, day: d2R, slot: s }))];
+                                for (const x3 of l3R) {
+                                  if (consolidated) break;
+                                  pre3B.forEach((s, k) => { grid[grade][d3][s.slotId] = x3.pre[k]; });
+                                  post3B.forEach((s, k) => { grid[grade][d3][s.slotId] = x3.post[k]; });
+                                  for (const x2 of l2R) {
+                                    pre2R.forEach((s, k) => { grid[grade][d2R][s.slotId] = x2.pre[k]; });
+                                    post2R.forEach((s, k) => { grid[grade][d2R][s.slotId] = x2.post[k]; });
+                                    if (
+                                      isDayLayoutNonWorsening([b2R, b3R], [getDayLayoutBreakdown(grade, d2R), getDayLayoutBreakdown(grade, d3)]) &&
+                                      getPjPkPenaltyForGrade(grid, grade) <= beforePj &&
+                                      sumLocalClashes(coordsR) <= beforeLocE &&
+                                      isStreak6OrOver8Safe(affR, [d1, d2R, d3], snapR.over8, snapR.streak6, snapR.excess)
+                                    ) {
+                                      fixedCount++;
+                                      consolidated = true;
+                                      break;
+                                    }
+                                  }
+                                  if (!consolidated) {
+                                    pre2R.forEach((s, k) => { grid[grade][d2R][s.slotId] = infoPre2R.origCells[k]; });
+                                    post2R.forEach((s, k) => { grid[grade][d2R][s.slotId] = infoPost2R.origCells[k]; });
+                                  }
+                                }
+                              }
+                            }
+                          }
+                          if (consolidated) break;
+                        }
+                      }
+                      if (!consolidated) {
+                        pre3Slots.forEach((s, k) => { grid[grade][d3][s.slotId] = pre3Info.origCells[k]; });
+                        post3Slots.forEach((s, k) => { grid[grade][d3][s.slotId] = post3Info.origCells[k]; });
+                      }
+                    }
+                    if (!consolidated) {
+                      pre1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = pre1Info.origCells[k]; });
+                      post1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = post1Info.origCells[k]; });
+                    }
+                  }
+                }
+              }
+            }
+            }
+          }
+
+          // Pass 1F-F: Asymmetric Same-Subject 1-Period Trade ([p1(1) + B(k>=1)]@(d1) <-> [p2(1) + B(m>=1)]@(d2))
+          // e.g. T.5 RABU [BC(2)+PSV(1)] <-> JUMAAT [BC(1)+PSV(1)] => [BC(3)] + [PSV(2)]
+          if (!consolidated && Date.now() - phase1FStart <= budgetMs) {
+            for (const allowMovePjF of [false, true]) {
+              if (consolidated || Date.now() - phase1FStart > budgetMs) break;
+              for (let a = 0; a < singleDays.length && !consolidated; a++) {
+                const p1 = singleDays[a];
+                const d1 = p1.day;
+                const reg1 = getRegSlotsCached(grade, d1);
+                const pre1Slots = reg1.filter((s) => s.endMinutes <= 585);
+                const post1Slots = reg1.filter((s) => s.endMinutes > 585);
+                const pre1Info = extractHalfFor1F(grade, d1, pre1Slots, allowMovePjF);
+                const post1Info = extractHalfFor1F(grade, d1, post1Slots, allowMovePjF);
+                if (pre1Info.blocks.length > 5 || post1Info.blocks.length > 5) continue;
+
+                const p1PreIdx = pre1Info.blocks.findIndex((blk) => blk.subjNorm === targetCode && blk.cells.length === 1);
+                const p1PostIdx = post1Info.blocks.findIndex((blk) => blk.subjNorm === targetCode && blk.cells.length === 1);
+                const p1InPre = p1PreIdx >= 0;
+                const p1Idx = p1InPre ? p1PreIdx : p1PostIdx;
+                if (p1Idx < 0) continue;
+
+                const donorBPool = [
+                  ...pre1Info.blocks.map((blk, idx) => ({ isPre: true, idx, blk })),
+                  ...post1Info.blocks.map((blk, idx) => ({ isPre: false, idx, blk })),
+                ].filter(
+                  (it) =>
+                    it.blk.cells.length >= 1 &&
+                    it.blk.subjNorm !== targetCode &&
+                    it.blk.subjNorm !== 'PJ' &&
+                    it.blk.subjNorm !== 'PK' &&
+                    it.blk.subjNorm !== 'PN' &&
+                    it.blk.subjNorm !== 'PM/PAI' &&
+                    (it.blk.cells.length === 1 || !PAIR_CONSOLIDATE_CODES.includes(it.blk.subjNorm))
+                );
+
+                for (let b = 0; b < singleDays.length && !consolidated; b++) {
+                  if (b === a) continue;
+                  const p2 = singleDays[b];
+                  const d2 = p2.day;
+                  const reg2 = getRegSlotsCached(grade, d2);
+                  const pre2Slots = reg2.filter((s) => s.endMinutes <= 585);
+                  const post2Slots = reg2.filter((s) => s.endMinutes > 585);
+                  const pre2Info = extractHalfFor1F(grade, d2, pre2Slots, allowMovePjF);
+                  const post2Info = extractHalfFor1F(grade, d2, post2Slots, allowMovePjF);
+                  if (pre2Info.blocks.length > 5 || post2Info.blocks.length > 5) continue;
+
+                  const p2PreIdx = pre2Info.blocks.findIndex((blk) => blk.subjNorm === targetCode && blk.cells.length === 1);
+                  const p2PostIdx = post2Info.blocks.findIndex((blk) => blk.subjNorm === targetCode && blk.cells.length === 1);
+                  const p2InPre = p2PreIdx >= 0;
+                  const p2Idx = p2InPre ? p2PreIdx : p2PostIdx;
+                  if (p2Idx < 0) continue;
+
+                  for (const bItem of donorBPool) {
+                    if (consolidated || Date.now() - phase1FStart > budgetMs) break;
+                    const subjB = bItem.blk.subjNorm;
+                    const b2PreIdx = pre2Info.blocks.findIndex((blk) => blk.subjNorm === subjB);
+                    const b2PostIdx = post2Info.blocks.findIndex((blk) => blk.subjNorm === subjB);
+                    if (b2PreIdx < 0 && b2PostIdx < 0) continue;
+                    const b2InPre = b2PreIdx >= 0;
+                    const b2Idx = b2InPre ? b2PreIdx : b2PostIdx;
+                    const existingB2 = b2InPre ? pre2Info.blocks[b2Idx] : post2Info.blocks[b2Idx];
+                    if (existingB2.cells.length + 1 > getRepairDailyCap(grade, subjB)) continue;
+
+                    const movedCellB = bItem.blk.cells[bItem.blk.cells.length - 1];
+                    const shrunkCells = bItem.blk.cells.slice(0, bItem.blk.cells.length - 1);
+                    const shrunkB1: PairBlock1F | null =
+                      shrunkCells.length > 0
+                        ? {
+                            subjNorm: subjB,
+                            cells: shrunkCells,
+                            teachers: Array.from(new Set(shrunkCells.flatMap((c) => getCellTeachersFast(c)))),
+                          }
+                        : null;
+                    const grownB2: PairBlock1F = {
+                      subjNorm: subjB,
+                      cells: [...existingB2.cells, movedCellB],
+                      teachers: Array.from(new Set([...existingB2.teachers, ...getCellTeachersFast(movedCellB)])),
+                    };
+                    const mergedTargetOnD1: PairBlock1F = {
+                      subjNorm: targetCode,
+                      cells: [p1.cell, p2.cell],
+                      teachers: Array.from(new Set([...getCellTeachersFast(p1.cell), ...getCellTeachersFast(p2.cell)])),
+                    };
+
+                    // On d1: p1 (1) is replaced by mergedTargetOnD1 (2), and bItem loses 1 cell (becomes shrunkB1 or is removed)
+                    const base1Pre = pre1Info.blocks.filter((_, idx) => !(p1InPre && idx === p1Idx) && !(bItem.isPre && idx === bItem.idx));
+                    const base1Post = post1Info.blocks.filter((_, idx) => !(!p1InPre && idx === p1Idx) && !(!bItem.isPre && idx === bItem.idx));
+                    const d1Layouts: Array<{ pre: Array<TimetableCell | null>; post: Array<TimetableCell | null> }> = [];
+                    if (p1InPre === bItem.isPre) {
+                      const nPre = p1InPre ? [...base1Pre, mergedTargetOnD1, ...(shrunkB1 ? [shrunkB1] : [])] : base1Pre;
+                      const nPost = p1InPre ? base1Post : [...base1Post, mergedTargetOnD1, ...(shrunkB1 ? [shrunkB1] : [])];
+                      const sP = new Set(nPre.map((x) => x.subjNorm));
+                      if (!nPost.some((x) => sP.has(x.subjNorm))) {
+                        const pls = findHalfPlacements1F(
+                          grade, d1, p1InPre ? pre1Slots : post1Slots,
+                          p1InPre ? pre1Info.fixedMask : post1Info.fixedMask,
+                          p1InPre ? pre1Info.origCells : post1Info.origCells,
+                          p1InPre ? nPre : nPost,
+                          enforceZeroClash, 4
+                        );
+                        for (const pH of pls) {
+                          d1Layouts.push(p1InPre ? { pre: pH, post: post1Info.origCells } : { pre: pre1Info.origCells, post: pH });
+                        }
+                      }
+                    } else if (shrunkB1) {
+                      const b1P = bItem.isPre ? [...base1Pre, shrunkB1] : base1Pre;
+                      const b1Q = bItem.isPre ? base1Post : [...base1Post, shrunkB1];
+                      d1Layouts.push(
+                        ...buildDayLayouts1F(
+                          grade, d1, b1P, b1Q, pre1Slots, post1Slots, pre1Info, post1Info,
+                          mergedTargetOnD1, p1InPre, !p1InPre, enforceZeroClash
+                        )
+                      );
+                    } else {
+                      // p1 and removed 1p bItem on opposite halves: put mergedTargetOnD1 (2) in p1's half and shift a 1p block sh from p1's half -> bItem's half
+                      const shPool = p1InPre ? base1Pre : base1Post;
+                      for (let si = 0; si < shPool.length && d1Layouts.length < 4; si++) {
+                        if (shPool[si].cells.length !== 1 || shPool[si].subjNorm === 'PJ') continue;
+                        const sh = shPool[si];
+                        const nPre = p1InPre ? [...base1Pre.filter((_, x) => x !== si), mergedTargetOnD1] : [...base1Pre, sh];
+                        const nPost = p1InPre ? [...base1Post, sh] : [...base1Post.filter((_, x) => x !== si), mergedTargetOnD1];
+                        const sP = new Set(nPre.map((x) => x.subjNorm));
+                        if (nPost.some((x) => sP.has(x.subjNorm))) continue;
+                        const pPls = findHalfPlacements1F(grade, d1, pre1Slots, pre1Info.fixedMask, pre1Info.origCells, nPre, enforceZeroClash, 2);
+                        if (pPls.length === 0) continue;
+                        const qPls = findHalfPlacements1F(grade, d1, post1Slots, post1Info.fixedMask, post1Info.origCells, nPost, enforceZeroClash, 2);
+                        for (const pPre of pPls) {
+                          for (const pPost of qPls) {
+                            d1Layouts.push({ pre: pPre, post: pPost });
+                            if (d1Layouts.length >= 4) break;
+                          }
+                          if (d1Layouts.length >= 4) break;
+                        }
+                      }
+                    }
+                    if (d1Layouts.length === 0) continue;
+
+                    // On d2: p2 leaves (-1) and movedCellB enters (+1), growing existingB2
+                    const base2Pre = pre2Info.blocks.filter((_, idx) => !(p2InPre && idx === p2Idx) && !(b2InPre && idx === b2Idx));
+                    const base2Post = post2Info.blocks.filter((_, idx) => !(!p2InPre && idx === p2Idx) && !(!b2InPre && idx === b2Idx));
+                    const d2Layouts: Array<{ pre: Array<TimetableCell | null>; post: Array<TimetableCell | null> }> = [];
+                    if (p2InPre === b2InPre) {
+                      const nPre = b2InPre ? [...base2Pre, grownB2] : base2Pre;
+                      const nPost = b2InPre ? base2Post : [...base2Post, grownB2];
+                      const sP = new Set(nPre.map((x) => x.subjNorm));
+                      if (!nPost.some((x) => sP.has(x.subjNorm))) {
+                        const pls = findHalfPlacements1F(
+                          grade, d2, b2InPre ? pre2Slots : post2Slots,
+                          b2InPre ? pre2Info.fixedMask : post2Info.fixedMask,
+                          b2InPre ? pre2Info.origCells : post2Info.origCells,
+                          b2InPre ? nPre : nPost,
+                          enforceZeroClash, 4
+                        );
+                        for (const pH of pls) {
+                          d2Layouts.push(b2InPre ? { pre: pH, post: post2Info.origCells } : { pre: pre2Info.origCells, post: pH });
+                        }
+                      }
+                    } else {
+                      // Option 1: keep grownB2 in b2InPre (+1) and move a 1p block sh2 from b2InPre -> p2InPre
+                      const pool2 = b2InPre ? base2Pre : base2Post;
+                      for (let si = 0; si < pool2.length && d2Layouts.length < 4; si++) {
+                        if (pool2[si].cells.length !== 1 || pool2[si].subjNorm === 'PJ') continue;
+                        const sh2 = pool2[si];
+                        const nPre = b2InPre ? [...base2Pre.filter((_, x) => x !== si), grownB2] : [...base2Pre, sh2];
+                        const nPost = b2InPre ? [...base2Post, sh2] : [...base2Post.filter((_, x) => x !== si), grownB2];
+                        const sP = new Set(nPre.map((x) => x.subjNorm));
+                        if (nPost.some((x) => sP.has(x.subjNorm))) continue;
+                        const pPls = findHalfPlacements1F(grade, d2, pre2Slots, pre2Info.fixedMask, pre2Info.origCells, nPre, enforceZeroClash, 2);
+                        if (pPls.length === 0) continue;
+                        const qPls = findHalfPlacements1F(grade, d2, post2Slots, post2Info.fixedMask, post2Info.origCells, nPost, enforceZeroClash, 2);
+                        for (const pPre of pPls) {
+                          for (const pPost of qPls) {
+                            d2Layouts.push({ pre: pPre, post: pPost });
+                            if (d2Layouts.length >= 4) break;
+                          }
+                          if (d2Layouts.length >= 4) break;
+                        }
+                      }
+                      // Option 2 (when existingB2 was len 1 -> grownB2 len 2): move grownB2 into p2InPre and a 1p block sh2 from p2InPre -> b2InPre
+                      if (grownB2.cells.length === 2 && d2Layouts.length < 4) {
+                        const pool2P = p2InPre ? base2Pre : base2Post;
+                        for (let si = 0; si < pool2P.length && d2Layouts.length < 4; si++) {
+                          if (pool2P[si].cells.length !== 1 || pool2P[si].subjNorm === 'PJ') continue;
+                          const sh2 = pool2P[si];
+                          const nPre = p2InPre ? [...base2Pre.filter((_, x) => x !== si), grownB2] : [...base2Pre, sh2];
+                          const nPost = p2InPre ? [...base2Post, sh2] : [...base2Post.filter((_, x) => x !== si), grownB2];
+                          const sP = new Set(nPre.map((x) => x.subjNorm));
+                          if (nPost.some((x) => sP.has(x.subjNorm))) continue;
+                          const pPls = findHalfPlacements1F(grade, d2, pre2Slots, pre2Info.fixedMask, pre2Info.origCells, nPre, enforceZeroClash, 2);
+                          if (pPls.length === 0) continue;
+                          const qPls = findHalfPlacements1F(grade, d2, post2Slots, post2Info.fixedMask, post2Info.origCells, nPost, enforceZeroClash, 2);
+                          for (const pPre of pPls) {
+                            for (const pPost of qPls) {
+                              d2Layouts.push({ pre: pPre, post: pPost });
+                              if (d2Layouts.length >= 4) break;
+                            }
+                            if (d2Layouts.length >= 4) break;
+                          }
+                        }
+                      }
+                    }
+                    if (d2Layouts.length === 0) continue;
+
+                    const beforeB1F = getDayLayoutBreakdown(grade, d1);
+                    const beforeB2F = getDayLayoutBreakdown(grade, d2);
+                    const allCoordsF = [
+                      ...reg1.map((s) => ({ grade, day: d1, slot: s })),
+                      ...reg2.map((s) => ({ grade, day: d2, slot: s })),
+                    ];
+                    const beforeLocF = sumLocalClashes(allCoordsF);
+                    const affF = Array.from(
+                      new Set([
+                        ...pre1Info.blocks.flatMap((x) => x.teachers),
+                        ...post1Info.blocks.flatMap((x) => x.teachers),
+                        ...pre2Info.blocks.flatMap((x) => x.teachers),
+                        ...post2Info.blocks.flatMap((x) => x.teachers),
+                      ])
+                    );
+                    const snapF = captureTeacherSafetySnap(affF, [d1, d2]);
+
+                    for (const l1 of d1Layouts) {
+                      if (consolidated) break;
+                      pre1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = l1.pre[k]; });
+                      post1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = l1.post[k]; });
+                      for (const l2 of d2Layouts) {
+                        pre2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = l2.pre[k]; });
+                        post2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = l2.post[k]; });
+                        const layoutOkF = isDayLayoutNonWorsening(
+                          [beforeB1F, beforeB2F],
+                          [getDayLayoutBreakdown(grade, d1), getDayLayoutBreakdown(grade, d2)]
+                        );
+                        if (
+                          layoutOkF &&
+                          getPjPkPenaltyForGrade(grid, grade) <= beforePj &&
+                          sumLocalClashes(allCoordsF) <= beforeLocF &&
+                          isStreak6OrOver8Safe(affF, [d1, d2], snapF.over8, snapF.streak6, snapF.excess)
+                        ) {
+                          fixedCount++;
+                          consolidated = true;
+                          break;
+                        }
+                      }
+                      if (!consolidated) {
+                        pre2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = pre2Info.origCells[k]; });
+                        post2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = post2Info.origCells[k]; });
+                      }
+                    }
+                    if (!consolidated) {
+                      pre1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = pre1Info.origCells[k]; });
+                      post1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = post1Info.origCells[k]; });
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          // Pass 1F-BL: Cross-Grade Single-Blocker Liberation (len 1 or 2 blocker in og !== grade, e.g. T.1 AM(2) or T.4 PJ(1))
+          if (!consolidated && enforceZeroClash && Date.now() - phase1FStart <= budgetMs) {
+            let blOps = 0;
+            for (const allowMovePjBL of [false, true]) {
+              if (consolidated || blOps >= 450 || Date.now() - phase1FStart > budgetMs) break;
+              for (let a = 0; a < singleDays.length && !consolidated; a++) {
+                const p1 = singleDays[a];
+                const d1 = p1.day;
+                const reg1 = getRegSlotsCached(grade, d1);
+                const pre1Slots = reg1.filter((s) => s.endMinutes <= 585);
+                const post1Slots = reg1.filter((s) => s.endMinutes > 585);
+                const pre1Info = extractHalfFor1F(grade, d1, pre1Slots, allowMovePjBL);
+                const post1Info = extractHalfFor1F(grade, d1, post1Slots, allowMovePjBL);
+                if (pre1Info.blocks.length > 5 || post1Info.blocks.length > 5) continue;
+
+                const p1PreIdx = pre1Info.blocks.findIndex((blk) => blk.subjNorm === targetCode && blk.cells.length === 1);
+                const p1PostIdx = post1Info.blocks.findIndex((blk) => blk.subjNorm === targetCode && blk.cells.length === 1);
+                const p1InPre = p1PreIdx >= 0;
+                const p1Idx = p1InPre ? p1PreIdx : p1PostIdx;
+                if (p1Idx < 0) continue;
+
+                const qCandsBL: Array<{ isPre: boolean; idx: number; blk: PairBlock1F }> = [
+                  ...pre1Info.blocks.map((blk, idx) => ({ isPre: true, idx, blk })),
+                  ...post1Info.blocks.map((blk, idx) => ({ isPre: false, idx, blk })),
+                ].filter(
+                  (it) =>
+                    it.blk.cells.length === 1 &&
+                    it.blk.subjNorm !== targetCode &&
+                    it.blk.subjNorm !== 'PJ' &&
+                    it.blk.subjNorm !== 'PN'
+                );
+
+                for (const qItem of qCandsBL) {
+                  if (consolidated || blOps >= 450 || Date.now() - phase1FStart > budgetMs) break;
+                  for (let b = 0; b < singleDays.length && !consolidated; b++) {
+                    if (b === a) continue;
+                    const p2 = singleDays[b];
+                    const d2 = p2.day;
+                    const reg2 = getRegSlotsCached(grade, d2);
+                    if (
+                      qItem.blk.subjNorm === 'PK' &&
+                      !reg2.some((s) => (grid[grade]?.[d2]?.[s.slotId]?.subjectCode || '').trim().toUpperCase() === 'PJ')
+                    ) {
+                      continue;
+                    }
+                    const pre2Slots = reg2.filter((s) => s.endMinutes <= 585);
+                    const post2Slots = reg2.filter((s) => s.endMinutes > 585);
+                    const pre2Info = extractHalfFor1F(grade, d2, pre2Slots, allowMovePjBL);
+                    const post2Info = extractHalfFor1F(grade, d2, post2Slots, allowMovePjBL);
+                    if (pre2Info.blocks.length > 5 || post2Info.blocks.length > 5) continue;
+
+                    const p2PreIdx = pre2Info.blocks.findIndex((blk) => blk.subjNorm === targetCode && blk.cells.length === 1);
+                    const p2PostIdx = post2Info.blocks.findIndex((blk) => blk.subjNorm === targetCode && blk.cells.length === 1);
+                    const p2InPre = p2PreIdx >= 0;
+                    const p2Idx = p2InPre ? p2PreIdx : p2PostIdx;
+                    if (p2Idx < 0) continue;
+
+                    const mergedPairBL: PairBlock1F = {
+                      subjNorm: targetCode,
+                      cells: [p1.cell, p2.cell],
+                      teachers: Array.from(new Set([...getCellTeachersFast(p1.cell), ...getCellTeachersFast(p2.cell)])),
+                    };
+                    const base1Pre = pre1Info.blocks.filter((_, idx) => !(p1InPre && idx === p1Idx) && !(qItem.isPre && idx === qItem.idx));
+                    const base1Post = post1Info.blocks.filter((_, idx) => !(!p1InPre && idx === p1Idx) && !(!qItem.isPre && idx === qItem.idx));
+                    // Generate candidate layouts ignoring cross-grade clash so we can find and liberate the exact blocker!
+                    const d1Raw: Array<{ pre: Array<TimetableCell | null>; post: Array<TimetableCell | null> }> = [];
+                    if (p1InPre === qItem.isPre) {
+                      d1Raw.push(
+                        ...buildDayLayouts1F(
+                          grade, d1, base1Pre, base1Post, pre1Slots, post1Slots, pre1Info, post1Info,
+                          mergedPairBL, p1InPre, !p1InPre, false
+                        )
+                      );
+                    } else {
+                      const tgtInPre = p1InPre;
+                      const donorList = tgtInPre ? base1Pre : base1Post;
+                      for (let di = 0; di < donorList.length && d1Raw.length < 3; di++) {
+                        if (donorList[di].cells.length !== 1 || donorList[di].subjNorm === 'PJ') continue;
+                        const sh = donorList[di];
+                        const finalPre = tgtInPre ? [...base1Pre.filter((_, x) => x !== di), mergedPairBL] : [...base1Pre, sh];
+                        const finalPost = tgtInPre ? [...base1Post, sh] : [...base1Post.filter((_, x) => x !== di), mergedPairBL];
+                        const sPre = new Set(finalPre.map((x) => x.subjNorm));
+                        if (finalPost.some((x) => sPre.has(x.subjNorm))) continue;
+                        const pPls = findHalfPlacements1F(grade, d1, pre1Slots, pre1Info.fixedMask, pre1Info.origCells, finalPre, false, 2);
+                        if (pPls.length === 0) continue;
+                        const qPls = findHalfPlacements1F(grade, d1, post1Slots, post1Info.fixedMask, post1Info.origCells, finalPost, false, 2);
+                        for (const pPre of pPls) {
+                          for (const pPost of qPls) {
+                            d1Raw.push({ pre: pPre, post: pPost });
+                            if (d1Raw.length >= 3) break;
+                          }
+                          if (d1Raw.length >= 3) break;
+                        }
+                      }
+                    }
+                    if (d1Raw.length === 0) continue;
+
+                    const base2Pre = pre2Info.blocks.filter((_, idx) => !(p2InPre && idx === p2Idx));
+                    const base2Post = post2Info.blocks.filter((_, idx) => !(!p2InPre && idx === p2Idx));
+                    const d2Raw = buildDayLayouts1F(
+                      grade, d2, base2Pre, base2Post, pre2Slots, post2Slots, pre2Info, post2Info,
+                      qItem.blk, p2InPre, !p2InPre, false
+                    );
+                    if (d2Raw.length === 0) continue;
+
+                    const beforeB1BL = getDayLayoutBreakdown(grade, d1);
+                    const beforeB2BL = getDayLayoutBreakdown(grade, d2);
+                    const coordsGrade = [
+                      ...reg1.map((s) => ({ grade, day: d1, slot: s })),
+                      ...reg2.map((s) => ({ grade, day: d2, slot: s })),
+                    ];
+                    const affGrade = Array.from(
+                      new Set([
+                        ...pre1Info.blocks.flatMap((x) => x.teachers),
+                        ...post1Info.blocks.flatMap((x) => x.teachers),
+                        ...pre2Info.blocks.flatMap((x) => x.teachers),
+                        ...post2Info.blocks.flatMap((x) => x.teachers),
+                      ])
+                    );
+
+                    for (const l1 of d1Raw) {
+                      if (consolidated || blOps >= 450) break;
+                      pre1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = l1.pre[k]; });
+                      post1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = l1.post[k]; });
+                      for (const l2 of d2Raw) {
+                        if (consolidated || blOps >= 450) break;
+                        pre2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = l2.pre[k]; });
+                        post2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = l2.post[k]; });
+
+                        if (
+                          !isDayLayoutNonWorsening(
+                            [beforeB1BL, beforeB2BL],
+                            [getDayLayoutBreakdown(grade, d1), getDayLayoutBreakdown(grade, d2)]
+                          ) ||
+                          getPjPkPenaltyForGrade(grid, grade) > beforePj
+                        ) {
+                          continue;
+                        }
+
+                        // Find unique cross-grade blocking block(s)
+                        const blKeys = new Set<string>();
+                        const blRaw: Array<{ og: number; day: DayOfWeek; slot: SlotTimeInfo }> = [];
+                        for (const { day: ckD, slot: ckS } of coordsGrade) {
+                          const ckC = grid[grade]?.[ckD]?.[ckS.slotId];
+                          if (!ckC || ckC.subjectCode === 'PN') continue;
+                          const ckT = getCellTeachersFast(ckC);
+                          for (const { og, os } of getOverlappingSlotsCached(grade, ckD, ckS)) {
+                            const oc = grid[og]?.[ckD]?.[os.slotId];
+                            if (!oc || oc.subjectCode === 'PN') continue;
+                            if (getCellTeachersFast(oc).some((t) => ckT.includes(t))) {
+                              const k = `${og}_${ckD}_${os.slotId}`;
+                              if (!blKeys.has(k)) {
+                                blKeys.add(k);
+                                blRaw.push({ og, day: ckD, slot: os });
+                              }
+                            }
+                          }
+                        }
+                        if (blRaw.length === 0 || blRaw.length > 2) continue;
+                        // Collapse blRaw into 1 contiguous same-subject block in og
+                        const og0 = blRaw[0].og;
+                        const dBlk = blRaw[0].day;
+                        if (blRaw.some((x) => x.og !== og0 || x.day !== dBlk)) continue;
+                        const regBlk = getRegSlotsCached(og0, dBlk);
+                        const blIdxList = blRaw
+                          .map((x) => regBlk.findIndex((rs) => rs.slotId === x.slot.slotId))
+                          .filter((idx) => idx >= 0)
+                          .sort((x, y) => x - y);
+                        if (blIdxList.length !== blRaw.length) continue;
+                        if (blIdxList.length === 2 && blIdxList[1] !== blIdxList[0] + 1) continue;
+                        const blkFirst = grid[og0]?.[dBlk]?.[regBlk[blIdxList[0]].slotId];
+                        if (!blkFirst) continue;
+                        const blkSubj = normSubj1F(blkFirst.subjectCode);
+                        let iStart = blIdxList[0];
+                        let iEnd = blIdxList[blIdxList.length - 1];
+                        while (
+                          iStart > 0 &&
+                          (regBlk[iStart - 1].endMinutes <= 585) === (regBlk[iStart].endMinutes <= 585) &&
+                          normSubj1F(grid[og0]?.[dBlk]?.[regBlk[iStart - 1].slotId]?.subjectCode) === blkSubj
+                        ) {
+                          iStart--;
+                        }
+                        while (
+                          iEnd + 1 < regBlk.length &&
+                          (regBlk[iEnd + 1].endMinutes <= 585) === (regBlk[iEnd].endMinutes <= 585) &&
+                          normSubj1F(grid[og0]?.[dBlk]?.[regBlk[iEnd + 1].slotId]?.subjectCode) === blkSubj
+                        ) {
+                          iEnd++;
+                        }
+                        const blkSlots = regBlk.slice(iStart, iEnd + 1);
+                        const blkCells = blkSlots.map((s) => grid[og0]?.[dBlk]?.[s.slotId]);
+                        if (
+                          blkCells.some((c) => !c || c.isLocked || c.subjectCode === 'PN' || c.subjectCode === 'PK') ||
+                          (dBlk === 'SELASA' && blkSlots.some((s) => s.slotId === 'W1')) ||
+                          (og0 === 1 && dBlk !== 'JUMAAT' && blkSlots.some((s) => s.slotId === 'W5'))
+                        ) {
+                          continue;
+                        }
+                        const blkLen = blkSlots.length;
+                        if (blkLen > 2) continue;
+                        const blkTeachers = Array.from(new Set(blkCells.flatMap((c) => getCellTeachersFast(c!))));
+                        const beforePjOg = getPjPkPenaltyForGrade(grid, og0);
+                        const beforeOg1 = getDayLayoutBreakdown(og0, dBlk);
+
+                        // Try swapping blk in og0 with any same-length target window in og0 (same day or other day)
+                        for (const dAlt of DAYS_OF_WEEK) {
+                          if (consolidated || blOps >= 450) break;
+                          if (blkSubj === 'PJ' && dAlt !== dBlk && og0 >= 2) continue;
+                          const regAlt = getRegSlotsCached(og0, dAlt);
+                          const beforeOg2 = dAlt === dBlk ? null : getDayLayoutBreakdown(og0, dAlt);
+                          for (let j = 0; j + blkLen <= regAlt.length && !consolidated; j++) {
+                            if (++blOps > 450) break;
+                            const dstSlots = regAlt.slice(j, j + blkLen);
+                            if (dstSlots.some((s, k) => k > 0 && (s.endMinutes <= 585) !== (dstSlots[0].endMinutes <= 585))) continue;
+                            if (dAlt === dBlk && dstSlots.some((ds) => blkSlots.some((bs) => bs.slotId === ds.slotId))) continue;
+                            if (blkSubj === 'PJ' && dstSlots.some((s) => s.slotId !== 'W1' && s.slotId !== 'W2')) continue;
+                            if (dAlt === 'SELASA' && dstSlots.some((s) => s.slotId === 'W1')) continue;
+                            if (og0 === 1 && dAlt !== 'JUMAAT' && dstSlots.some((s) => s.slotId === 'W5')) continue;
+                            const dstCells = dstSlots.map((s) => grid[og0]?.[dAlt]?.[s.slotId] || null);
+                            if (
+                              dstCells.some(
+                                (c) =>
+                                  c &&
+                                  (c.isLocked ||
+                                    c.subjectCode === 'PN' ||
+                                    c.subjectCode === 'PJ' ||
+                                    c.subjectCode === 'PK' ||
+                                    (dAlt !== dBlk && isBreakingTwoPeriodPmPaiFast(og0, dAlt, c)))
+                              )
+                            ) {
+                              continue;
+                            }
+                            if (
+                              dstCells.some((c) => c) &&
+                              dstCells.some((c) => !c || normSubj1F(c.subjectCode) !== normSubj1F(dstCells[0]?.subjectCode))
+                            ) {
+                              continue;
+                            }
+                            if (dstCells[0] && normSubj1F(dstCells[0].subjectCode) === blkSubj) continue;
+                            // Ensure dstCells is full same-subject run if non-null (don't split a 2p/3p block!)
+                            if (dstCells[0]) {
+                              const dSubj = normSubj1F(dstCells[0].subjectCode);
+                              const prevSame =
+                                j > 0 &&
+                                (regAlt[j - 1].endMinutes <= 585) === (dstSlots[0].endMinutes <= 585) &&
+                                normSubj1F(grid[og0]?.[dAlt]?.[regAlt[j - 1].slotId]?.subjectCode) === dSubj;
+                              const nextSame =
+                                j + blkLen < regAlt.length &&
+                                (regAlt[j + blkLen].endMinutes <= 585) === (dstSlots[0].endMinutes <= 585) &&
+                                normSubj1F(grid[og0]?.[dAlt]?.[regAlt[j + blkLen].slotId]?.subjectCode) === dSubj;
+                              if (prevSame || nextSame) continue;
+                            }
+                            const dstTeachers = Array.from(new Set(dstCells.flatMap((c) => (c ? getCellTeachersFast(c) : []))));
+                            const affAll = Array.from(new Set([...affGrade, ...blkTeachers, ...dstTeachers]));
+                            const touchDaysAll = Array.from(new Set([d1, d2, dBlk, dAlt]));
+                            // Capture teacher safety before swapping og0 (note grade already applied tentatively; restore to snapshot before capturing? Better: capture before grade? No, we capture cleanly!)
+                            // Revert grade briefly to capture exact baseline safety snapshot
+                            pre1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = pre1Info.origCells[k]; });
+                            post1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = post1Info.origCells[k]; });
+                            pre2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = pre2Info.origCells[k]; });
+                            post2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = post2Info.origCells[k]; });
+                            const snapBL = captureTeacherSafetySnap(affAll, touchDaysAll);
+
+                            // Apply both (grade l1/l2) + (og0 blk<->dst)
+                            pre1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = l1.pre[k]; });
+                            post1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = l1.post[k]; });
+                            pre2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = l2.pre[k]; });
+                            post2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = l2.post[k]; });
+                            blkSlots.forEach((bs, k) => { grid[og0][dBlk][bs.slotId] = dstCells[k]; });
+                            dstSlots.forEach((ds, k) => { grid[og0][dAlt][ds.slotId] = blkCells[k]!; });
+
+                            const ogLayoutOk = isDayLayoutNonWorsening(
+                              beforeOg2 ? [beforeOg1, beforeOg2] : [beforeOg1],
+                              beforeOg2
+                                ? [getDayLayoutBreakdown(og0, dBlk), getDayLayoutBreakdown(og0, dAlt)]
+                                : [getDayLayoutBreakdown(og0, dBlk)]
+                            );
+                            const allCheckCoords = [
+                              ...coordsGrade,
+                              ...blkSlots.map((bs) => ({ grade: og0, day: dBlk, slot: bs })),
+                              ...dstSlots.map((ds) => ({ grade: og0, day: dAlt, slot: ds })),
+                            ];
+                            if (
+                              ogLayoutOk &&
+                              getPjPkPenaltyForGrade(grid, og0) <= beforePjOg &&
+                              sumLocalClashes(allCheckCoords) === 0 &&
+                              isStreak6OrOver8Safe(affAll, touchDaysAll, snapBL.over8, snapBL.streak6, snapBL.excess)
+                            ) {
+                              fixedCount++;
+                              consolidated = true;
+                              break;
+                            }
+
+                            blkSlots.forEach((bs, k) => { grid[og0][dBlk][bs.slotId] = blkCells[k]!; });
+                            dstSlots.forEach((ds, k) => { grid[og0][dAlt][ds.slotId] = dstCells[k]; });
+                          }
+                        }
+                      }
+                      if (!consolidated) {
+                        pre2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = pre2Info.origCells[k]; });
+                        post2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = post2Info.origCells[k]; });
+                      }
+                    }
+                    if (!consolidated) {
+                      pre1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = pre1Info.origCells[k]; });
+                      post1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = post1Info.origCells[k]; });
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          // Helper for Passes 1F-G & 1F-R3: rebuild single-day layouts after removing 1 cell of `remSubj` and adding `addBlk` (len 1)
+          const buildDayDeltaLayouts1F = (
+            d: DayOfWeek,
+            preSlots: SlotTimeInfo[],
+            postSlots: SlotTimeInfo[],
+            preInfo: ReturnType<typeof extractHalfFor1F>,
+            postInfo: ReturnType<typeof extractHalfFor1F>,
+            remIsPre: boolean,
+            remBlkIdx: number,
+            addCell: TimetableCell,
+            addSubj: string
+          ): Array<{ pre: Array<TimetableCell | null>; post: Array<TimetableCell | null> }> => {
+            const remList = remIsPre ? preInfo.blocks : postInfo.blocks;
+            const remOrig = remList[remBlkIdx];
+            if (!remOrig || remOrig.cells.length === 0) return [];
+            const shrunkCells = remOrig.cells.slice(0, remOrig.cells.length - 1);
+            const shrunkBlk: PairBlock1F | null =
+              shrunkCells.length > 0
+                ? {
+                    subjNorm: remOrig.subjNorm,
+                    cells: shrunkCells,
+                    teachers: Array.from(new Set(shrunkCells.flatMap((c) => getCellTeachersFast(c)))),
+                  }
+                : null;
+            const basePre = preInfo.blocks
+              .map((b, idx) => (remIsPre && idx === remBlkIdx ? shrunkBlk : b))
+              .filter((b): b is PairBlock1F => Boolean(b));
+            const basePost = postInfo.blocks
+              .map((b, idx) => (!remIsPre && idx === remBlkIdx ? shrunkBlk : b))
+              .filter((b): b is PairBlock1F => Boolean(b));
+
+            const addTeachers = getCellTeachersFast(addCell);
+            const exPreIdx = basePre.findIndex((b) => b.subjNorm === addSubj);
+            const exPostIdx = basePost.findIndex((b) => b.subjNorm === addSubj);
+            if (exPreIdx >= 0 && exPostIdx >= 0) return [];
+
+            if (exPreIdx >= 0 || exPostIdx >= 0) {
+              const targetInPre = exPreIdx >= 0;
+              const targetIdx = targetInPre ? exPreIdx : exPostIdx;
+              const targetOrig = targetInPre ? basePre[targetIdx] : basePost[targetIdx];
+              if (targetOrig.cells.length + 1 > getRepairDailyCap(grade, addSubj)) return [];
+              const grownBlk: PairBlock1F = {
+                subjNorm: addSubj,
+                cells: [...targetOrig.cells, addCell],
+                teachers: Array.from(new Set([...targetOrig.teachers, ...addTeachers])),
+              };
+              const bPre = basePre.filter((_, idx) => !(targetInPre && idx === targetIdx));
+              const bPost = basePost.filter((_, idx) => !(!targetInPre && idx === targetIdx));
+              return buildDayLayouts1F(
+                grade, d, bPre, bPost, preSlots, postSlots, preInfo, postInfo,
+                grownBlk, targetInPre, !targetInPre, enforceZeroClash
+              );
+            } else {
+              const hardDistinct = grade <= 3 ? 5 : 6;
+              const distinctSet = new Set([...basePre, ...basePost].map((b) => normalizeDistinctSubjectGroup(b.subjNorm)).filter((x) => x !== 'PN' && !isKlinikAnchorCode(x)));
+              distinctSet.add(normalizeDistinctSubjectGroup(addSubj));
+              if (distinctSet.size > hardDistinct) return [];
+              const addBlk: PairBlock1F = { subjNorm: addSubj, cells: [addCell], teachers: addTeachers };
+              return buildDayLayouts1F(
+                grade, d, basePre, basePost, preSlots, postSlots, preInfo, postInfo,
+                addBlk, remIsPre, !remIsPre, enforceZeroClash
+              );
+            }
+          };
+
+          // Pass 1F-G: Two-Day 2p -> 3+3 Absorption ([X(2)+p1(1)]@(d1) + [p2(1)+X(2)]@(d2) + [X(2)+uA(1)]@(dA)
+          // => [target(2)+uA(1)]@(d1) + [X(3)]@(d2) + [X(3)]@(dA)), unlocks BC(12)->[3,3,3,3], BC(10)->[3,3,2,2], BI(6)->[3,3]
+          if (!consolidated && Date.now() - phase1FStart <= budgetMs) {
+            let opsG = 0;
+            for (const allowMovePjG of [false, true]) {
+              if (consolidated || opsG >= 350 || Date.now() - phase1FStart > budgetMs) break;
+              for (const subjX of ['BC', 'BI', 'SN'] as const) {
+                if (consolidated || opsG >= 350 || getRepairDailyCap(grade, subjX) < 3) continue;
+                for (let a = 0; a < singleDays.length && !consolidated; a++) {
+                  const p1 = singleDays[a];
+                  const d1 = p1.day;
+                  const reg1 = getRegSlotsCached(grade, d1);
+                  const pre1Slots = reg1.filter((s) => s.endMinutes <= 585);
+                  const post1Slots = reg1.filter((s) => s.endMinutes > 585);
+                  const pre1Info = extractHalfFor1F(grade, d1, pre1Slots, allowMovePjG);
+                  const post1Info = extractHalfFor1F(grade, d1, post1Slots, allowMovePjG);
+                  if (pre1Info.blocks.length > 5 || post1Info.blocks.length > 5) continue;
+
+                  const p1PreIdx = pre1Info.blocks.findIndex((blk) => blk.subjNorm === targetCode && blk.cells.length === 1);
+                  const p1PostIdx = post1Info.blocks.findIndex((blk) => blk.subjNorm === targetCode && blk.cells.length === 1);
+                  const p1InPre = p1PreIdx >= 0;
+                  const p1Idx = p1InPre ? p1PreIdx : p1PostIdx;
+                  const x1PreIdx = pre1Info.blocks.findIndex((blk) => blk.subjNorm === subjX && blk.cells.length === 2);
+                  const x1PostIdx = post1Info.blocks.findIndex((blk) => blk.subjNorm === subjX && blk.cells.length === 2);
+                  const x1InPre = x1PreIdx >= 0;
+                  const x1Idx = x1InPre ? x1PreIdx : x1PostIdx;
+                  if (p1Idx < 0 || x1Idx < 0) continue;
+                  const x1Blk = x1InPre ? pre1Info.blocks[x1Idx] : post1Info.blocks[x1Idx];
+
+                  for (let b = 0; b < singleDays.length && !consolidated; b++) {
+                    if (b === a) continue;
+                    const p2 = singleDays[b];
+                    const d2 = p2.day;
+                    const reg2 = getRegSlotsCached(grade, d2);
+                    const pre2Slots = reg2.filter((s) => s.endMinutes <= 585);
+                    const post2Slots = reg2.filter((s) => s.endMinutes > 585);
+                    const pre2Info = extractHalfFor1F(grade, d2, pre2Slots, allowMovePjG);
+                    const post2Info = extractHalfFor1F(grade, d2, post2Slots, allowMovePjG);
+                    if (pre2Info.blocks.length > 5 || post2Info.blocks.length > 5) continue;
+
+                    const p2PreIdx = pre2Info.blocks.findIndex((blk) => blk.subjNorm === targetCode && blk.cells.length === 1);
+                    const p2PostIdx = post2Info.blocks.findIndex((blk) => blk.subjNorm === targetCode && blk.cells.length === 1);
+                    const p2InPre = p2PreIdx >= 0;
+                    const p2Idx = p2InPre ? p2PreIdx : p2PostIdx;
+                    const x2PreIdx = pre2Info.blocks.findIndex((blk) => blk.subjNorm === subjX && blk.cells.length === 2);
+                    const x2PostIdx = post2Info.blocks.findIndex((blk) => blk.subjNorm === subjX && blk.cells.length === 2);
+                    if (p2Idx < 0 || (x2PreIdx < 0 && x2PostIdx < 0)) continue;
+
+                    const d2Layouts = buildDayDeltaLayouts1F(
+                      d2, pre2Slots, post2Slots, pre2Info, post2Info, p2InPre, p2Idx, x1Blk.cells[0], subjX
+                    );
+                    if (d2Layouts.length === 0) continue;
+
+                    for (const dA of DAYS_OF_WEEK) {
+                      if (consolidated || opsG >= 350 || dA === d1 || dA === d2) continue;
+                      const regA = getRegSlotsCached(grade, dA);
+                      const preASlots = regA.filter((s) => s.endMinutes <= 585);
+                      const postASlots = regA.filter((s) => s.endMinutes > 585);
+                      const preAInfo = extractHalfFor1F(grade, dA, preASlots, allowMovePjG);
+                      const postAInfo = extractHalfFor1F(grade, dA, postASlots, allowMovePjG);
+                      if (preAInfo.blocks.length > 5 || postAInfo.blocks.length > 5) continue;
+
+                      const xAPreIdx = preAInfo.blocks.findIndex((blk) => blk.subjNorm === subjX && blk.cells.length === 2);
+                      const xAPostIdx = postAInfo.blocks.findIndex((blk) => blk.subjNorm === subjX && blk.cells.length === 2);
+                      if (xAPreIdx < 0 && xAPostIdx < 0) continue;
+
+                      const uCands = [
+                        ...preAInfo.blocks.map((blk, idx) => ({ isPre: true, idx, blk })),
+                        ...postAInfo.blocks.map((blk, idx) => ({ isPre: false, idx, blk })),
+                      ].filter(
+                        (it) =>
+                          it.blk.subjNorm !== subjX &&
+                          it.blk.subjNorm !== targetCode &&
+                          it.blk.subjNorm !== 'PN' &&
+                          it.blk.subjNorm !== 'PJ' &&
+                          it.blk.subjNorm !== 'PM/PAI' &&
+                          (it.blk.cells.length === 1 || (it.blk.cells.length === 3 && !PAIR_CONSOLIDATE_CODES.includes(it.blk.subjNorm as any))) &&
+                          (it.blk.subjNorm !== 'PK' ||
+                            reg1.some((s) => (grid[grade]?.[d1]?.[s.slotId]?.subjectCode || '').trim().toUpperCase() === 'PJ'))
+                      );
+
+                      for (const uItem of uCands) {
+                        if (consolidated || ++opsG > 350 || Date.now() - phase1FStart > budgetMs) break;
+                        const uSubj = uItem.blk.subjNorm;
+                        const uCell = uItem.blk.cells[uItem.blk.cells.length - 1];
+                        const dALayouts = buildDayDeltaLayouts1F(
+                          dA, preASlots, postASlots, preAInfo, postAInfo, uItem.isPre, uItem.idx, x1Blk.cells[1], subjX
+                        );
+                        if (dALayouts.length === 0) continue;
+
+                        // On d1: remove p1(1) + x1(2), add mergedTarget(2) + uCell(1)
+                        const mergedG: PairBlock1F = {
+                          subjNorm: targetCode,
+                          cells: [p1.cell, p2.cell],
+                          teachers: Array.from(new Set([...getCellTeachersFast(p1.cell), ...getCellTeachersFast(p2.cell)])),
+                        };
+                        const base1Pre = pre1Info.blocks.filter((_, idx) => !(p1InPre && idx === p1Idx) && !(x1InPre && idx === x1Idx));
+                        const base1Post = post1Info.blocks.filter((_, idx) => !(!p1InPre && idx === p1Idx) && !(!x1InPre && idx === x1Idx));
+                        const exU1Pre = base1Pre.findIndex((b) => b.subjNorm === uSubj);
+                        const exU1Post = base1Post.findIndex((b) => b.subjNorm === uSubj);
+                        if (exU1Pre >= 0 && exU1Post >= 0) continue;
+
+                        let u1Blk: PairBlock1F;
+                        let u1PreList = base1Pre;
+                        let u1PostList = base1Post;
+                        let forcePreU1 = false;
+                        let forcePostU1 = false;
+                        if (exU1Pre >= 0 || exU1Post >= 0) {
+                          const inP = exU1Pre >= 0;
+                          const ui = inP ? exU1Pre : exU1Post;
+                          const exU = inP ? base1Pre[ui] : base1Post[ui];
+                          if (exU.cells.length + 1 > getRepairDailyCap(grade, uSubj)) continue;
+                          u1Blk = { subjNorm: uSubj, cells: [...exU.cells, uCell], teachers: Array.from(new Set([...exU.teachers, ...getCellTeachersFast(uCell)])) };
+                          if (inP) { u1PreList = base1Pre.filter((_, idx) => idx !== ui); forcePreU1 = true; }
+                          else { u1PostList = base1Post.filter((_, idx) => idx !== ui); forcePostU1 = true; }
+                        } else {
+                          const hardD1 = grade <= 3 ? 5 : 6;
+                          const dSet1 = new Set([...base1Pre, ...base1Post].map((b) => normalizeDistinctSubjectGroup(b.subjNorm)).filter((x) => x !== 'PN' && !isKlinikAnchorCode(x)));
+                          dSet1.add(normalizeDistinctSubjectGroup(targetCode));
+                          dSet1.add(normalizeDistinctSubjectGroup(uSubj));
+                          if (dSet1.size > hardD1) continue;
+                          u1Blk = { subjNorm: uSubj, cells: [uCell], teachers: getCellTeachersFast(uCell) };
+                        }
+
+                        const d1Layouts: Array<{ pre: Array<TimetableCell | null>; post: Array<TimetableCell | null> }> = [];
+                        for (const mInPre of p1InPre === x1InPre ? [p1InPre, !p1InPre] : [true, false]) {
+                          if (d1Layouts.length >= 4) break;
+                          for (const uInPre of forcePreU1 ? [true] : forcePostU1 ? [false] : [true, false]) {
+                            const nPre = [...u1PreList, ...(mInPre ? [mergedG] : []), ...(uInPre ? [u1Blk] : [])];
+                            const nPost = [...u1PostList, ...(!mInPre ? [mergedG] : []), ...(!uInPre ? [u1Blk] : [])];
+                            const preLenSum = nPre.reduce((acc, b) => acc + b.cells.length, 0);
+                            const postLenSum = nPost.reduce((acc, b) => acc + b.cells.length, 0);
+                            const freePre = pre1Info.fixedMask.filter((f) => !f).length;
+                            const freePost = post1Info.fixedMask.filter((f) => !f).length;
+                            if (preLenSum !== freePre || postLenSum !== freePost) continue;
+                            const sPre = new Set(nPre.map((b) => b.subjNorm));
+                            if (nPost.some((b) => sPre.has(b.subjNorm))) continue;
+                            const pPls = findHalfPlacements1F(grade, d1, pre1Slots, pre1Info.fixedMask, pre1Info.origCells, nPre, enforceZeroClash, 2);
+                            if (pPls.length === 0) continue;
+                            const qPls = findHalfPlacements1F(grade, d1, post1Slots, post1Info.fixedMask, post1Info.origCells, nPost, enforceZeroClash, 2);
+                            for (const pp of pPls) {
+                              for (const qp of qPls) {
+                                d1Layouts.push({ pre: pp, post: qp });
+                                if (d1Layouts.length >= 4) break;
+                              }
+                              if (d1Layouts.length >= 4) break;
+                            }
+                            if (d1Layouts.length >= 4) break;
+                          }
+                        }
+                        if (d1Layouts.length === 0) continue;
+
+                        const b1G = getDayLayoutBreakdown(grade, d1);
+                        const b2G = getDayLayoutBreakdown(grade, d2);
+                        const bAG = getDayLayoutBreakdown(grade, dA);
+                        const coordsG = [
+                          ...reg1.map((s) => ({ grade, day: d1, slot: s })),
+                          ...reg2.map((s) => ({ grade, day: d2, slot: s })),
+                          ...regA.map((s) => ({ grade, day: dA, slot: s })),
+                        ];
+                        const beforeLocG = sumLocalClashes(coordsG);
+                        const affG = Array.from(
+                          new Set([
+                            ...pre1Info.blocks.flatMap((x) => x.teachers),
+                            ...post1Info.blocks.flatMap((x) => x.teachers),
+                            ...pre2Info.blocks.flatMap((x) => x.teachers),
+                            ...post2Info.blocks.flatMap((x) => x.teachers),
+                            ...preAInfo.blocks.flatMap((x) => x.teachers),
+                            ...postAInfo.blocks.flatMap((x) => x.teachers),
+                          ])
+                        );
+                        const snapG = captureTeacherSafetySnap(affG, [d1, d2, dA]);
+
+                        for (const l1 of d1Layouts) {
+                          if (consolidated) break;
+                          pre1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = l1.pre[k]; });
+                          post1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = l1.post[k]; });
+                          for (const l2 of d2Layouts) {
+                            if (consolidated) break;
+                            pre2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = l2.pre[k]; });
+                            post2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = l2.post[k]; });
+                            for (const lA of dALayouts) {
+                              preASlots.forEach((s, k) => { grid[grade][dA][s.slotId] = lA.pre[k]; });
+                              postASlots.forEach((s, k) => { grid[grade][dA][s.slotId] = lA.post[k]; });
+                              if (
+                                isDayLayoutNonWorsening(
+                                  [b1G, b2G, bAG],
+                                  [getDayLayoutBreakdown(grade, d1), getDayLayoutBreakdown(grade, d2), getDayLayoutBreakdown(grade, dA)]
+                                ) &&
+                                getPjPkPenaltyForGrade(grid, grade) <= beforePj &&
+                                sumLocalClashes(coordsG) <= beforeLocG &&
+                                isStreak6OrOver8Safe(affG, [d1, d2, dA], snapG.over8, snapG.streak6, snapG.excess)
+                              ) {
+                                fixedCount++;
+                                consolidated = true;
+                                break;
+                              }
+                            }
+                            if (!consolidated) {
+                              preASlots.forEach((s, k) => { grid[grade][dA][s.slotId] = preAInfo.origCells[k]; });
+                              postASlots.forEach((s, k) => { grid[grade][dA][s.slotId] = postAInfo.origCells[k]; });
+                            }
+                          }
+                          if (!consolidated) {
+                            pre2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = pre2Info.origCells[k]; });
+                            post2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = post2Info.origCells[k]; });
+                          }
+                        }
+                        if (!consolidated) {
+                          pre1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = pre1Info.origCells[k]; });
+                          post1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = post1Info.origCells[k]; });
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          // Pass 1F-R3: 3-Day 1-Period Resize/Move Ring (dMerge(-X1,+p2) <- dGive(-p2,+Y1) <- dBridge(-Y1,+X1))
+          if (!consolidated && Date.now() - phase1FStart <= budgetMs) {
+            let opsR3 = 0;
+            for (const allowMovePjR3 of [false, true]) {
+              if (consolidated || opsR3 >= 420 || Date.now() - phase1FStart > budgetMs) break;
+              for (let a = 0; a < singleDays.length && !consolidated; a++) {
+                const p1 = singleDays[a];
+                const d1 = p1.day;
+                const reg1 = getRegSlotsCached(grade, d1);
+                const pre1Slots = reg1.filter((s) => s.endMinutes <= 585);
+                const post1Slots = reg1.filter((s) => s.endMinutes > 585);
+                const pre1Info = extractHalfFor1F(grade, d1, pre1Slots, allowMovePjR3);
+                const post1Info = extractHalfFor1F(grade, d1, post1Slots, allowMovePjR3);
+                if (pre1Info.blocks.length > 5 || post1Info.blocks.length > 5) continue;
+
+                const p1PreIdx = pre1Info.blocks.findIndex((blk) => blk.subjNorm === targetCode && blk.cells.length === 1);
+                const p1PostIdx = post1Info.blocks.findIndex((blk) => blk.subjNorm === targetCode && blk.cells.length === 1);
+                const p1InPre = p1PreIdx >= 0;
+                const p1Idx = p1InPre ? p1PreIdx : p1PostIdx;
+                if (p1Idx < 0) continue;
+
+                const xCandsR3 = [
+                  ...pre1Info.blocks.map((blk, idx) => ({ isPre: true, idx, blk })),
+                  ...post1Info.blocks.map((blk, idx) => ({ isPre: false, idx, blk })),
+                ].filter(
+                  (it) =>
+                    it.blk.subjNorm !== targetCode &&
+                    it.blk.subjNorm !== 'PN' &&
+                    it.blk.subjNorm !== 'PJ' &&
+                    it.blk.subjNorm !== 'PM/PAI' &&
+                    !(it.blk.cells.length === 2 && PAIR_CONSOLIDATE_CODES.includes(it.blk.subjNorm as any))
+                );
+
+                for (let b = 0; b < singleDays.length && !consolidated; b++) {
+                  if (b === a) continue;
+                  const p2 = singleDays[b];
+                  const d2 = p2.day;
+                  const reg2 = getRegSlotsCached(grade, d2);
+                  const pre2Slots = reg2.filter((s) => s.endMinutes <= 585);
+                  const post2Slots = reg2.filter((s) => s.endMinutes > 585);
+                  const pre2Info = extractHalfFor1F(grade, d2, pre2Slots, allowMovePjR3);
+                  const post2Info = extractHalfFor1F(grade, d2, post2Slots, allowMovePjR3);
+                  if (pre2Info.blocks.length > 5 || post2Info.blocks.length > 5) continue;
+
+                  const p2PreIdx = pre2Info.blocks.findIndex((blk) => blk.subjNorm === targetCode && blk.cells.length === 1);
+                  const p2PostIdx = post2Info.blocks.findIndex((blk) => blk.subjNorm === targetCode && blk.cells.length === 1);
+                  const p2InPre = p2PreIdx >= 0;
+                  const p2Idx = p2InPre ? p2PreIdx : p2PostIdx;
+                  if (p2Idx < 0) continue;
+
+                  for (const xItem of xCandsR3) {
+                    if (consolidated || opsR3 >= 420 || Date.now() - phase1FStart > budgetMs) break;
+                    const subjX = xItem.blk.subjNorm;
+                    const xCell = xItem.blk.cells[xItem.blk.cells.length - 1];
+                    // d1 loses xCell and replaces p1 with mergedTarget(2)
+                    const mergedR3: PairBlock1F = {
+                      subjNorm: targetCode,
+                      cells: [p1.cell, p2.cell],
+                      teachers: Array.from(new Set([...getCellTeachersFast(p1.cell), ...getCellTeachersFast(p2.cell)])),
+                    };
+                    const xRemCells = xItem.blk.cells.slice(0, xItem.blk.cells.length - 1);
+                    const xShrunk: PairBlock1F | null =
+                      xRemCells.length > 0
+                        ? { subjNorm: subjX, cells: xRemCells, teachers: Array.from(new Set(xRemCells.flatMap((c) => getCellTeachersFast(c)))) }
+                        : null;
+                    const base1PreR3 = pre1Info.blocks
+                      .filter((_, idx) => !(p1InPre && idx === p1Idx))
+                      .map((blk, idx) => (xItem.isPre && idx === xItem.idx ? xShrunk : blk))
+                      .filter((blk): blk is PairBlock1F => Boolean(blk));
+                    const base1PostR3 = post1Info.blocks
+                      .filter((_, idx) => !(!p1InPre && idx === p1Idx))
+                      .map((blk, idx) => (!xItem.isPre && idx === xItem.idx ? xShrunk : blk))
+                      .filter((blk): blk is PairBlock1F => Boolean(blk));
+
+                    let d1R3Layouts: Array<{ pre: Array<TimetableCell | null>; post: Array<TimetableCell | null> }> = [];
+                    if (p1InPre === xItem.isPre || xShrunk !== null) {
+                      d1R3Layouts = buildDayLayouts1F(
+                        grade, d1, base1PreR3, base1PostR3, pre1Slots, post1Slots, pre1Info, post1Info,
+                        mergedR3, p1InPre, !p1InPre, enforceZeroClash
+                      );
+                    } else {
+                      const pool1 = p1InPre ? base1PreR3 : base1PostR3;
+                      for (let si = 0; si < pool1.length && d1R3Layouts.length < 3; si++) {
+                        if (pool1[si].cells.length !== 1 || pool1[si].subjNorm === 'PJ') continue;
+                        const sh = pool1[si];
+                        const nPre = p1InPre ? [...base1PreR3.filter((_, k) => k !== si), mergedR3] : [...base1PreR3, sh];
+                        const nPost = p1InPre ? [...base1PostR3, sh] : [...base1PostR3.filter((_, k) => k !== si), mergedR3];
+                        const sP = new Set(nPre.map((z) => z.subjNorm));
+                        if (nPost.some((z) => sP.has(z.subjNorm))) continue;
+                        const pp = findHalfPlacements1F(grade, d1, pre1Slots, pre1Info.fixedMask, pre1Info.origCells, nPre, enforceZeroClash, 2);
+                        if (pp.length === 0) continue;
+                        const qp = findHalfPlacements1F(grade, d1, post1Slots, post1Info.fixedMask, post1Info.origCells, nPost, enforceZeroClash, 2);
+                        for (const pPr of pp) {
+                          for (const pPo of qp) {
+                            d1R3Layouts.push({ pre: pPr, post: pPo });
+                            if (d1R3Layouts.length >= 3) break;
+                          }
+                          if (d1R3Layouts.length >= 3) break;
+                        }
+                      }
+                    }
+                    if (d1R3Layouts.length === 0) continue;
+
+                    for (const d3 of DAYS_OF_WEEK) {
+                      if (consolidated || opsR3 >= 420 || d3 === d1 || d3 === d2) continue;
+                      const reg3 = getRegSlotsCached(grade, d3);
+                      if (subjX === 'PK' && !reg3.some((s) => (grid[grade]?.[d3]?.[s.slotId]?.subjectCode || '').trim().toUpperCase() === 'PJ')) {
+                        continue;
+                      }
+                      const pre3Slots = reg3.filter((s) => s.endMinutes <= 585);
+                      const post3Slots = reg3.filter((s) => s.endMinutes > 585);
+                      const pre3Info = extractHalfFor1F(grade, d3, pre3Slots, allowMovePjR3);
+                      const post3Info = extractHalfFor1F(grade, d3, post3Slots, allowMovePjR3);
+                      if (pre3Info.blocks.length > 5 || post3Info.blocks.length > 5) continue;
+
+                      const yCandsR3 = [
+                        ...pre3Info.blocks.map((blk, idx) => ({ isPre: true, idx, blk })),
+                        ...post3Info.blocks.map((blk, idx) => ({ isPre: false, idx, blk })),
+                      ].filter(
+                        (it) =>
+                          it.blk.subjNorm !== targetCode &&
+                          it.blk.subjNorm !== subjX &&
+                          it.blk.subjNorm !== 'PN' &&
+                          it.blk.subjNorm !== 'PJ' &&
+                          it.blk.subjNorm !== 'PM/PAI' &&
+                          !(it.blk.cells.length === 2 && PAIR_CONSOLIDATE_CODES.includes(it.blk.subjNorm as any)) &&
+                          (it.blk.subjNorm !== 'PK' ||
+                            reg2.some((s) => (grid[grade]?.[d2]?.[s.slotId]?.subjectCode || '').trim().toUpperCase() === 'PJ'))
+                      );
+
+                      for (const yItem of yCandsR3) {
+                        if (consolidated || ++opsR3 > 420 || Date.now() - phase1FStart > budgetMs) break;
+                        const subjY = yItem.blk.subjNorm;
+                        const yCell = yItem.blk.cells[yItem.blk.cells.length - 1];
+                        const d2R3Layouts = buildDayDeltaLayouts1F(
+                          d2, pre2Slots, post2Slots, pre2Info, post2Info, p2InPre, p2Idx, yCell, subjY
+                        );
+                        if (d2R3Layouts.length === 0) continue;
+                        const d3R3Layouts = buildDayDeltaLayouts1F(
+                          d3, pre3Slots, post3Slots, pre3Info, post3Info, yItem.isPre, yItem.idx, xCell, subjX
+                        );
+                        if (d3R3Layouts.length === 0) continue;
+
+                        const b1R3 = getDayLayoutBreakdown(grade, d1);
+                        const b2R3 = getDayLayoutBreakdown(grade, d2);
+                        const b3R3 = getDayLayoutBreakdown(grade, d3);
+                        const coordsR3 = [
+                          ...reg1.map((s) => ({ grade, day: d1, slot: s })),
+                          ...reg2.map((s) => ({ grade, day: d2, slot: s })),
+                          ...reg3.map((s) => ({ grade, day: d3, slot: s })),
+                        ];
+                        const beforeLocR3 = sumLocalClashes(coordsR3);
+                        const affR3 = Array.from(
+                          new Set([
+                            ...pre1Info.blocks.flatMap((x) => x.teachers),
+                            ...post1Info.blocks.flatMap((x) => x.teachers),
+                            ...pre2Info.blocks.flatMap((x) => x.teachers),
+                            ...post2Info.blocks.flatMap((x) => x.teachers),
+                            ...pre3Info.blocks.flatMap((x) => x.teachers),
+                            ...post3Info.blocks.flatMap((x) => x.teachers),
+                          ])
+                        );
+                        const snapR3 = captureTeacherSafetySnap(affR3, [d1, d2, d3]);
+
+                        for (const l1 of d1R3Layouts) {
+                          if (consolidated) break;
+                          pre1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = l1.pre[k]; });
+                          post1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = l1.post[k]; });
+                          for (const l2 of d2R3Layouts) {
+                            if (consolidated) break;
+                            pre2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = l2.pre[k]; });
+                            post2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = l2.post[k]; });
+                            for (const l3 of d3R3Layouts) {
+                              pre3Slots.forEach((s, k) => { grid[grade][d3][s.slotId] = l3.pre[k]; });
+                              post3Slots.forEach((s, k) => { grid[grade][d3][s.slotId] = l3.post[k]; });
+                              if (
+                                isDayLayoutNonWorsening(
+                                  [b1R3, b2R3, b3R3],
+                                  [getDayLayoutBreakdown(grade, d1), getDayLayoutBreakdown(grade, d2), getDayLayoutBreakdown(grade, d3)]
+                                ) &&
+                                getPjPkPenaltyForGrade(grid, grade) <= beforePj &&
+                                sumLocalClashes(coordsR3) <= beforeLocR3 &&
+                                isStreak6OrOver8Safe(affR3, [d1, d2, d3], snapR3.over8, snapR3.streak6, snapR3.excess)
+                              ) {
+                                fixedCount++;
+                                consolidated = true;
+                                break;
+                              }
+                            }
+                            if (!consolidated) {
+                              pre3Slots.forEach((s, k) => { grid[grade][d3][s.slotId] = pre3Info.origCells[k]; });
+                              post3Slots.forEach((s, k) => { grid[grade][d3][s.slotId] = post3Info.origCells[k]; });
+                            }
+                          }
+                          if (!consolidated) {
+                            pre2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = pre2Info.origCells[k]; });
+                            post2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = post2Info.origCells[k]; });
+                          }
+                        }
+                        if (!consolidated) {
+                          pre1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = pre1Info.origCells[k]; });
+                          post1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = post1Info.origCells[k]; });
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          // Helper compaction: if a fragmented pair remains on this grade, merge fragmented SN/BI/BC [1]+[1/2] -> [2]/[3]
+          // so stray 1-period islands of SN/BI/BC stop hogging 2p slots needed by PSV/RBT/SEJ/MT!
+          if (!consolidated && Date.now() - phase1FStart <= budgetMs) {
+            for (const hCode of ['SN', 'BI', 'BC'] as const) {
+              if (consolidated || Date.now() - phase1FStart > budgetMs) break;
+              const hCap = getRepairDailyCap(grade, hCode);
+              if (hCap < 2) continue;
+              const hSingleDays: Array<{ day: DayOfWeek; cell: TimetableCell }> = [];
+              const hGrowDays: Array<{ day: DayOfWeek; len: number; cell: TimetableCell }> = [];
+              for (const d of DAYS_OF_WEEK) {
+                const cells = getRegSlotsCached(grade, d)
+                  .map((s) => grid[grade]?.[d]?.[s.slotId])
+                  .filter((c): c is TimetableCell => Boolean(c && !c.isLocked && (c.subjectCode || '').trim().toUpperCase() === hCode));
+                if (cells.length === 1) hSingleDays.push({ day: d, cell: cells[0] });
+                if (cells.length >= 1 && cells.length < hCap) hGrowDays.push({ day: d, len: cells.length, cell: cells[0] });
+              }
+              if (hSingleDays.length === 0 || hGrowDays.length < 2) continue;
+              for (const hs of hSingleDays) {
+                if (consolidated) break;
+                const d1 = hs.day;
+                const reg1 = getRegSlotsCached(grade, d1);
+                const pre1Slots = reg1.filter((s) => s.endMinutes <= 585);
+                const post1Slots = reg1.filter((s) => s.endMinutes > 585);
+                const pre1Info = extractHalfFor1F(grade, d1, pre1Slots, false);
+                const post1Info = extractHalfFor1F(grade, d1, post1Slots, false);
+                if (pre1Info.blocks.length > 5 || post1Info.blocks.length > 5) continue;
+                const h1Pre = pre1Info.blocks.findIndex((b) => b.subjNorm === hCode && b.cells.length === 1);
+                const h1Post = post1Info.blocks.findIndex((b) => b.subjNorm === hCode && b.cells.length === 1);
+                const h1InPre = h1Pre >= 0;
+                const h1Idx = h1InPre ? h1Pre : h1Post;
+                if (h1Idx < 0) continue;
+
+                for (const hg of hGrowDays) {
+                  if (consolidated || hg.day === d1) continue;
+                  const d2 = hg.day;
+                  const reg2 = getRegSlotsCached(grade, d2);
+                  const pre2Slots = reg2.filter((s) => s.endMinutes <= 585);
+                  const post2Slots = reg2.filter((s) => s.endMinutes > 585);
+                  const pre2Info = extractHalfFor1F(grade, d2, pre2Slots, false);
+                  const post2Info = extractHalfFor1F(grade, d2, post2Slots, false);
+                  if (pre2Info.blocks.length > 5 || post2Info.blocks.length > 5) continue;
+                  const qPool = [
+                    ...pre2Info.blocks.map((blk, idx) => ({ isPre: true, idx, blk })),
+                    ...post2Info.blocks.map((blk, idx) => ({ isPre: false, idx, blk })),
+                  ].filter(
+                    (it) =>
+                      it.blk.cells.length === 1 &&
+                      it.blk.subjNorm !== hCode &&
+                      it.blk.subjNorm !== 'PN' &&
+                      it.blk.subjNorm !== 'PJ' &&
+                      it.blk.subjNorm !== 'PM/PAI' &&
+                      (it.blk.subjNorm !== 'PK' ||
+                        reg1.some((s) => (grid[grade]?.[d1]?.[s.slotId]?.subjectCode || '').trim().toUpperCase() === 'PJ'))
+                  );
+                  for (const qH of qPool) {
+                    if (consolidated) break;
+                    const qCell = qH.blk.cells[0];
+                    const l1H = buildDayDeltaLayouts1F(d1, pre1Slots, post1Slots, pre1Info, post1Info, h1InPre, h1Idx, qCell, qH.blk.subjNorm);
+                    if (l1H.length === 0) continue;
+                    const l2H = buildDayDeltaLayouts1F(d2, pre2Slots, post2Slots, pre2Info, post2Info, qH.isPre, qH.idx, hs.cell, hCode);
+                    if (l2H.length === 0) continue;
+                    const b1H = getDayLayoutBreakdown(grade, d1);
+                    const b2H = getDayLayoutBreakdown(grade, d2);
+                    const coordsH = [
+                      ...reg1.map((s) => ({ grade, day: d1, slot: s })),
+                      ...reg2.map((s) => ({ grade, day: d2, slot: s })),
+                    ];
+                    const beforeLocH = sumLocalClashes(coordsH);
+                    const affH = Array.from(new Set([
+                      ...pre1Info.blocks.flatMap((x) => x.teachers),
+                      ...post1Info.blocks.flatMap((x) => x.teachers),
+                      ...pre2Info.blocks.flatMap((x) => x.teachers),
+                      ...post2Info.blocks.flatMap((x) => x.teachers),
+                    ]));
+                    const snapH = captureTeacherSafetySnap(affH, [d1, d2]);
+                    for (const l1 of l1H) {
+                      if (consolidated) break;
+                      pre1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = l1.pre[k]; });
+                      post1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = l1.post[k]; });
+                      for (const l2 of l2H) {
+                        pre2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = l2.pre[k]; });
+                        post2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = l2.post[k]; });
+                        if (
+                          isDayLayoutNonWorsening([b1H, b2H], [getDayLayoutBreakdown(grade, d1), getDayLayoutBreakdown(grade, d2)]) &&
+                          getPjPkPenaltyForGrade(grid, grade) <= beforePj &&
+                          sumLocalClashes(coordsH) <= beforeLocH &&
+                          isStreak6OrOver8Safe(affH, [d1, d2], snapH.over8, snapH.streak6, snapH.excess)
+                        ) {
+                          fixedCount++;
+                          consolidated = true;
+                          break;
+                        }
+                      }
+                      if (!consolidated) {
+                        pre2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = pre2Info.origCells[k]; });
+                        post2Slots.forEach((s, k) => { grid[grade][d2][s.slotId] = post2Info.origCells[k]; });
+                      }
+                    }
+                    if (!consolidated) {
+                      pre1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = pre1Info.origCells[k]; });
+                      post1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = post1Info.origCells[k]; });
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      if (!consolidated) break;
+    }
+  };
+
+  consolidateTwoPeriodPairSubjects(650);
+
+  // Post-1E Cleanup: Re-run full Phase 1C layout repair (including Tiers 3 & 4B) if 1D/1E/1F left any layout/cap split
   runPhase1CLayoutRepair(500, 12);
 
   // Phase 2: Fast Consecutive Streak & Daily Over-8 Elimination (preserves 0 clashes, 0 empty, PJ rules, PM/PAI 2p blocks & clean layout)
-  const phase2Start = Date.now();
   const PHASE2_BUDGET_MS = 1050;
 
   const isTeacherConflictingAtSlot = (
@@ -10012,6 +12912,8 @@ export function repairScheduleViolations(
     return false;
   };
 
+  const runPhase2StreakAndBalanceRepair = (budgetCapMs?: number) => {
+  const phase2Start = Date.now();
   for (let pass = 0; pass < 36; pass++) {
     const curVal = validateTimetable(grid, academicYear, normalizedPemCode);
     const curAud = auditScheduleWorkload(grid, [], academicYear, normalizedPemCode);
@@ -10022,13 +12924,16 @@ export function repairScheduleViolations(
     ).length;
     const hasMandatoryIssues =
       only6PlusMode || hasConsec5Only || curAud.teachersExceedingOver7Limit > 0 || heavyBalanceViolations > 0;
-    const effectivePhase2Budget = only6PlusMode
-      ? 2400
-      : hasConsec5Only
-        ? 2800
-        : heavyBalanceViolations > 0
-          ? 2000
-          : PHASE2_BUDGET_MS;
+    const effectivePhase2Budget = Math.min(
+      budgetCapMs ?? 999999,
+      only6PlusMode
+        ? 2400
+        : hasConsec5Only
+          ? 2800
+          : heavyBalanceViolations > 0
+            ? 2000
+            : PHASE2_BUDGET_MS
+    );
     if (Date.now() - phase2Start > effectivePhase2Budget) break;
     if (
       curVal.consecutive5PlusCount === 0 &&
@@ -10577,7 +13482,19 @@ export function repairScheduleViolations(
           if (out.length >= maxOut) return;
           while (pos < halfSlots.length && (fixedMask[pos] || cur[pos] !== null)) pos++;
           if (pos >= halfSlots.length) {
-            out.push([...cur]);
+            let contigOk = true;
+            const seenPos = new Map<string, number>();
+            for (let k = 0; k < cur.length; k++) {
+              const sc = cur[k] ? normSubj2B(cur[k]!.subjectCode) : '';
+              if (!sc || sc === 'PN') continue;
+              const prev = seenPos.get(sc);
+              if (prev !== undefined && prev !== k - 1) {
+                contigOk = false;
+                break;
+              }
+              seenPos.set(sc, k);
+            }
+            if (contigOk) out.push([...cur]);
             return;
           }
           for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
@@ -10986,8 +13903,8 @@ export function repairScheduleViolations(
               (item) =>
                 (item.blk.cells.length >= 1 && item.blk.cells.length <= 3) &&
                 item.blk.subjNorm !== 'PJ' &&
-                item.blk.subjNorm !== 'PK' &&
                 item.blk.subjNorm !== 'PN' &&
+                (item.blk.subjNorm !== 'PK' || ((only6PlusMode || hasConsec5Only) && item.blk.cells.length === 1)) &&
                 (item.blk.subjNorm !== 'PM/PAI' || item.blk.cells.length >= 2) &&
                 item.blk.teachers.some((t) => flaggedTeacherDays.has(`${t}_${d1}`))
             );
@@ -11045,6 +13962,10 @@ export function repairScheduleViolations(
                             ((only6PlusMode || hasConsec5Only) &&
                               it.blk.cells.length === 2 &&
                               it.blk.subjNorm !== 'PM/PAI' &&
+                              it.blk.subjNorm !== 'PSV' &&
+                              it.blk.subjNorm !== 'RBT' &&
+                              it.blk.subjNorm !== 'SEJ' &&
+                              it.blk.subjNorm !== 'MT' &&
                               it.blk.subjNorm !== 'BI' &&
                               it.blk.subjNorm !== 'SN' &&
                               it.blk.subjNorm !== 'AM'))
@@ -11245,6 +14166,12 @@ export function repairScheduleViolations(
                   continue;
                 }
 
+                const d1HasPj = reg1.some(
+                  (s) => (grid[grade]?.[d1]?.[s.slotId]?.subjectCode || '').trim().toUpperCase() === 'PJ'
+                );
+                const d2HasPj = reg2.some(
+                  (s) => (grid[grade]?.[d2]?.[s.slotId]?.subjectCode || '').trim().toUpperCase() === 'PJ'
+                );
                 const d2Cands: Array<{ isPre: boolean; idx: number; blk: MovableBlock2B }> = [
                   ...pre2Info.blocks.map((blk, idx) => ({ isPre: true, idx, blk })),
                   ...post2Info.blocks.map((blk, idx) => ({ isPre: false, idx, blk })),
@@ -11252,8 +14179,9 @@ export function repairScheduleViolations(
                   (item) =>
                     item.blk.cells.length === bLen &&
                     item.blk.subjNorm !== 'PJ' &&
-                    item.blk.subjNorm !== 'PK' &&
                     item.blk.subjNorm !== 'PN' &&
+                    (c1Item.blk.subjNorm !== 'PK' || d2HasPj) &&
+                    (item.blk.subjNorm !== 'PK' || ((only6PlusMode || hasConsec5Only) && d1HasPj)) &&
                     (item.blk.subjNorm !== 'PM/PAI' || item.blk.cells.length >= 2) &&
                     !d1SubjAll.has(item.blk.subjNorm)
                 );
@@ -11313,6 +14241,10 @@ export function repairScheduleViolations(
                       return acc + pen2B(s1.pre) + pen2B(s1.post) + pen2B(s2.pre) + pen2B(s2.post) + calcLoadPenalty(t, 0, d1, 0, d2);
                     }, 0);
 
+                    const before2CBreak = [
+                      getDayLayoutBreakdown(grade, d1),
+                      getDayLayoutBreakdown(grade, d2),
+                    ];
                     for (const l1 of layouts1) {
                       if (improved) break;
                       pre1Slots.forEach((s, k) => { grid[grade][d1][s.slotId] = l1.pre[k]; });
@@ -11325,7 +14257,19 @@ export function repairScheduleViolations(
                           ...reg1.map((s) => ({ grade, day: d1, slot: s })),
                           ...reg2.map((s) => ({ grade, day: d2, slot: s })),
                         ];
-                        if (sumLocalClashes(coords2C) === 0 && getPjPkPenaltyForGrade(grid, grade) <= beforePj2C) {
+                        if (
+                          sumLocalClashes(coords2C) === 0 &&
+                          getPjPkPenaltyForGrade(grid, grade) <= beforePj2C &&
+                          (() => {
+                            const a1 = getDayLayoutBreakdown(grade, d1);
+                            const a2 = getDayLayoutBreakdown(grade, d2);
+                            return (
+                              a1.dailyCapExcess + a2.dailyCapExcess <= before2CBreak[0].dailyCapExcess + before2CBreak[1].dailyCapExcess &&
+                              a1.crossRecess + a2.crossRecess <= before2CBreak[0].crossRecess + before2CBreak[1].crossRecess &&
+                              a1.nonContig + a2.nonContig <= before2CBreak[0].nonContig + before2CBreak[1].nonContig
+                            );
+                          })()
+                        ) {
                           const after2CScore = aff2C.reduce((acc, t) => {
                             const s1 = getTeacherHalfDayStreaks(t, d1);
                             const s2 = getTeacherHalfDayStreaks(t, d2);
@@ -11409,6 +14353,10 @@ export function repairScheduleViolations(
                         return acc + pen2B(s1.pre) + pen2B(s1.post) + pen2B(s2.pre) + pen2B(s2.post) + calcLoadPenalty(t, 0, d1, 0, d2);
                       }, 0);
 
+                      const beforeRel2CBreak = [
+                        getDayLayoutBreakdown(grade, d1),
+                        getDayLayoutBreakdown(grade, d2),
+                      ];
                       for (const lBlk of blkRelLayouts) {
                         if (improved) break;
                         blkPreSlots.forEach((s, k) => { grid[grade][blkDay][s.slotId] = lBlk.pre[k]; });
@@ -11451,7 +14399,16 @@ export function repairScheduleViolations(
                               if (
                                 sumLocalClashes(coordsRel) === 0 &&
                                 getPjPkPenaltyForGrade(grid, grade) <= beforePj2C &&
-                                getPjPkPenaltyForGrade(grid, og) <= beforePjOg2C
+                                getPjPkPenaltyForGrade(grid, og) <= beforePjOg2C &&
+                                (() => {
+                                  const a1 = getDayLayoutBreakdown(grade, d1);
+                                  const a2 = getDayLayoutBreakdown(grade, d2);
+                                  return (
+                                    a1.dailyCapExcess + a2.dailyCapExcess <= beforeRel2CBreak[0].dailyCapExcess + beforeRel2CBreak[1].dailyCapExcess &&
+                                    a1.crossRecess + a2.crossRecess <= beforeRel2CBreak[0].crossRecess + beforeRel2CBreak[1].crossRecess &&
+                                    a1.nonContig + a2.nonContig <= beforeRel2CBreak[0].nonContig + beforeRel2CBreak[1].nonContig
+                                  );
+                                })()
                               ) {
                                 const afterRelScore = affRel.reduce((acc, t) => {
                                   const s1 = getTeacherHalfDayStreaks(t, d1);
@@ -11496,21 +14453,29 @@ export function repairScheduleViolations(
       const u = (raw || '').trim().toUpperCase();
       return u === 'PM/PAI' || u === 'PM' || u === 'PAI';
     };
+    const isProtectedTwoPeriodCode = (raw: string | undefined): boolean => {
+      const u = (raw || '').trim().toUpperCase();
+      return u === 'PM/PAI' || u === 'PM' || u === 'PAI' || u === 'PSV' || u === 'RBT' || u === 'SEJ' || u === 'MT';
+    };
     const isBreakingTwoPeriodPmPai = (
       g: number,
       d: DayOfWeek,
       cell: TimetableCell | null | undefined,
       targetDay?: DayOfWeek
     ): boolean => {
-      if (!cell || !isPmPaiCode(cell.subjectCode)) return false;
+      if (!cell || !isProtectedTwoPeriodCode(cell.subjectCode)) return false;
+      const targetSc = (cell.subjectCode || '').trim().toUpperCase();
+      const isPm = isPmPaiCode(targetSc);
       let cnt = 0;
       for (const rs of getRegSlotsCached(g, d)) {
-        if (isPmPaiCode(grid[g]?.[d]?.[rs.slotId]?.subjectCode)) cnt++;
+        const rsc = (grid[g]?.[d]?.[rs.slotId]?.subjectCode || '').trim().toUpperCase();
+        if (isPm ? isPmPaiCode(rsc) : rsc === targetSc) cnt++;
       }
       if (targetDay && targetDay !== d && cnt === 3) {
         let targetCnt = 0;
         for (const rs of getRegSlotsCached(g, targetDay)) {
-          if (isPmPaiCode(grid[g]?.[targetDay]?.[rs.slotId]?.subjectCode)) targetCnt++;
+          const rsc = (grid[g]?.[targetDay]?.[rs.slotId]?.subjectCode || '').trim().toUpperCase();
+          if (isPm ? isPmPaiCode(rsc) : rsc === targetSc) targetCnt++;
         }
         if (targetCnt === 2) return false;
       }
@@ -12674,22 +15639,82 @@ export function repairScheduleViolations(
 
     if (!improved) break;
   }
+  };
+  runPhase2StreakAndBalanceRepair();
 
-  // Post-P2 safety cleanup: fix any residual Rentas Rehat first, then safely clean DISTINCT_CAP/DAILY_CAP without hurting heavy teacher balance or consec-5 streaks
+  // Post-P2 pair consolidation + safety cleanup:
+  // Run strictly guarded against creating new streak5 or worsening balance first;
+  // only fall back to unguarded + quick Phase 2 cleanup if any fragmented pair remains.
+  if (auditScheduleWorkload(grid, [], academicYear, normalizedPemCode).fragmentedSubjectViolations > 0) {
+    postP2StrictTeacherGuard = true;
+    try {
+      consolidateTwoPeriodPairSubjects(650);
+    } finally {
+      postP2StrictTeacherGuard = false;
+    }
+    if (auditScheduleWorkload(grid, [], academicYear, normalizedPemCode).fragmentedSubjectViolations > 0) {
+      consolidateTwoPeriodPairSubjects(450);
+    }
+  }
   const postP2Viols = getSameDaySubjectViolationsFast(grid, academicYear);
+  let ranPostP2Layout = false;
   if (postP2Viols.some((v) => v.kind === 'CROSS_RECESS' || v.kind === 'NON_CONTIG')) {
-    runPhase1CLayoutRepair(450, 12);
+    postP2StrictTeacherGuard = true;
+    try {
+      runPhase1CLayoutRepair(450, 12);
+      ranPostP2Layout = true;
+    } finally {
+      postP2StrictTeacherGuard = false;
+    }
   }
   if (
     getSameDaySubjectViolationsFast(grid, academicYear).some(
-      (v) => v.kind === 'CROSS_RECESS' || v.kind === 'DISTINCT_CAP' || v.kind === 'DAILY_CAP'
+      (v) => v.kind === 'CROSS_RECESS' || v.kind === 'NON_CONTIG' || v.kind === 'DISTINCT_CAP' || v.kind === 'DAILY_CAP'
     )
   ) {
     postP2StrictTeacherGuard = true;
     try {
       runPhase1CLayoutRepair(550, 14);
+      ranPostP2Layout = true;
     } finally {
       postP2StrictTeacherGuard = false;
+    }
+  }
+  if (ranPostP2Layout && auditScheduleWorkload(grid, [], academicYear, normalizedPemCode).fragmentedSubjectViolations > 0) {
+    postP2StrictTeacherGuard = true;
+    try {
+      consolidateTwoPeriodPairSubjects(400);
+    } finally {
+      postP2StrictTeacherGuard = false;
+    }
+    if (
+      getSameDaySubjectViolationsFast(grid, academicYear).some(
+        (v) => v.kind === 'CROSS_RECESS' || v.kind === 'NON_CONTIG' || v.kind === 'DISTINCT_CAP' || v.kind === 'DAILY_CAP'
+      )
+    ) {
+      postP2StrictTeacherGuard = true;
+      try {
+        runPhase1CLayoutRepair(350, 10);
+      } finally {
+        postP2StrictTeacherGuard = false;
+      }
+    }
+  }
+  const postP2Val = validateTimetable(grid, academicYear, normalizedPemCode);
+  const postP2Aud = auditScheduleWorkload(grid, [], academicYear, normalizedPemCode);
+  if (
+    postP2Val.consecutive5PlusCount > 0 ||
+    postP2Aud.teachersOver8 > 0 ||
+    postP2Aud.teachersExceedingOver7Limit > 0
+  ) {
+    runPhase2StreakAndBalanceRepair(650);
+    if (auditScheduleWorkload(grid, [], academicYear, normalizedPemCode).fragmentedSubjectViolations > 0) {
+      postP2StrictTeacherGuard = true;
+      try {
+        consolidateTwoPeriodPairSubjects(350);
+      } finally {
+        postP2StrictTeacherGuard = false;
+      }
     }
   }
   // Only re-pair T1 Mon-Thu W5 or Fri PKAR if missing/empty/GPI or has a clash (never overwrite clash-free teachers)
@@ -12816,6 +15841,7 @@ export function generateAutoSchedule(
       Math.round(totalBalDeficit * 22_000_000) -
       unevenHeavyViolations * 12_000_000 -
       cand.audit.pjSlotViolations * 20_000_000 -
+      cand.audit.fragmentedSubjectViolations * 15_000_000 -
       cand.audit.pkNotSameDayAsPjViolations * 10_000_000 +
       (cand.audit.consecutive5OnlyViolations === 0
         ? 10_000_000
@@ -12831,6 +15857,7 @@ export function generateAutoSchedule(
       cand.audit.teachersExceedingOver7Limit === 0 &&
       cand.audit.pmPaiBlockViolations === 0 &&
       cand.audit.pmPaiFragmentedDays === 0 &&
+      cand.audit.fragmentedSubjectViolations === 0 &&
       cand.audit.crossRecessViolations === 0 &&
       cand.audit.nonContiguousSameDayViolations === 0 &&
       cand.audit.subjectDailyPeriodCapViolations === 0 &&
@@ -12893,6 +15920,7 @@ export function generateAutoSchedule(
       sameDay0 ||
       fiveFrag0 ||
       aud0.pmPaiFragmentedDays > 0 ||
+      aud0.fragmentedSubjectViolations > 0 ||
       aud0.tahap1Over5Days > 0 ||
       aud0.tahap2SubjectCapViolations > 0 ||
       aud0.subjectDailyPeriodCapViolations > 0 ||
@@ -12925,6 +15953,7 @@ export function generateAutoSchedule(
       finalAud.teachersExceedingOver7Limit === 0 &&
       finalAud.pmPaiCrossRecessCount === 0 &&
       finalAud.pmPaiBlockViolations === 0 &&
+      finalAud.fragmentedSubjectViolations === 0 &&
       finalAud.tahap1Over5Days === 0 &&
       finalAud.tahap2SubjectCapViolations === 0 &&
       finalAud.subjectDailyPeriodCapViolations === 0 &&
@@ -12950,7 +15979,7 @@ export function generateAutoSchedule(
       finalAud.pmPaiBlockViolations * 1_500_000 -
       Math.round(finalBalDeficit * 4_500_000) -
       finalUnevenCount * 2_500_000 -
-      finalAud.fragmentedSubjectViolations * 500_000;
+      finalAud.fragmentedSubjectViolations * 3_000_000;
     return {
       grid: gridOut,
       clashes: valOut.clashes,
@@ -13273,10 +16302,18 @@ export function smartAutoRepairSchedule(params: {
                 if ((prevCell.subjectCode || '').toUpperCase() === 'TASMIK' && prevCell.teacherCode?.trim()) {
                   if (!genGrid[grade]) genGrid[grade] = {} as any;
                   if (!genGrid[grade][day]) genGrid[grade][day] = {};
+                  const clonedTasmik: TimetableCell = JSON.parse(JSON.stringify(prevCell));
+                  if (!clonedTasmik.customTime) clonedTasmik.customTime = '14:00-15:00';
+                  if (
+                    clonedTasmik.customTime === '14:00-15:00' &&
+                    (!clonedTasmik.periodLength || clonedTasmik.periodLength < 2)
+                  ) {
+                    clonedTasmik.periodLength = 2;
+                  }
                   if (slotId === 'TASMIK') {
-                    genGrid[grade][day]['TASMIK'] = JSON.parse(JSON.stringify(prevCell));
+                    genGrid[grade][day]['TASMIK'] = clonedTasmik;
                   } else if (!genGrid[grade][day]['TASMIK']?.teacherCode?.trim()) {
-                    genGrid[grade][day]['TASMIK'] = JSON.parse(JSON.stringify(prevCell));
+                    genGrid[grade][day]['TASMIK'] = clonedTasmik;
                   }
                 }
               });

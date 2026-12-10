@@ -563,7 +563,7 @@ export function buildLampiranBTeacherSheet(
     ws.mergeCells(curRow, 1, curRow, totalCols);
     const tasmikNote = ws.getCell(curRow, 1);
     tasmikNote.value = `SLOT KHAS TASMIK (ISNIN–KHAMIS 14:00–15:00): ${bundle.tasmikSessions
-      .map((ts) => `${ts.day} (${ts.time}) Tahun ${ts.grade}`)
+      .map((ts) => `${ts.day} (${ts.time}) Tahun ${ts.grade} [${ts.periodLength}w · ${Math.round(ts.periodLength * 30)}m]`)
       .join(' | ')}`;
     tasmikNote.font = { bold: true, size: 9, color: { argb: 'FF065F46' } };
     tasmikNote.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFECFDF5' } };

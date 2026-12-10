@@ -278,9 +278,9 @@ export const LampiranAPrintableSheet: React.FC<LampiranAPrintableSheetProps> = (
                                     <span className="text-[8px] font-bold text-purple-700">(Co)</span>
                                   )}
                                 </div>
-                                {slot.slotId === 'TASMIK' && (
+                                {(slot.slotId === 'TASMIK' || cell.subjectCode?.toUpperCase() === 'TASMIK') && (
                                   <div className="text-[7px] font-bold text-emerald-700 leading-tight">
-                                    {cell.customTime || '14:00-15:00'}
+                                    {cell.customTime || '14:00-15:00'} ({cell.customTime === '14:00-14:30' || cell.customTime === '14:30-15:00' ? '30m' : '60m'})
                                   </div>
                                 )}
                                 {cell.subjectCode !== 'PN' && (() => {

@@ -569,6 +569,11 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
       editTeacherParts.length > 1 &&
       (editUpper === 'AM' || editUpper === 'PM/PAI' || editUpper === 'PM' || editUpper === 'PAI');
 
+    const resolvedCustomTime = isTasmik ? (editCustomTime || '14:00-15:00') : '';
+    const resolvedPeriodLength = isTasmik
+      ? (resolvedCustomTime === '14:00-14:30' || resolvedCustomTime === '14:30-15:00' ? 1 : 2)
+      : 1;
+
     const newCell: TimetableCell | null = editSubjectCode
       ? {
           subjectId: matchedRow?.id || editSubjectCode.toLowerCase(),
@@ -583,10 +588,10 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                 isCoTeaching: editUpper === 'AM',
               }
             : {}),
-          periodLength: 1,
+          periodLength: resolvedPeriodLength,
           isPemulihan: false,
           ...(isYear1W5KlinikPkar ? { isAutoPKAR: true, isLocked: true } : {}),
-          ...(isTasmik && editCustomTime ? { customTime: editCustomTime } : {}),
+          ...(isTasmik ? { customTime: resolvedCustomTime } : {}),
           isManualSlot: isTasmik,
         }
       : null;
@@ -750,6 +755,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
       if (!newGrid[targetGrade]) newGrid[targetGrade] = {} as any;
       if (!newGrid[targetGrade][targetDay]) newGrid[targetGrade][targetDay] = {};
 
+      const isCardTasmik = targetSlotId === 'TASMIK' || cardUpper === 'TASMIK';
       newGrid[targetGrade][targetDay][targetSlotId] = {
         subjectId: card.subjectId,
         subjectCode: card.subjectCode,
@@ -757,11 +763,12 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
         teacherCode: card.teacherCode,
         ...(card.secondaryTeacherCode ? { secondaryTeacherCode: card.secondaryTeacherCode } : {}),
         ...(card.isCoTeaching ? { isCoTeaching: true } : {}),
-        periodLength: targetSlotId === 'MEMBACA' ? 0 : 1,
+        periodLength: targetSlotId === 'MEMBACA' ? 0 : isCardTasmik ? 2 : 1,
+        ...(isCardTasmik ? { customTime: '14:00-15:00' } : {}),
         isManualSlot:
           targetSlotId === 'TASMIK' ||
           targetSlotId === 'MEMBACA' ||
-          card.subjectCode.toUpperCase() === 'TASMIK',
+          cardUpper === 'TASMIK',
       };
 
       autoPairPKARInGrid(newGrid, academicYear, matrixData);
@@ -2051,6 +2058,11 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                                             {teacherNameOnly}
                                           </div>
                                         )}
+                                        {(targetSlotId === 'TASMIK' || cell.subjectCode?.toUpperCase() === 'TASMIK') && cell.teacherCode?.trim() && (
+                                          <div className="text-[8px] font-bold text-emerald-300 leading-tight">
+                                            {cell.customTime || '14:00-15:00'} ({cell.customTime === '14:00-14:30' || cell.customTime === '14:30-15:00' ? '30m' : '60m'})
+                                          </div>
+                                        )}
                                       </div>
                                     )}
                                     {(isCrossRecessCell || isConsecutiveFiveFatigue) && (
@@ -2353,6 +2365,11 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                                       {teacherNameOnly}
                                     </div>
                                   )}
+                                  {(slot.slotId === 'TASMIK' || cell.subjectCode?.toUpperCase() === 'TASMIK') && cell.teacherCode?.trim() && (
+                                    <div className="text-[8px] font-bold text-emerald-300 leading-tight">
+                                      {cell.customTime || '14:00-15:00'} ({cell.customTime === '14:00-14:30' || cell.customTime === '14:30-15:00' ? '30m' : '60m'})
+                                    </div>
+                                  )}
                                 </div>
                               )}
                               {(isCrossRecessCell || isConsecutiveFiveFatigue) && (
@@ -2464,7 +2481,11 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                   </p>
                   <div className="flex flex-wrap items-center gap-1.5 pt-1">
                     <span className="text-[10px] font-bold text-emerald-200 uppercase mr-1">Masa:</span>
-                    {['14:00-15:00', '14:00-14:30', '14:30-15:00'].map((preset) => (
+                    {[
+                      { preset: '14:00-15:00', label: '14:00-15:00 (60 Minit · 2w)' },
+                      { preset: '14:00-14:30', label: '14:00-14:30 (30 Minit · 1w)' },
+                      { preset: '14:30-15:00', label: '14:30-15:00 (30 Minit · 1w)' },
+                    ].map(({ preset, label }) => (
                       <button
                         key={preset}
                         type="button"
@@ -2475,7 +2496,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                             : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-emerald-500'
                         }`}
                       >
-                        {preset}
+                        {label}
                       </button>
                     ))}
                   </div>

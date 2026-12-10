@@ -419,7 +419,7 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
                 key={`tasmik_${ts.day}_${ts.grade}_${idx}`}
                 className="px-2 py-0.5 rounded bg-white border border-emerald-400 text-[9px] font-bold text-black"
               >
-                {ts.day} ({ts.time}) — Tahun {ts.grade} ({ts.periodLength}w)
+                {ts.day} ({ts.time}) — Tahun {ts.grade} ({ts.periodLength}w · {Math.round(ts.periodLength * 30)}m)
               </span>
             ))}
           </div>

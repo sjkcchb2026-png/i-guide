@@ -798,12 +798,15 @@ function parseTimetableCellContent(
     SUBJECT_FULL_NAMES[subjectToken] ||
     (colSlotKey === 'W11' && subjectToken === 'KLINIK' ? 'WAKTU 11 KLINIK (12:40-13:10)' : subjectToken);
 
+  const isTasmikImport =
+    colSlotKey === 'TASMIK' || subjectToken === 'TASMIK' || subjectToken === 'TAS';
   return {
     subjectId: matchedMatrixRow?.id || subjectToken.toLowerCase(),
     subjectCode: subjectToken,
     subjectName,
     teacherCode: subjectToken === 'PN' ? '' : resolvedTeacherCode,
-    periodLength: colSlotKey === 'MEMBACA' ? 0 : 1,
+    periodLength: colSlotKey === 'MEMBACA' ? 0 : isTasmikImport ? 2 : 1,
+    ...(isTasmikImport ? { customTime: '14:00-15:00' } : {}),
   };
 }
 

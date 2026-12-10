@@ -938,21 +938,22 @@ export function buildTeacherOptionAMatrix(
           ? (cell.pemulihanPeriodLength ?? cell.periodLength ?? 1)
           : (cell.periodLength ?? 1);
 
-        // Handle Tasmik (Mon–Thu 14:00–15:00 post-school slot)
+        // Handle Tasmik (Mon–Thu 14:00–15:00 post-school slot = 60 mins / 2 waktu by default)
         if (gs.slotId === 'TASMIK' || subjCode === 'TASMIK') {
+          const tasmikLen = resolveEffectiveTasmikLength(cell, gs);
           const slotTime = cell.customTime || `${gs.startTime}-${gs.endTime}`;
           const tasmikKey = `${day}_${gs.startMinutes}_${subjCode}`;
           if (!extraTasmikRecordedToday.has(tasmikKey)) {
             extraTasmikRecordedToday.add(tasmikKey);
-            daily[day] += len;
+            daily[day] += tasmikLen;
           }
           taughtGrades.add(grade);
-          recordAnalysis('TASMIK', 'PROGRAM TASMIK', grade, `Tahun ${grade}`, len);
+          recordAnalysis('TASMIK', 'PROGRAM TASMIK', grade, `Tahun ${grade}`, tasmikLen);
           tasmikSessions.push({
             day,
             grade,
             time: slotTime,
-            periodLength: len,
+            periodLength: tasmikLen,
           });
 
           const matchedCol = OPTION_A_COLUMNS.find(
@@ -964,7 +965,7 @@ export function buildTeacherOptionAMatrix(
               subjectCode: 'TASMIK',
               subjectName: 'PROGRAM TASMIK',
               time: slotTime,
-              periodLength: len,
+              periodLength: tasmikLen,
               isTasmik: true,
             };
           }
@@ -1056,6 +1057,32 @@ export interface ClassLampiranABundle {
   analysisRows: LampiranAAnalysisRow[];
   totalWaktu: number;
   totalMinit: number;
+}
+
+export function resolveEffectiveTasmikLength(
+  cell: TimetableCell | null | undefined,
+  slot?: { slotId?: string; startMinutes?: number; endMinutes?: number }
+): number {
+  const rawCustom = (cell?.customTime || '').trim();
+  const m = rawCustom.match(/^(\d{1,2}):(\d{2})\s*[-–]\s*(\d{1,2}):(\d{2})$/);
+  if (m) {
+    const startM = Number(m[1]) * 60 + Number(m[2]);
+    const endM = Number(m[3]) * 60 + Number(m[4]);
+    if (endM > startM) {
+      return Math.round(((endM - startM) / 30) * 10) / 10;
+    }
+  }
+  if (cell?.periodLength !== undefined && cell.periodLength >= 2) {
+    return cell.periodLength;
+  }
+  if (
+    slot?.slotId === 'TASMIK' ||
+    (slot?.startMinutes === 840 && slot?.endMinutes === 900) ||
+    (!slot && (cell?.subjectCode || '').trim().toUpperCase() === 'TASMIK')
+  ) {
+    return 2;
+  }
+  return cell?.periodLength ?? 1;
 }
 
 function resolveTeacherDisplayAndName(
@@ -1157,7 +1184,10 @@ export function buildClassLampiranAAnalysis(
       }
 
       const tCode = sCode === 'PN' ? '' : (cell.teacherCode || '').trim();
-      const len = cell.periodLength ?? 1;
+      const len =
+        s.slotId === 'TASMIK' || sCode === 'TASMIK'
+          ? resolveEffectiveTasmikLength(cell, s)
+          : (cell.periodLength ?? 1);
       const key = `${sCode}__${tCode}`;
       const resolvedSubjName = getSubjectFullName(sCode, cell.subjectName);
 
