@@ -589,11 +589,11 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
     let nextItems: MySGJawatankuasaItem[] = [];
 
     if (mode === 'REPLACE_ALL') {
-      // Full batch overwrite using all 79 imported JR & JK catalog items + teacher assignments matched from file
-      nextItems = normalizeMySGItemsJKAhli(importParseResult.jrItems);
+      // Full batch overwrite using imported JR & JK catalog items, while ensuring canonical single-subject Panitia & structural slots remain intact
+      nextItems = mergeMySGCatalogWithSaved(importParseResult.jrItems);
     } else {
       // Kemas Kini Katalog Sahaja: Update JR/JK catalog structure while preserving existing teacher & AJK appointments
-      // NEVER match by kodMySG alone because multiple positions share JR13/PR08, JR16/PR01, JR12!
+      // NEVER match by kodMySG alone because multiple positions share JR13/PR08, JR16/PR01, JR12, PM01!
       const existingById = new Map<string, MySGJawatankuasaItem>();
       const existingByComposite = new Map<string, MySGJawatankuasaItem>();
       const existingGroupAhliByInduk = new Map<string, MySGAhliItem[]>();
@@ -630,7 +630,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
         };
       });
 
-      nextItems = normalizeMySGItemsJKAhli(merged);
+      nextItems = mergeMySGCatalogWithSaved(merged);
     }
 
     onItemsChange(nextItems);
@@ -1651,7 +1651,8 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
               </thead>
               <tbody className="divide-y divide-slate-100 font-semibold text-slate-800">
                 {filteredJrItems.map((item, idx) => {
-                  const itemId = getMySGItemId(item, idx);
+                  const actualIdx = items.indexOf(item);
+                  const itemId = getMySGItemId(item, actualIdx >= 0 ? actualIdx : idx);
                   const isEditing = editingJrId === itemId && editDraft !== null;
                   const bebanBadge =
                     item.tahapBeban === 'BERAT'

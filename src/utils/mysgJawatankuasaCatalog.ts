@@ -26,6 +26,7 @@ export interface MySGJawatankuasaItem {
   assignedTeacherName?: string;
   ahliList?: MySGAhliItem[];
   customDueDate?: string;
+  isOptionalSlot?: boolean;
 }
 
 export function getMySGItemId(
@@ -83,7 +84,7 @@ export const MYSG_OPR_KOAKADEMIK_OPTIONS: MySGKoakademikOption[] = [
 ];
 
 export const MYSG_DEFAULT_CATALOG: MySGJawatankuasaItem[] = [
-  // ======================== 1. PENTADBIRAN (22 ITEMS — STD 1 & 2) ========================
+  // ======================== 1. PENTADBIRAN (28 ITEMS — STD 1 & 2) ========================
   {
     id: 'PENTADBIRAN_1_Setiausaha Pengurusan & Minit Mesyuarat Guru',
     kodMySG: 'JR01 [SU PENGURUSAN]',
@@ -133,29 +134,101 @@ export const MYSG_DEFAULT_CATALOG: MySGJawatankuasaItem[] = [
     deskripsiTugas: 'Mengemas kini data EMIS, e-Operasi, MOEIS dan idMe serta menyediakan laporan statistik rasmi sekolah.',
   },
   {
-    id: 'PENTADBIRAN_5_Pegawai Aset Alih Kerajaan (JKPAK)',
+    id: 'PENTADBIRAN_ASET_1_Pegawai Aset',
     kodMySG: 'JR04 [PEGAWAI ASET]',
     pillar: 'PENTADBIRAN',
     jawatankuasaInduk: 'JK Pengurusan Aset Alih Kerajaan (JKPAK)',
-    jawatanRasmi: 'Pegawai Aset Alih Kerajaan (JKPAK)',
+    jawatanRasmi: 'Pegawai Aset',
     tahapBeban: 'SEDERHANA',
     mataBeban: 2,
     skpmBucket: 'Std 1 & 2',
-    skpmStandardRef: 'SKPM Standard 2.2.1 — Pengurusan Aset Alih & Tak Alih',
-    deskripsiTugas: 'Merekod pendaftaran KEW.PA, menyelaras pemeriksaan tahunan aset dan menyediakan laporan sukuan JKPAK.',
+    skpmStandardRef: 'SKPM Standard 2.2.1 — Pengurusan Aset Alih & Tak Alih (JKPAK)',
+    deskripsiTugas: 'Menyelaras pengurusan aset alih dan stor kerajaan sekolah, mesyuarat JKPAK serta penyediaan laporan sukuan dan tahunan KEW.PA.',
   },
   {
-    id: 'PENTADBIRAN_6_Pegawai Pemeriksa & Lembaga Pelupusan Aset',
-    kodMySG: 'JR04 [PEGAWAI ASET]',
+    id: 'PENTADBIRAN_ASET_2_Pembantu Pegawai Aset',
+    kodMySG: 'JR04 [PEMBANTU PEGAWAI ASET]',
     pillar: 'PENTADBIRAN',
     jawatankuasaInduk: 'JK Pengurusan Aset Alih Kerajaan (JKPAK)',
-    jawatanRasmi: 'Pegawai Pemeriksa & Lembaga Pelupusan Aset',
+    jawatanRasmi: 'Pembantu Pegawai Aset',
     tahapBeban: 'RINGAN',
     mataBeban: 1,
     skpmBucket: 'Std 1 & 2',
-    skpmStandardRef: 'SKPM Standard 2.2.1 — Pemeriksaan & Pelupusan Aset',
-    deskripsiTugas: 'Melaksanakan pemeriksaan fizikal harta modal/aset bernilai rendah dan menyediakan syor pelupusan KEW.PA.',
+    skpmStandardRef: 'SKPM Standard 2.2.1 — Sokongan Pengurusan Aset Alih',
+    deskripsiTugas: 'Membantu Pegawai Aset mengemas kini rekod daftar aset, fail KEW.PA, pelabelan nombor siri pendaftaran dan dokumentasi JKPAK.',
   },
+  {
+    id: 'PENTADBIRAN_ASET_8_Pegawai Stor',
+    kodMySG: 'JR04 [PEGAWAI STOR]',
+    pillar: 'PENTADBIRAN',
+    jawatankuasaInduk: 'JK Pengurusan Aset Alih Kerajaan (JKPAK)',
+    jawatanRasmi: 'Pegawai Stor',
+    tahapBeban: 'RINGAN',
+    mataBeban: 1,
+    skpmBucket: 'Std 1 & 2',
+    skpmStandardRef: 'SKPM Standard 2.2.1 — Pengurusan Stor Kerajaan Sekolah',
+    deskripsiTugas: 'Mengurus penerimaan, penyimpanan, pengeluaran dan rekod daftar stok stor sekolah mengikut Tatacara Pengurusan Stor Kerajaan (TPS / KEW.PS).',
+  },
+  {
+    id: 'PENTADBIRAN_ASET_4_Pegawai Pemverifikasi Stor',
+    kodMySG: 'JR04 [PEMVERIFIKASI STOR]',
+    pillar: 'PENTADBIRAN',
+    jawatankuasaInduk: 'JK Pengurusan Aset Alih Kerajaan (JKPAK)',
+    jawatanRasmi: 'Pegawai Pemverifikasi Stor',
+    tahapBeban: 'RINGAN',
+    mataBeban: 1,
+    skpmBucket: 'Std 1 & 2',
+    skpmStandardRef: 'SKPM Standard 2.2.1 — Verifikasi Stor Kerajaan',
+    deskripsiTugas: 'Melaksanakan pengiraan dan verifikasi stok stor sekolah mengikut Tatacara Pengurusan Stor Kerajaan (TPS / KEW.PS).',
+  },
+  ...[1, 2].map((slot): MySGJawatankuasaItem => ({
+    id: `PENTADBIRAN_ASET_3_${slot}_Lembaga Pemeriksa Pelupusan ${slot}`,
+    kodMySG: 'JR04 [LEMBAGA PEMERIKSA PELUPUSAN]',
+    pillar: 'PENTADBIRAN',
+    jawatankuasaInduk: 'JK Pengurusan Aset Alih Kerajaan (JKPAK)',
+    jawatanRasmi: `Lembaga Pemeriksa Pelupusan ${slot}`,
+    tahapBeban: 'RINGAN',
+    mataBeban: 1,
+    skpmBucket: 'Std 1 & 2',
+    skpmStandardRef: 'SKPM Standard 2.2.1 — Pemeriksaan & Pelupusan Aset Alih',
+    deskripsiTugas: 'Memeriksa aset alih yang dicadangkan untuk dilupuskan, menilai keadaan fizikal dan mengemukakan syor pelupusan menerusi KEW.PA-21.',
+  })),
+  ...[1, 2].map((slot): MySGJawatankuasaItem => ({
+    id: `PENTADBIRAN_ASET_5_${slot}_Pegawai Pendaftar ${slot}`,
+    kodMySG: 'JR04 [PEGAWAI PENDAFTAR]',
+    pillar: 'PENTADBIRAN',
+    jawatankuasaInduk: 'JK Pengurusan Aset Alih Kerajaan (JKPAK)',
+    jawatanRasmi: `Pegawai Pendaftar ${slot}`,
+    tahapBeban: 'RINGAN',
+    mataBeban: 1,
+    skpmBucket: 'Std 1 & 2',
+    skpmStandardRef: 'SKPM Standard 2.2.1 — Pendaftaran Harta Modal & Aset Bernilai Rendah',
+    deskripsiTugas: 'Mendaftarkan aset alih yang diterima ke dalam daftar KEW.PA-3 / KEW.PA-4 serta memastikan pelabelan hak milik kerajaan lengkap.',
+  })),
+  ...[1, 2].map((slot): MySGJawatankuasaItem => ({
+    id: `PENTADBIRAN_ASET_6_${slot}_Pegawai Penerima ${slot}`,
+    kodMySG: 'JR04 [PEGAWAI PENERIMA]',
+    pillar: 'PENTADBIRAN',
+    jawatankuasaInduk: 'JK Pengurusan Aset Alih Kerajaan (JKPAK)',
+    jawatanRasmi: `Pegawai Penerima ${slot}`,
+    tahapBeban: 'RINGAN',
+    mataBeban: 1,
+    skpmBucket: 'Std 1 & 2',
+    skpmStandardRef: 'SKPM Standard 2.2.1 — Penerimaan & Pengesahan Aset',
+    deskripsiTugas: 'Menerima, menyemak kuantiti serta kualiti fizikal bekalan/aset daripada pembekal berdasarkan pesanan rasmi dan melengkapkan KEW.PA-1.',
+  })),
+  ...[1, 2].map((slot): MySGJawatankuasaItem => ({
+    id: `PENTADBIRAN_ASET_7_${slot}_Pegawai Pemeriksa ${slot}`,
+    kodMySG: 'JR04 [PEGAWAI PEMERIKSA]',
+    pillar: 'PENTADBIRAN',
+    jawatankuasaInduk: 'JK Pengurusan Aset Alih Kerajaan (JKPAK)',
+    jawatanRasmi: `Pegawai Pemeriksa ${slot}`,
+    tahapBeban: 'RINGAN',
+    mataBeban: 1,
+    skpmBucket: 'Std 1 & 2',
+    skpmStandardRef: 'SKPM Standard 2.2.1 — Pemeriksaan Tahunan Aset Alih',
+    deskripsiTugas: 'Melaksanakan pemeriksaan fizikal tahunan ke atas Harta Modal dan Aset Alih Bernilai Rendah serta menyediakan laporan KEW.PA-11 & KEW.PA-12.',
+  })),
   {
     id: 'PENTADBIRAN_7_Penyelaras Latihan Dalam Perkhidmatan (LDP / SPLKPM)',
     kodMySG: 'JR05 [PENYELARAS LDP / SPLKPM]',
@@ -314,15 +387,63 @@ export const MYSG_DEFAULT_CATALOG: MySGJawatankuasaItem[] = [
   },
   {
     id: 'PENTADBIRAN_20_Penyelaras Siaraya (PA System) & Peralatan Audio Visual',
-    kodMySG: 'JR16 [PENYELARAS MAJLIS & PROTOKOL]',
+    kodMySG: 'JR16 [PENYELARAS SIARAYA & PA]',
     pillar: 'PENTADBIRAN',
     jawatankuasaInduk: 'JK Majlis Rasmi, Protokol & Perhimpunan Mingguan',
     jawatanRasmi: 'Penyelaras Siaraya (PA System) & Peralatan Audio Visual',
     tahapBeban: 'RINGAN',
     mataBeban: 1,
     skpmBucket: 'Std 1 & 2',
-    skpmStandardRef: 'SKPM Standard 2.4.1 — Pengurusan Peralatan Siaraya',
-    deskripsiTugas: 'Mengurus dan menyelenggara sistem audio/PA semasa perhimpunan mingguan dan majlis rasmi sekolah.',
+    skpmStandardRef: 'SKPM Standard 2.4.1 — Pengurusan Peralatan Siaraya & Audio Visual',
+    deskripsiTugas: 'Mengurus, memasang dan menyelenggara sistem audio / PA System serta peralatan audio visual bagi perhimpunan mingguan dan majlis rasmi sekolah.',
+  },
+  {
+    id: 'PENTADBIRAN_23_Penyelaras Fotografi & Media Sosial Sekolah',
+    kodMySG: 'JR12 [FOTOGRAFI & MEDIA SOSIAL]',
+    pillar: 'PENTADBIRAN',
+    jawatankuasaInduk: 'JK Dokumentasi, OPR & Penerbitan Sekolah',
+    jawatanRasmi: 'Penyelaras Fotografi & Media Sosial Sekolah',
+    tahapBeban: 'RINGAN',
+    mataBeban: 1,
+    skpmBucket: 'Std 1 & 2',
+    skpmStandardRef: 'SKPM Standard 2.4.1 & 2.7.1 — Fotografi Dokumentasi & Media Rasmi Sekolah',
+    deskripsiTugas: 'Mengambil gambar dokumentasi aktiviti serta majlis sekolah dan mengemas kini hebahan media rasmi sekolah.',
+  },
+  {
+    id: 'PENTADBIRAN_24_Penyelaras Perpustakaan',
+    kodMySG: 'JR19 [PENYELARAS PERPUSTAKAAN]',
+    pillar: 'PENTADBIRAN',
+    jawatankuasaInduk: 'JK Pengurusan Sekolah (Pengurusan Bilik Khas / PSS)',
+    jawatanRasmi: 'Penyelaras Perpustakaan',
+    tahapBeban: 'RINGAN',
+    mataBeban: 1,
+    skpmBucket: 'Std 1 & 2',
+    skpmStandardRef: 'SKPM Standard 2.4.1 & 2.5.1 — Pengurusan Bilik Khas & Perpustakaan Sekolah',
+    deskripsiTugas: 'Mengurus ketenteraman ruang perpustakaan, pengkatalogan & penyusunan rak buku, rekod pinjaman/pemulangan, jadual tugas pengawas perpustakaan serta keceriaan perpustakaan.',
+  },
+  {
+    id: 'PENTADBIRAN_25_Setiausaha Dialog Prestasi',
+    kodMySG: 'JR01 [DIALOG PRESTASI]',
+    pillar: 'PENTADBIRAN',
+    jawatankuasaInduk: 'JK Pengurusan Sekolah',
+    jawatanRasmi: 'Setiausaha Dialog Prestasi',
+    tahapBeban: 'SEDERHANA',
+    mataBeban: 2,
+    skpmBucket: 'Std 1 & 2',
+    skpmStandardRef: 'SKPM Standard 1.1.2 & 2.1.1 — Pengurusan Dialog Prestasi Sekolah',
+    deskripsiTugas: 'Menyelaras panggilan, agenda pembentangan data intervensi, minit dan tindakan susulan Dialog Prestasi peringkat sekolah.',
+  },
+  {
+    id: 'PENTADBIRAN_26_Pembantu Prasekolah (PPM)',
+    kodMySG: 'JR20 [PEMBANTU PRASEKOLAH]',
+    pillar: 'PENTADBIRAN',
+    jawatankuasaInduk: 'JK Pengurusan Prasekolah',
+    jawatanRasmi: 'Pembantu Prasekolah (PPM)',
+    tahapBeban: 'SEDERHANA',
+    mataBeban: 2,
+    skpmBucket: 'Std 1 & 2',
+    skpmStandardRef: 'SKPM Standard 2.1.1 & 2.5.1 — Pengurusan Operasi & Kebajikan Prasekolah',
+    deskripsiTugas: 'Membantu guru prasekolah dalam penyediaan bahan PdPc, pengurusan makan minum, kebersihan bilik darjah dan keselamatan murid prasekolah.',
   },
   {
     id: 'PENTADBIRAN_21_Pengerusi / Setiausaha Kelab Kebajikan Guru & Staf (KKGS)',
@@ -459,28 +580,16 @@ export const MYSG_DEFAULT_CATALOG: MySGJawatankuasaItem[] = [
     deskripsiTugas: 'Mengurus ujian diagnostik, pengajaran pemulihan khas Bahasa Melayu & Matematik serta pelaporan data pemulihan.',
   },
   {
-    id: 'KURIKULUM_10_Guru Perpustakaan dan Media (GPM / Pusat Sumber Sekolah)',
-    kodMySG: 'JK04 [PUSAT SUMBER & NILAM]',
-    pillar: 'KURIKULUM',
-    jawatankuasaInduk: 'JK Pusat Sumber Sekolah (PSS) & NILAM',
-    jawatanRasmi: 'Guru Perpustakaan dan Media (GPM / Pusat Sumber Sekolah)',
-    tahapBeban: 'BERAT',
-    mataBeban: 3,
-    skpmBucket: 'Std 3.1',
-    skpmStandardRef: 'SKPM Standard 2.4.1 — Pengurusan Pusat Sumber Pendidikan',
-    deskripsiTugas: 'Mengurus operasi perpustakaan, automasi buku, pengawas PSS, bahan bantu mengajar dan sudut bacaan.',
-  },
-  {
     id: 'KURIKULUM_11_Penyelaras Program NILAM Sekolah',
     kodMySG: 'JK04 [PUSAT SUMBER & NILAM]',
     pillar: 'KURIKULUM',
-    jawatankuasaInduk: 'JK Pusat Sumber Sekolah (PSS) & NILAM',
+    jawatankuasaInduk: 'JK Pusat Sumber Sekolah & NILAM',
     jawatanRasmi: 'Penyelaras Program NILAM Sekolah',
     tahapBeban: 'SEDERHANA',
     mataBeban: 2,
     skpmBucket: 'Std 3.1',
-    skpmStandardRef: 'SKPM Standard 2.4.1 & 3.1.2.2 — Pembudayaan Galakan Membaca NILAM',
-    deskripsiTugas: 'Memantau perekodan bacaan murid dalam sistem AINS/NILAM serta menganjurkan Kempen Galakan Membaca.',
+    skpmStandardRef: 'SKPM Standard 2.4.1 & 3.1.2.2 — Pembudayaan Galakan Membaca AINS / NILAM',
+    deskripsiTugas: 'Memfokuskan statistik serta pelaporan bacaan AINS / NILAM murid seluruh sekolah dan pelaksanaan aktiviti galakan membaca.',
   },
   {
     id: 'KURIKULUM_12_Penyelaras Komuniti Pembelajaran Profesional (PLC) & PAK21',
@@ -531,16 +640,40 @@ export const MYSG_DEFAULT_CATALOG: MySGJawatankuasaItem[] = [
     deskripsiTugas: 'Menyelaras Fasa Penyesuaian dan Fasa Kesediaan Program Transisi Tahun 1 selama 4 minggu awal persekolahan.',
   },
   {
-    id: 'KURIKULUM_16_Penyelaras Dasar MBMMBI & Highly Immersive Programme (HIP)',
+    id: 'KURIKULUM_16_Penyelaras MBMMBI',
     kodMySG: 'JK01 [KURIKULUM]',
     pillar: 'KURIKULUM',
-    jawatankuasaInduk: 'JK Dasar MBMMBI & HIP Sekolah',
-    jawatanRasmi: 'Penyelaras Dasar MBMMBI & Highly Immersive Programme (HIP)',
+    jawatankuasaInduk: 'JK Dasar MBMMBI & HIP / DLP Sekolah',
+    jawatanRasmi: 'Penyelaras MBMMBI',
     tahapBeban: 'SEDERHANA',
     mataBeban: 2,
     skpmBucket: 'Std 3.1',
-    skpmStandardRef: 'SKPM Standard 3.1.2.1 — Pengukuhan Dwibahasa MBMMBI & HIP',
-    deskripsiTugas: 'Menyelaras aktiviti pengukuhan Bahasa Melayu dan Bahasa Inggeris serta pelaporan skor kendiri HIP.',
+    skpmStandardRef: 'SKPM Standard 3.1.2.1 — Memartabatkan Bahasa Malaysia Memperkukuh Bahasa Inggeris (MBMMBI)',
+    deskripsiTugas: 'Menyelaras program pengukuhan Bahasa Melayu dan Bahasa Inggeris di bawah dasar MBMMBI serta pemantauan impak aktiviti bahasa.',
+  },
+  {
+    id: 'KURIKULUM_16B_Penyelaras Program HIP / DLP',
+    kodMySG: 'JK01 [KURIKULUM]',
+    pillar: 'KURIKULUM',
+    jawatankuasaInduk: 'JK Dasar MBMMBI & HIP / DLP Sekolah',
+    jawatanRasmi: 'Penyelaras Program HIP / DLP',
+    tahapBeban: 'SEDERHANA',
+    mataBeban: 2,
+    skpmBucket: 'Std 3.1',
+    skpmStandardRef: 'SKPM Standard 3.1.2.1 — Highly Immersive Programme (HIP) & Dual Language Programme (DLP)',
+    deskripsiTugas: 'Menyelaras aktiviti persekitaran imersif Bahasa Inggeris (HIP), pelaporan skor kendiri HIP serta sokongan pelaksanaan DLP.',
+  },
+  {
+    id: 'KURIKULUM_16C_Penyelaras TMK / Teknologi Digital',
+    kodMySG: 'JK05 [TMK & DIGITAL]',
+    pillar: 'KURIKULUM',
+    jawatankuasaInduk: 'JK Pengurusan Kurikulum Sekolah (JKS)',
+    jawatanRasmi: 'Penyelaras TMK / Teknologi Digital',
+    tahapBeban: 'SEDERHANA',
+    mataBeban: 2,
+    skpmBucket: 'Std 3.1',
+    skpmStandardRef: 'SKPM Standard 2.4.1 & 3.1.2.2 — Integrasi Teknologi Maklumat & Pendidikan Digital',
+    deskripsiTugas: 'Menyelaras integrasi TMK / Teknologi Digital dalam PdPc merentas kurikulum, literasi digital murid serta pelaporan kompetensi digital.',
   },
   {
     id: 'KURIKULUM_17_Ketua Panitia Bahasa Cina (BC)',
@@ -663,16 +796,28 @@ export const MYSG_DEFAULT_CATALOG: MySGJawatankuasaItem[] = [
     deskripsiTugas: 'Memimpin Panitia Pendidikan Muzik, penyelenggaraan alatan muzik dan persembahan kesenian murid.',
   },
   {
-    id: 'KURIKULUM_27_Ketua Panitia Pendidikan Islam (PAI) & Pendidikan Moral (PM)',
+    id: 'KURIKULUM_27_Ketua Panitia Pendidikan Islam (PAI)',
     kodMySG: 'PM01 [KETUA PANITIA]',
     pillar: 'KURIKULUM',
     jawatankuasaInduk: 'JK Panitia Mata Pelajaran',
-    jawatanRasmi: 'Ketua Panitia Pendidikan Islam (PAI) & Pendidikan Moral (PM)',
+    jawatanRasmi: 'Ketua Panitia Pendidikan Islam (PAI)',
     tahapBeban: 'SEDERHANA',
     mataBeban: 2,
     skpmBucket: 'Std 3.1',
-    skpmStandardRef: 'SKPM Standard 3.1.2.1–3.1.2.4 — Pengurusan Panitia PAI/PM & j-QAF',
-    deskripsiTugas: 'Memimpin Panitia PAI & Pendidikan Moral, pelaksanaan Kem Bestari Solat, Tasmik/e-Pelaporan j-QAF dan penghayatan nilai murni.',
+    skpmStandardRef: 'SKPM Standard 3.1.2.1–3.1.2.4 — Pengurusan Panitia Pendidikan Islam & j-QAF',
+    deskripsiTugas: 'Memimpin Panitia Pendidikan Islam (PAI), pelaksanaan Kem Bestari Solat, Tasmik/e-Pelaporan j-QAF dan penghayatan Adab murid Islam.',
+  },
+  {
+    id: 'KURIKULUM_28_Ketua Panitia Pendidikan Moral (PM)',
+    kodMySG: 'PM01 [KETUA PANITIA]',
+    pillar: 'KURIKULUM',
+    jawatankuasaInduk: 'JK Panitia Mata Pelajaran',
+    jawatanRasmi: 'Ketua Panitia Pendidikan Moral (PM)',
+    tahapBeban: 'SEDERHANA',
+    mataBeban: 2,
+    skpmBucket: 'Std 3.1',
+    skpmStandardRef: 'SKPM Standard 3.1.2.1–3.1.2.4 — Pengurusan Panitia Pendidikan Moral',
+    deskripsiTugas: 'Memimpin Panitia Pendidikan Moral (PM), mesyuarat panitia, penyelarasan DSKP/RPT serta program pemupukan nilai murni murid.',
   },
 
   // ======================== 3. HAL EHWAL MURID (19 ITEMS — STD 3.3) ========================
@@ -699,6 +844,18 @@ export const MYSG_DEFAULT_CATALOG: MySGJawatankuasaItem[] = [
     skpmBucket: 'Std 3.3',
     skpmStandardRef: 'SKPM Standard 3.3.2.1 — Pengurusan Disiplin Murid',
     deskripsiTugas: 'Memantau peraturan disiplin sekolah, perekodan Amalan Baik & salah laku dalam SSDM serta intervensi sahsiah.',
+  },
+  {
+    id: 'HEM_2B_Penyelaras Aduan & Disiplin Murid',
+    kodMySG: 'JK07 [ADUAN & DISIPLIN]',
+    pillar: 'HEM',
+    jawatankuasaInduk: 'JK Lembaga Disiplin & Pengawas Sekolah (SSDM)',
+    jawatanRasmi: 'Penyelaras Aduan & Disiplin Murid',
+    tahapBeban: 'SEDERHANA',
+    mataBeban: 2,
+    skpmBucket: 'Std 3.3',
+    skpmStandardRef: 'SKPM Standard 3.3.2.1 — Pengurusan Aduan & Kes Disiplin Murid',
+    deskripsiTugas: 'Menerima, merekod dan menyelaras siasatan aduan murid/ibu bapa (Peti Aduan / Sistem Aduan Disiplin) serta tindakan susulan bersama Guru Disiplin.',
   },
   {
     id: 'HEM_3_Guru Penyelaras Badan Pengawas Sekolah',
@@ -785,16 +942,40 @@ export const MYSG_DEFAULT_CATALOG: MySGJawatankuasaItem[] = [
     deskripsiTugas: 'Mengurus pesanan buku teks eSPBT, pengagihan/pemulangan buku teks, buku stok dan Bilik Operasi SPBT (BOSS).',
   },
   {
-    id: 'HEM_10_Guru Bimbingan & Penyelaras Amalan Guru Penyayang',
-    kodMySG: 'JK11 [BIMBINGAN & PENYAYANG]',
+    id: 'HEM_10_Guru Bimbingan & Kaunseling',
+    kodMySG: 'JK11 [BIMBINGAN & KAUNSELING]',
     pillar: 'HEM',
     jawatankuasaInduk: 'JK Bimbingan, Kaunseling & Guru Penyayang',
-    jawatanRasmi: 'Guru Bimbingan & Penyelaras Amalan Guru Penyayang',
+    jawatanRasmi: 'Guru Bimbingan & Kaunseling',
     tahapBeban: 'SEDERHANA',
     mataBeban: 2,
     skpmBucket: 'Std 3.3',
     skpmStandardRef: 'SKPM Standard 3.3.6.1 & 3.3.6.2 — Bimbingan & Pentaksiran Psikometrik',
-    deskripsiTugas: 'Melaksanakan sesi bimbingan murid, Pentaksiran Psikometrik (PPsi), Amalan Guru Penyayang dan Ziarah Cakna.',
+    deskripsiTugas: 'Melaksanakan sesi bimbingan individu/kelompok, Pentaksiran Psikometrik (PPsi) serta intervensi kesejahteraan emosi murid.',
+  },
+  {
+    id: 'HEM_10B_Penyelaras Amalan Guru Penyayang',
+    kodMySG: 'JK11 [GURU PENYAYANG]',
+    pillar: 'HEM',
+    jawatankuasaInduk: 'JK Bimbingan, Kaunseling & Guru Penyayang',
+    jawatanRasmi: 'Penyelaras Amalan Guru Penyayang',
+    tahapBeban: 'RINGAN',
+    mataBeban: 1,
+    skpmBucket: 'Std 3.3',
+    skpmStandardRef: 'SKPM Standard 3.3.6.1 — Pelaksanaan Amalan Guru Penyayang & Ziarah Cakna',
+    deskripsiTugas: 'Menyelaras program mengalu-alukan kehadiran murid di pintu pagar, sambutan hari lahir murid, Ziarah Cakna dan budaya sekolah penyayang.',
+  },
+  {
+    id: 'HEM_10C_Penyelaras Program Mentor-Mentee',
+    kodMySG: 'JK11 [MENTOR-MENTEE]',
+    pillar: 'HEM',
+    jawatankuasaInduk: 'JK Bimbingan, Kaunseling & Guru Penyayang',
+    jawatanRasmi: 'Penyelaras Program Mentor-Mentee',
+    tahapBeban: 'RINGAN',
+    mataBeban: 1,
+    skpmBucket: 'Std 3.3',
+    skpmStandardRef: 'SKPM Standard 3.3.6.1 — Pengurusan Program Mentor-Mentee Sekolah',
+    deskripsiTugas: 'Menyusun agihan kumpulan Mentor-Mentee guru-murid, modul perjumpaan bulanan dan perekodan laporan kemajuan sahsiah mentee.',
   },
   {
     id: 'HEM_11_Penyelaras Pendaftaran Murid, APDM / idMe & Kehadiran Murid',
@@ -905,67 +1086,154 @@ export const MYSG_DEFAULT_CATALOG: MySGJawatankuasaItem[] = [
     deskripsiTugas: 'Mengurus kehadiran harian Tahun 6, pelaporan PBD/UASA/PAJSK/PPsi serta permohonan penempatan Tingkatan 1.',
   },
 
-  // ======================== 4. KOKURIKULUM (11 ITEMS — STD 3.2 & STD 5) ========================
+  // ======================== 4. KOKURIKULUM (33 ITEMS — STD 3.2 & STD 5) ========================
   {
-    id: 'KOKURIKULUM_1_Setiausaha Kokurikulum & Penyelaras PAJSK',
+    id: 'KOKURIKULUM_1_Setiausaha Kokurikulum',
     kodMySG: 'JK12 [PENGURUSAN KOKURIKULUM]',
     pillar: 'KOKURIKULUM',
     jawatankuasaInduk: 'JK Pengurusan Kokurikulum & PAJSK',
-    jawatanRasmi: 'Setiausaha Kokurikulum & Penyelaras PAJSK',
+    jawatanRasmi: 'Setiausaha Kokurikulum',
     tahapBeban: 'BERAT',
     mataBeban: 3,
     skpmBucket: 'Std 3.2',
-    skpmStandardRef: 'SKPM Standard 3.2.1.1 & 3.2.7.1 — Ketetapan Kokurikulum & Pentaksiran PAJSK',
-    deskripsiTugas: 'Menyelaras takwim perjumpaan mingguan (12x setahun), mesyuarat JK Kokurikulum dan pengisian markah PAJSK.',
+    skpmStandardRef: 'SKPM Standard 3.2.1.1 — Ketetapan & Pengurusan Kokurikulum Sekolah',
+    deskripsiTugas: 'Menyelaras takwim perjumpaan mingguan (12x setahun), mesyuarat JK Kokurikulum, fail induk unit serta dokumentasi aktiviti kokurikulum.',
   },
   {
-    id: 'KOKURIKULUM_2_Setiausaha Sukan & Penyelaras 1Murid 1Sukan (1M1S)',
+    id: 'KOKURIKULUM_2_Setiausaha Sukan & Stor Sukan',
     kodMySG: 'JK13 [PEMBANGUNAN SUKAN & 1M1S]',
     pillar: 'KOKURIKULUM',
     jawatankuasaInduk: 'JK Pembangunan Sukan Sekolah & 1M1S',
-    jawatanRasmi: 'Setiausaha Sukan & Penyelaras 1Murid 1Sukan (1M1S)',
+    jawatanRasmi: 'Setiausaha Sukan & Stor Sukan',
     tahapBeban: 'BERAT',
     mataBeban: 3,
     skpmBucket: 'Std 3.2',
-    skpmStandardRef: 'SKPM Standard 3.2.4.1 & 3.2.6.1 — Sukan/Permainan & Sukan Untuk Semua',
-    deskripsiTugas: 'Mengurus Kejohanan Olahraga Tahunan, Merentas Desa, latihan Rumah Sukan, 1M1S dan penyertaan MSSR.',
+    skpmStandardRef: 'SKPM Standard 3.2.4.1 & 3.2.6.1 — Pengurusan Sukan Sekolah & Stor Sukan',
+    deskripsiTugas: 'Menyelaras pengurusan sukan sekolah, inventori/keselamatan Stor Sukan, latihan Rumah Sukan, 1M1S dan penyertaan MSSR.',
   },
   {
-    id: 'KOKURIKULUM_3_Penyelaras & Ketua Guru Penasihat Badan Beruniform (Tunas Kadet Remaja Sekolah / Pengakap)',
-    kodMySG: 'PM02 [BADAN BERUNIFORM]',
+    id: 'KOKURIKULUM_15_Penyelaras Data Pentaksiran PAJSK',
+    kodMySG: 'JK12 [DATA PAJSK]',
     pillar: 'KOKURIKULUM',
-    jawatankuasaInduk: 'JK Badan Beruniform Sekolah',
-    jawatanRasmi: 'Penyelaras & Ketua Guru Penasihat Badan Beruniform (Tunas Kadet Remaja Sekolah / Pengakap)',
+    jawatankuasaInduk: 'JK Pengurusan Kokurikulum & PAJSK',
+    jawatanRasmi: 'Penyelaras Data Pentaksiran PAJSK',
     tahapBeban: 'SEDERHANA',
     mataBeban: 2,
+    skpmBucket: 'Std 3.2',
+    skpmStandardRef: 'SKPM Standard 3.2.7.1 — Pengurusan Data Pentaksiran Aktiviti Jasmani, Sukan & Kokurikulum (PAJSK)',
+    deskripsiTugas: 'Menyelaras semakan data kehadiran, pengisian skor PAJSK dalam sistem KPM/idMe dan pengesahan pelaporan tahunan murid.',
+  },
+  {
+    id: 'KOKURIKULUM_3_Guru Penasihat Unit Kokurikulum',
+    kodMySG: 'JK12 [GURU PENASIHAT UNIT]',
+    pillar: 'KOKURIKULUM',
+    jawatankuasaInduk: 'JK Pengurusan Kokurikulum & PAJSK',
+    jawatanRasmi: 'Guru Penasihat Unit Kokurikulum',
+    tahapBeban: 'SEDERHANA',
+    mataBeban: 2,
+    skpmBucket: 'Std 3.2',
+    skpmStandardRef: 'SKPM Standard 3.2.2–3.2.4 — Bimbingan & Pemantauan Unit Kokurikulum',
+    deskripsiTugas: 'Membimbing murid dalam perjumpaan mingguan unit beruniform, kelab/persatuan dan sukan/permainan serta merekod kehadiran.',
+  },
+  {
+    id: 'KOKURIKULUM_4_Penyelaras RIMUP & Lawatan',
+    kodMySG: 'JK12 [RIMUP & LAWATAN]',
+    pillar: 'KOKURIKULUM',
+    jawatankuasaInduk: 'JK Pengurusan Kokurikulum & PAJSK',
+    jawatanRasmi: 'Penyelaras RIMUP & Lawatan',
+    tahapBeban: 'SEDERHANA',
+    mataBeban: 2,
+    skpmBucket: 'Std 3.2',
+    skpmStandardRef: 'SKPM Standard 3.2.1.1 & 2.6.1 — Program RIMUP & Lawatan Sambil Belajar',
+    deskripsiTugas: 'Menyelaras program integrasi RIMUP peringkat kokurikulum serta permohonan/SOP lawatan sambil belajar murid.',
+  },
+  {
+    id: 'KOKURIKULUM_5_Ketua Rumah Sukan',
+    kodMySG: 'JK13 [RUMAH SUKAN]',
+    pillar: 'KOKURIKULUM',
+    jawatankuasaInduk: 'JK Pembangunan Sukan Sekolah & 1M1S',
+    jawatanRasmi: 'Ketua Rumah Sukan',
+    tahapBeban: 'SEDERHANA',
+    mataBeban: 2,
+    skpmBucket: 'Std 3.2',
+    skpmStandardRef: 'SKPM Standard 3.2.6.1 — Pengurusan Rumah Sukan & Sukan Untuk Semua',
+    deskripsiTugas: 'Menyelaras agihan ahli rumah sukan, jadual latihan rumah sukan dan penyertaan acara sukan tahunan.',
+  },
+  {
+    id: 'KOKURIKULUM_12_Penyelaras Pembangunan Bakat & Jurulatih Pasukan Sekolah',
+    kodMySG: 'JK13 [PEMBANGUNAN BAKAT]',
+    pillar: 'KOKURIKULUM',
+    jawatankuasaInduk: 'JK Pembangunan Sukan Sekolah & 1M1S',
+    jawatanRasmi: 'Penyelaras Pembangunan Bakat & Jurulatih Pasukan Sekolah',
+    tahapBeban: 'SEDERHANA',
+    mataBeban: 2,
+    skpmBucket: 'Std 3.2',
+    skpmStandardRef: 'SKPM Standard 3.2.4.1 & 3.2.5.1 — Program Pembangunan Bakat & Pasukan Elit Sekolah',
+    deskripsiTugas: 'Menyelaras pemilihan atlet/pasukan sekolah, latihan intensif jurulatih dan persediaan kejohanan MSSR/MSSM.',
+  },
+  {
+    id: 'KOKURIKULUM_13_Penyelaras Kejohanan Sukan Tahunan & Merentas Desa',
+    kodMySG: 'JK13 [KEJOHANAN SUKAN & MERENTAS DESA]',
+    pillar: 'KOKURIKULUM',
+    jawatankuasaInduk: 'JK Pembangunan Sukan Sekolah & 1M1S',
+    jawatanRasmi: 'Penyelaras Kejohanan Sukan Tahunan & Merentas Desa',
+    tahapBeban: 'SEDERHANA',
+    mataBeban: 2,
+    skpmBucket: 'Std 3.2',
+    skpmStandardRef: 'SKPM Standard 3.2.6.1 — Pengurusan Kejohanan Olahraga Tahunan & Merentas Desa',
+    deskripsiTugas: 'Menyelaras jawatankuasa kerja, jadual acara, trek laluan dan keputusan rasmi Kejohanan Sukan Tahunan serta Merentas Desa.',
+  },
+  {
+    id: 'KOKURIKULUM_14_Penyelaras PALS (Program Alam Sekitar)',
+    kodMySG: 'JK12 [PALS & ALAM SEKITAR]',
+    pillar: 'KOKURIKULUM',
+    jawatankuasaInduk: 'JK Pengurusan Kokurikulum & PAJSK',
+    jawatanRasmi: 'Penyelaras PALS (Program Alam Sekitar)',
+    tahapBeban: 'RINGAN',
+    mataBeban: 1,
+    skpmBucket: 'Std 3.2',
+    skpmStandardRef: 'SKPM Standard 3.2.2.1 — Program Kelestarian Alam Sekitar (PALS)',
+    deskripsiTugas: 'Menyelaras aktiviti Pendidikan Alam Sekitar (PALS), kempen kitar semula dan projek kelestarian alam peringkat sekolah.',
+  },
+  ...[1, 2, 3, 4, 5, 6].map((slot): MySGJawatankuasaItem => ({
+    id: `KOKURIKULUM_UB_${slot}_Penyelaras Unit Badan Beruniform ${slot}`,
+    kodMySG: 'PM02 [UNIT BERUNIFORM]',
+    pillar: 'KOKURIKULUM',
+    jawatankuasaInduk: 'JK Unit Badan Beruniform Sekolah',
+    jawatanRasmi: `Penyelaras Unit Badan Beruniform ${slot}`,
+    tahapBeban: 'RINGAN',
+    mataBeban: 1,
     skpmBucket: 'Std 3.2',
     skpmStandardRef: 'SKPM Standard 3.2.3.1 — Pengurusan Badan Beruniform',
-    deskripsiTugas: 'Menyelaras 12 perjumpaan mingguan unit beruniform, ujian kenaikan pangkat dan Perkhemahan Tahunan.',
-  },
-  {
-    id: 'KOKURIKULUM_4_Penyelaras & Ketua Guru Penasihat Kelab dan Persatuan',
+    deskripsiTugas: 'Menyelaras aktiviti dan perjumpaan mingguan unit badan beruniform, ujian kenaikan pangkat serta rekod PAJSK (jawatan pilihan / boleh dikosongkan mengikut bilangan unit aktif).',
+    isOptionalSlot: true,
+  })),
+  ...[1, 2, 3, 4, 5, 6].map((slot): MySGJawatankuasaItem => ({
+    id: `KOKURIKULUM_KP_${slot}_Penyelaras Unit Kelab dan Persatuan ${slot}`,
     kodMySG: 'PM03 [KELAB & PERSATUAN]',
     pillar: 'KOKURIKULUM',
-    jawatankuasaInduk: 'JK Kelab dan Persatuan Sekolah',
-    jawatanRasmi: 'Penyelaras & Ketua Guru Penasihat Kelab dan Persatuan',
-    tahapBeban: 'SEDERHANA',
-    mataBeban: 2,
+    jawatankuasaInduk: 'JK Unit Kelab dan Persatuan Sekolah',
+    jawatanRasmi: `Penyelaras Unit Kelab dan Persatuan ${slot}`,
+    tahapBeban: 'RINGAN',
+    mataBeban: 1,
     skpmBucket: 'Std 3.2',
-    skpmStandardRef: 'SKPM Standard 3.2.2.1 — Pengurusan Kelab/Persatuan',
-    deskripsiTugas: 'Menyelaras pendaftaran ahli, 12 perjumpaan mingguan kelab/persatuan dan projek inovasi kelab.',
-  },
-  {
-    id: 'KOKURIKULUM_5_Penyelaras & Ketua Guru Penasihat Kelab Sukan dan Permainan',
+    skpmStandardRef: 'SKPM Standard 3.2.2.1 — Pengurusan Kelab dan Persatuan',
+    deskripsiTugas: 'Menyelaras pendaftaran ahli, perjumpaan mingguan unit kelab dan persatuan serta projek murid (jawatan pilihan / boleh dikosongkan mengikut bilangan kelab aktif).',
+    isOptionalSlot: true,
+  })),
+  ...[1, 2, 3, 4, 5, 6].map((slot): MySGJawatankuasaItem => ({
+    id: `KOKURIKULUM_SP_${slot}_Penyelaras Unit Sukan dan Permainan (1M1S) ${slot}`,
     kodMySG: 'PM04 [SUKAN & PERMAINAN]',
     pillar: 'KOKURIKULUM',
-    jawatankuasaInduk: 'JK Kelab Sukan dan Permainan',
-    jawatanRasmi: 'Penyelaras & Ketua Guru Penasihat Kelab Sukan dan Permainan',
-    tahapBeban: 'SEDERHANA',
-    mataBeban: 2,
+    jawatankuasaInduk: 'JK Unit Sukan dan Permainan (1M1S)',
+    jawatanRasmi: `Penyelaras Unit Sukan dan Permainan (1M1S) ${slot}`,
+    tahapBeban: 'RINGAN',
+    mataBeban: 1,
     skpmBucket: 'Std 3.2',
-    skpmStandardRef: 'SKPM Standard 3.2.4.1 — Pengurusan Sukan/Permainan',
-    deskripsiTugas: 'Menyelaras latihan kemahiran asas sukan/permainan (Badminton, Ping Pong, Bola Keranjang, Olahraga) dan pertandingan antara rumah.',
-  },
+    skpmStandardRef: 'SKPM Standard 3.2.4.1 — Pengurusan Unit Sukan dan Permainan (1M1S)',
+    deskripsiTugas: 'Menyelaras latihan kemahiran asas unit sukan dan permainan (1M1S) serta pertandingan antara rumah (jawatan pilihan / boleh dikosongkan mengikut bilangan unit aktif).',
+    isOptionalSlot: true,
+  })),
   {
     id: 'KOKURIKULUM_6_Penyelaras Koakademik Bahasa Cina (BC)',
     kodMySG: 'PM25-3.2.5.1-KOAKADEMIK-BC',
@@ -1078,9 +1346,27 @@ export function normalizeJawatankuasaIndukKey(raw: string): string {
   const trimmed = (raw || '').trim();
   if (!trimmed) return 'JK_UMUM';
   const upper = trimmed.toUpperCase().replace(/\s+/g, ' ');
-  // Group standalone "Panitia ..." under "JK PANITIA MATA PELAJARAN" if legacy catalog was saved
-  if (/^PANITIA\s+(BAHASA|MATEMATIK|SAINS|SEJARAH|REKA\s+BENTUK|PENDIDIKAN|MUZIK|SENI)/i.test(upper)) {
+  // Group standalone "Panitia ..." or "JK Panitia ..." under "JK PANITIA MATA PELAJARAN"
+  if (/^(?:JK\s+)?PANITIA\b/i.test(upper)) {
     return 'JK PANITIA MATA PELAJARAN';
+  }
+  if (/^JK\s+(?:UNIT\s+)?(?:BADAN\s+)?BERUNIFORM(\s+SEKOLAH)?$/i.test(upper)) {
+    return 'JK UNIT BADAN BERUNIFORM SEKOLAH';
+  }
+  if (/^JK\s+(?:UNIT\s+)?KELAB\s*(?:DAN|&)\s*PERSATUAN(\s+SEKOLAH)?$/i.test(upper)) {
+    return 'JK UNIT KELAB DAN PERSATUAN SEKOLAH';
+  }
+  if (/^JK\s+(?:(?:UNIT|KELAB)\s+)?SUKAN\s*(?:DAN|&)\s*PERMAINAN(?:\s*\(1M1S\))?$/i.test(upper)) {
+    return 'JK UNIT SUKAN DAN PERMAINAN (1M1S)';
+  }
+  if (/^JK\s+PUSAT\s+SUMBER\s+SEKOLAH(?:\s*\(PSS\))?\s*(?:&|DAN)\s*NILAM$/i.test(upper)) {
+    return 'JK PUSAT SUMBER SEKOLAH & NILAM';
+  }
+  if (/^JK\s+DASAR\s+MBMMBI\s*(?:&|DAN)\s*HIP(?:\s*\/\s*DLP)?\s+SEKOLAH$/i.test(upper)) {
+    return 'JK DASAR MBMMBI & HIP / DLP SEKOLAH';
+  }
+  if (/^JK\s+PENGURUSAN\s+ASET\s+ALIH\s+KERAJAAN(\s*\(JKPAK\))?$/i.test(upper)) {
+    return 'JK PENGURUSAN ASET ALIH KERAJAAN (JKPAK)';
   }
   return upper;
 }
@@ -1088,10 +1374,160 @@ export function normalizeJawatankuasaIndukKey(raw: string): string {
 export function getCanonicalJawatankuasaIndukTitle(raw: string): string {
   const trimmed = (raw || '').trim();
   if (!trimmed) return 'Jawatankuasa Umum';
-  if (/^PANITIA\s+(BAHASA|MATEMATIK|SAINS|SEJARAH|REKA\s+BENTUK|PENDIDIKAN|MUZIK|SENI)/i.test(trimmed)) {
+  if (/^(?:JK\s+)?PANITIA\b/i.test(trimmed)) {
     return 'JK Panitia Mata Pelajaran';
   }
+  if (/^JK\s+(?:UNIT\s+)?(?:BADAN\s+)?BERUNIFORM(\s+SEKOLAH)?$/i.test(trimmed)) {
+    return 'JK Unit Badan Beruniform Sekolah';
+  }
+  if (/^JK\s+(?:UNIT\s+)?KELAB\s*(?:DAN|&)\s*PERSATUAN(\s+SEKOLAH)?$/i.test(trimmed)) {
+    return 'JK Unit Kelab dan Persatuan Sekolah';
+  }
+  if (/^JK\s+(?:(?:UNIT|KELAB)\s+)?SUKAN\s*(?:DAN|&)\s*PERMAINAN(?:\s*\(1M1S\))?$/i.test(trimmed)) {
+    return 'JK Unit Sukan dan Permainan (1M1S)';
+  }
+  if (/^JK\s+PUSAT\s+SUMBER\s+SEKOLAH(?:\s*\(PSS\))?\s*(?:&|DAN)\s*NILAM$/i.test(trimmed)) {
+    return 'JK Pusat Sumber Sekolah & NILAM';
+  }
+  if (/^JK\s+DASAR\s+MBMMBI\s*(?:&|DAN)\s*HIP(?:\s*\/\s*DLP)?\s+SEKOLAH$/i.test(trimmed)) {
+    return 'JK Dasar MBMMBI & HIP / DLP Sekolah';
+  }
+  if (/^JK\s+PENGURUSAN\s+ASET\s+ALIH\s+KERAJAAN(\s*\(JKPAK\))?$/i.test(trimmed)) {
+    return 'JK Pengurusan Aset Alih Kerajaan (JKPAK)';
+  }
   return trimmed;
+}
+
+const KOKO_PENYELARAS_SLOT_GROUPS = [
+  {
+    key: 'UB',
+    idPrefix: 'KOKURIKULUM_UB',
+    jawatankuasaInduk: 'JK Unit Badan Beruniform Sekolah',
+    kodMySG: 'PM02 [UNIT BERUNIFORM]',
+    titlePrefix: 'Penyelaras Unit Badan Beruniform',
+    slotRegex: /^PENYELARAS\s+(?:UNIT\s+)?(?:BADAN\s+)?BERUNIFORM\s*([1-6])$/i,
+    legacyRegex: /PENYELARAS.*(?:UNIT|BADAN)\s+BERUNIFORM/i,
+  },
+  {
+    key: 'KP',
+    idPrefix: 'KOKURIKULUM_KP',
+    jawatankuasaInduk: 'JK Unit Kelab dan Persatuan Sekolah',
+    kodMySG: 'PM03 [KELAB & PERSATUAN]',
+    titlePrefix: 'Penyelaras Unit Kelab dan Persatuan',
+    slotRegex: /^PENYELARAS\s+(?:UNIT\s+)?KELAB\s*(?:&|DAN)\s*PERSATUAN\s*([1-6])$/i,
+    legacyRegex: /PENYELARAS.*KELAB\s*(?:&|DAN)\s*PERSATUAN/i,
+  },
+  {
+    key: 'SP',
+    idPrefix: 'KOKURIKULUM_SP',
+    jawatankuasaInduk: 'JK Unit Sukan dan Permainan (1M1S)',
+    kodMySG: 'PM04 [SUKAN & PERMAINAN]',
+    titlePrefix: 'Penyelaras Unit Sukan dan Permainan (1M1S)',
+    slotRegex: /^PENYELARAS\s+(?:(?:UNIT|KELAB)\s+)?SUKAN\s*(?:&|DAN)\s*PERMAINAN(?:\s*\(1M1S\))?\s*([1-6])$/i,
+    legacyRegex: /PENYELARAS.*(?:(?:UNIT|KELAB)\s+)?SUKAN\s*(?:&|DAN)\s*PERMAINAN/i,
+  },
+] as const;
+
+const ASET_CANONICAL_TITLES = [
+  'Pegawai Aset',
+  'Pembantu Pegawai Aset',
+  'Pegawai Stor',
+  'Pegawai Pemverifikasi Stor',
+  'Lembaga Pemeriksa Pelupusan 1',
+  'Lembaga Pemeriksa Pelupusan 2',
+  'Pegawai Pendaftar 1',
+  'Pegawai Pendaftar 2',
+  'Pegawai Penerima 1',
+  'Pegawai Penerima 2',
+  'Pegawai Pemeriksa 1',
+  'Pegawai Pemeriksa 2',
+] as const;
+
+const ASET_DUAL_SLOT_BASES = [
+  {
+    baseTitle: 'Lembaga Pemeriksa Pelupusan',
+    slot1Id: 'PENTADBIRAN_ASET_3_1_Lembaga Pemeriksa Pelupusan 1',
+    slot2Id: 'PENTADBIRAN_ASET_3_2_Lembaga Pemeriksa Pelupusan 2',
+  },
+  {
+    baseTitle: 'Pegawai Pendaftar',
+    slot1Id: 'PENTADBIRAN_ASET_5_1_Pegawai Pendaftar 1',
+    slot2Id: 'PENTADBIRAN_ASET_5_2_Pegawai Pendaftar 2',
+  },
+  {
+    baseTitle: 'Pegawai Penerima',
+    slot1Id: 'PENTADBIRAN_ASET_6_1_Pegawai Penerima 1',
+    slot2Id: 'PENTADBIRAN_ASET_6_2_Pegawai Penerima 2',
+  },
+  {
+    baseTitle: 'Pegawai Pemeriksa',
+    slot1Id: 'PENTADBIRAN_ASET_7_1_Pegawai Pemeriksa 1',
+    slot2Id: 'PENTADBIRAN_ASET_7_2_Pegawai Pemeriksa 2',
+  },
+] as const;
+
+const KURIKULUM_PANITIA_MATCHERS: Array<{
+  defaultId: string;
+  regex: RegExp;
+}> = [
+  { defaultId: 'KURIKULUM_17_Ketua Panitia Bahasa Cina (BC)', regex: /\bBC\b|BAHASA\s+CINA/i },
+  { defaultId: 'KURIKULUM_18_Ketua Panitia Bahasa Melayu (BM)', regex: /\bBM\b|BAHASA\s+MELAYU/i },
+  { defaultId: 'KURIKULUM_19_Ketua Panitia Bahasa Inggeris (BI)', regex: /\bBI\b|BAHASA\s+INGGERIS/i },
+  { defaultId: 'KURIKULUM_20_Ketua Panitia Matematik (MT)', regex: /\bMT\b|MATEMATIK/i },
+  { defaultId: 'KURIKULUM_21_Ketua Panitia Sains (SN)', regex: /\bSN\b|\bSAINS\b/i },
+  { defaultId: 'KURIKULUM_22_Ketua Panitia Sejarah (SEJ)', regex: /\bSEJ\b|SEJARAH/i },
+  {
+    defaultId: 'KURIKULUM_23_Ketua Panitia Reka Bentuk dan Teknologi (RBT)',
+    regex: /\bRBT\b|REKA\s+BENTUK/i,
+  },
+  {
+    defaultId:
+      'KURIKULUM_24_Ketua Panitia Pendidikan Jasmani & Pendidikan Kesihatan (PJPK) / SEGAK',
+    regex: /\bPJPK\b|\bPJ\b|JASMANI/i,
+  },
+  {
+    defaultId: 'KURIKULUM_25_Ketua Panitia Pendidikan Seni Visual (PSV)',
+    regex: /\bPSV\b|SENI\s+VISUAL/i,
+  },
+  { defaultId: 'KURIKULUM_26_Ketua Panitia Pendidikan Muzik (MZ)', regex: /\bMZ\b|MUZIK/i },
+  {
+    defaultId: 'KURIKULUM_27_Ketua Panitia Pendidikan Islam (PAI)',
+    regex: /\bPAI\b|PENDIDIKAN\s+ISLAM/i,
+  },
+  {
+    defaultId: 'KURIKULUM_28_Ketua Panitia Pendidikan Moral (PM)',
+    regex: /\bPM\b|PENDIDIKAN\s+MORAL/i,
+  },
+];
+
+export function isOptionalMySGSlot(
+  item: Pick<MySGJawatankuasaItem, 'jawatanRasmi' | 'isOptionalSlot'>
+): boolean {
+  if (item.isOptionalSlot) return true;
+  const title = (item.jawatanRasmi || '').trim();
+  return KOKO_PENYELARAS_SLOT_GROUPS.some((g) => g.slotRegex.test(title));
+}
+
+export function validateMySGCatalogAssignments(items: MySGJawatankuasaItem[]): {
+  valid: boolean;
+  assignedCount: number;
+  optionalEmptyCount: number;
+} {
+  const assignedCount = items.filter((i) =>
+    Boolean((i.assignedTeacherId || '').trim() || (i.assignedTeacherName || '').trim())
+  ).length;
+  const optionalEmptyCount = items.filter(
+    (i) =>
+      isOptionalMySGSlot(i) &&
+      !(i.assignedTeacherId || '').trim() &&
+      !(i.assignedTeacherName || '').trim()
+  ).length;
+  // Partial/empty JR slots (especially the 18 Kokurikulum Penyelaras slots & Aset roles) are valid and never block saving.
+  return {
+    valid: true,
+    assignedCount,
+    optionalEmptyCount,
+  };
 }
 
 export function buildGroupedJKCommittees(
@@ -1212,6 +1648,1035 @@ export function normalizeMySGItemsJKAhli(
   });
 }
 
+function isLikelyIslamicEducator(name: string): boolean {
+  const upper = (name || '').toUpperCase();
+  return /\b(USTAZ|USTAZAH|MUHAMMAD|FAHIM|NURUL|ZAIM|BINTI|BIN)\b/.test(upper);
+}
+
+function getLegacySavedAliasTarget(item: MySGJawatankuasaItem): string | null {
+  const titleUpper = (item.jawatanRasmi || '').toUpperCase().replace(/\s+/g, ' ').trim();
+  if (item.pillar === 'PENTADBIRAN') {
+    if (titleUpper === 'PEGAWAI ASET ALIH KERAJAAN (JKPAK)') {
+      return 'PENTADBIRAN__PEGAWAI ASET';
+    }
+    if (titleUpper === 'PEGAWAI PEMERIKSA & LEMBAGA PELUPUSAN ASET') {
+      return 'PENTADBIRAN__PEGAWAI PEMERIKSA 1';
+    }
+    for (const dual of ASET_DUAL_SLOT_BASES) {
+      if (titleUpper === dual.baseTitle.toUpperCase()) {
+        return `PENTADBIRAN__${dual.baseTitle.toUpperCase()} 1`;
+      }
+    }
+    if (titleUpper.includes('SIARAYA')) {
+      return 'PENTADBIRAN__PENYELARAS SIARAYA (PA SYSTEM) & PERALATAN AUDIO VISUAL';
+    }
+    if (titleUpper.includes('FOTOGRAFI') || titleUpper.includes('MEDIA SOSIAL')) {
+      return 'PENTADBIRAN__PENYELARAS FOTOGRAFI & MEDIA SOSIAL SEKOLAH';
+    }
+    if (titleUpper.includes('PERPUSTAKAAN') && !titleUpper.includes('NILAM')) {
+      return 'PENTADBIRAN__PENYELARAS PERPUSTAKAAN';
+    }
+  }
+  if (item.pillar === 'KURIKULUM') {
+    if (
+      titleUpper.includes('GURU PERPUSTAKAAN DAN MEDIA') ||
+      (titleUpper.includes('PERPUSTAKAAN') && !titleUpper.includes('NILAM'))
+    ) {
+      return 'PENTADBIRAN__PENYELARAS PERPUSTAKAAN';
+    }
+    if (titleUpper.includes('MBMMBI') && titleUpper.includes('HIP')) {
+      return 'KURIKULUM__PENYELARAS MBMMBI';
+    }
+    if (titleUpper === 'KETUA PANITIA PENDIDIKAN JASMANI & KESIHATAN (PJPK)') {
+      return 'KURIKULUM__KETUA PANITIA PENDIDIKAN JASMANI & PENDIDIKAN KESIHATAN (PJPK) / SEGAK';
+    }
+    if (
+      (titleUpper.includes('PAI') || titleUpper.includes('PENDIDIKAN ISLAM')) &&
+      (titleUpper.includes('PM') || titleUpper.includes('PENDIDIKAN MORAL'))
+    ) {
+      return isLikelyIslamicEducator(item.assignedTeacherName || '')
+        ? 'KURIKULUM__KETUA PANITIA PENDIDIKAN ISLAM (PAI)'
+        : 'KURIKULUM__KETUA PANITIA PENDIDIKAN MORAL (PM)';
+    }
+    if (
+      /PANITIA/i.test(`${titleUpper} ${item.jawatankuasaInduk || ''}`) &&
+      !/SETIAUSAHA|PEPERIKSAAN|MBMMBI|\bHIP\b|\bDLP\b|KOAKADEMIK|PLC/i.test(titleUpper.replace(/&\s*PENYELARAS\s+HIP/i, ''))
+    ) {
+      for (const spec of KURIKULUM_PANITIA_MATCHERS) {
+        if (spec.regex.test(titleUpper)) {
+          const def = MYSG_DEFAULT_CATALOG.find((d) => d.id === spec.defaultId);
+          if (def) {
+            return `KURIKULUM__${def.jawatanRasmi.toUpperCase().trim()}`;
+          }
+        }
+      }
+    }
+  }
+  if (item.pillar === 'HEM') {
+    if (titleUpper.includes('GURU BIMBINGAN') && titleUpper.includes('PENYAYANG')) {
+      return 'HEM__GURU BIMBINGAN & KAUNSELING';
+    }
+  }
+  if (item.pillar === 'KOKURIKULUM') {
+    if (titleUpper === 'SETIAUSAHA KOKURIKULUM & PENYELARAS PAJSK') {
+      return 'KOKURIKULUM__SETIAUSAHA KOKURIKULUM';
+    }
+    if (titleUpper === 'SETIAUSAHA SUKAN & PENYELARAS 1MURID 1SUKAN (1M1S)') {
+      return 'KOKURIKULUM__SETIAUSAHA SUKAN & STOR SUKAN';
+    }
+    for (const grp of KOKO_PENYELARAS_SLOT_GROUPS) {
+      const slotMatch = titleUpper.match(grp.slotRegex);
+      if (slotMatch) {
+        return `KOKURIKULUM__${`${grp.titlePrefix} ${slotMatch[1]}`.toUpperCase()}`;
+      }
+      if (
+        grp.legacyRegex.test(titleUpper) &&
+        !titleUpper.includes('KOAKADEMIK') &&
+        !titleUpper.includes('SETIAUSAHA')
+      ) {
+        return `KOKURIKULUM__${`${grp.titlePrefix} 1`.toUpperCase()}`;
+      }
+    }
+  }
+  return null;
+}
+
+function reconcileCatalogRequirements(items: MySGJawatankuasaItem[]): MySGJawatankuasaItem[] {
+  const defaultById = new Map<string, MySGJawatankuasaItem>();
+  MYSG_DEFAULT_CATALOG.forEach((d, idx) => {
+    defaultById.set(getMySGItemId(d, idx), d);
+  });
+
+  const makeCleanClone = (def: MySGJawatankuasaItem): MySGJawatankuasaItem => ({
+    ...def,
+    assignedTeacherId: '',
+    assignedTeacherName: '',
+    ahliList: [],
+    catatan: '',
+    customDueDate: '',
+  });
+
+  let working = items.map((it) => ({ ...it }));
+
+  // 1. Reconcile Siaraya & Fotografi / Media Sosial split (2 independent JR posts)
+  const siarayaDef = defaultById.get(
+    'PENTADBIRAN_20_Penyelaras Siaraya (PA System) & Peralatan Audio Visual'
+  );
+  const fotografiDef = defaultById.get(
+    'PENTADBIRAN_23_Penyelaras Fotografi & Media Sosial Sekolah'
+  );
+
+  // If a legacy combined item mentions both Siaraya and Fotografi/Media Sosial, split it in place
+  const nextAfterSplit: MySGJawatankuasaItem[] = [];
+  let insertedFotoFromSplit = false;
+  for (const it of working) {
+    const tUpper = (it.jawatanRasmi || '').toUpperCase();
+    const isCombinedSiarayaFoto =
+      it.pillar === 'PENTADBIRAN' &&
+      tUpper.includes('SIARAYA') &&
+      (tUpper.includes('FOTOGRAFI') || tUpper.includes('MEDIA SOSIAL'));
+    if (isCombinedSiarayaFoto && siarayaDef) {
+      nextAfterSplit.push({
+        ...it,
+        id: siarayaDef.id || it.id,
+        kodMySG: siarayaDef.kodMySG,
+        jawatankuasaInduk: siarayaDef.jawatankuasaInduk,
+        jawatanRasmi: siarayaDef.jawatanRasmi,
+        deskripsiTugas: siarayaDef.deskripsiTugas,
+        skpmStandardRef: siarayaDef.skpmStandardRef,
+      });
+      if (
+        fotografiDef &&
+        !working.some(
+          (other) =>
+            other !== it &&
+            other.pillar === 'PENTADBIRAN' &&
+            /FOTOGRAFI|MEDIA\s+SOSIAL/i.test(other.jawatanRasmi || '')
+        )
+      ) {
+        nextAfterSplit.push(makeCleanClone(fotografiDef));
+        insertedFotoFromSplit = true;
+      }
+    } else {
+      nextAfterSplit.push(it);
+    }
+  }
+  working = nextAfterSplit;
+
+  const hasSiaraya = working.some(
+    (it) => it.pillar === 'PENTADBIRAN' && /SIARAYA/i.test(it.jawatanRasmi || '')
+  );
+  if (!hasSiaraya && siarayaDef) {
+    const lastPentIdx = working.reduce(
+      (last, it, idx) => (it.pillar === 'PENTADBIRAN' ? idx : last),
+      -1
+    );
+    working.splice(lastPentIdx + 1, 0, makeCleanClone(siarayaDef));
+  }
+
+  const hasFotografi =
+    insertedFotoFromSplit ||
+    working.some(
+      (it) =>
+        it.pillar === 'PENTADBIRAN' &&
+        !/SIARAYA/i.test(it.jawatanRasmi || '') &&
+        /FOTOGRAFI|MEDIA\s+SOSIAL/i.test(it.jawatanRasmi || '')
+    );
+  if (!hasFotografi && fotografiDef) {
+    const siarayaIdx = working.findIndex(
+      (it) => it.pillar === 'PENTADBIRAN' && /SIARAYA/i.test(it.jawatanRasmi || '')
+    );
+    const lastPentIdx = working.reduce(
+      (last, it, idx) => (it.pillar === 'PENTADBIRAN' ? idx : last),
+      -1
+    );
+    const insertAt = siarayaIdx >= 0 ? siarayaIdx + 1 : lastPentIdx + 1;
+    working.splice(insertAt, 0, makeCleanClone(fotografiDef));
+  }
+
+  // 2. Reconcile Perpustakaan (PENTADBIRAN, RINGAN/1m) & Program NILAM (KURIKULUM, SEDERHANA/2m) split
+  const perpustakaanDef = defaultById.get('PENTADBIRAN_24_Penyelaras Perpustakaan');
+  const nilamDef = defaultById.get('KURIKULUM_11_Penyelaras Program NILAM Sekolah');
+
+  let pentPerpIdx = working.findIndex(
+    (it) =>
+      it.pillar === 'PENTADBIRAN' &&
+      /PERPUSTAKAAN/i.test(it.jawatanRasmi || '')
+  );
+  if (pentPerpIdx === -1 && perpustakaanDef) {
+    const lastPentIdx = working.reduce(
+      (last, it, idx) => (it.pillar === 'PENTADBIRAN' ? idx : last),
+      -1
+    );
+    working.splice(lastPentIdx + 1, 0, makeCleanClone(perpustakaanDef));
+    pentPerpIdx = lastPentIdx + 1;
+  } else if (pentPerpIdx >= 0 && perpustakaanDef) {
+    working[pentPerpIdx] = {
+      ...working[pentPerpIdx],
+      jawatankuasaInduk: perpustakaanDef.jawatankuasaInduk,
+      jawatanRasmi: perpustakaanDef.jawatanRasmi,
+      tahapBeban: 'RINGAN',
+      mataBeban: 1,
+    };
+  }
+
+  // Migrate any legacy Kurikulum GPM / Perpustakaan item into PENTADBIRAN Penyelaras Perpustakaan without losing teacher records
+  const afterPerpMigration: MySGJawatankuasaItem[] = [];
+  for (let idx = 0; idx < working.length; idx++) {
+    const it = working[idx];
+    const tUpper = (it.jawatanRasmi || '').toUpperCase();
+    const isLegacyKuriPerp =
+      it.pillar === 'KURIKULUM' &&
+      (tUpper.includes('GURU PERPUSTAKAAN') ||
+        (tUpper.includes('PERPUSTAKAAN') && !tUpper.includes('NILAM')));
+    if (isLegacyKuriPerp) {
+      const legacyHasTeacher = Boolean(
+        (it.assignedTeacherId || '').trim() || (it.assignedTeacherName || '').trim()
+      );
+      const targetPerp = pentPerpIdx >= 0 ? working[pentPerpIdx] : undefined;
+      const targetHasTeacher = Boolean(
+        targetPerp &&
+          ((targetPerp.assignedTeacherId || '').trim() ||
+            (targetPerp.assignedTeacherName || '').trim())
+      );
+
+      if (legacyHasTeacher && targetPerp && !targetHasTeacher) {
+        working[pentPerpIdx] = {
+          ...targetPerp,
+          assignedTeacherId: it.assignedTeacherId || '',
+          assignedTeacherName: it.assignedTeacherName || '',
+          catatan: it.catatan || targetPerp.catatan || '',
+          ahliList:
+            Array.isArray(it.ahliList) && it.ahliList.length > 0
+              ? [...it.ahliList]
+              : targetPerp.ahliList || [],
+        };
+        // Also reflect migrated item in afterPerpMigration if already pushed
+        const pushedIdx = afterPerpMigration.findIndex(
+          (p) => p.pillar === 'PENTADBIRAN' && /PERPUSTAKAAN/i.test(p.jawatanRasmi || '')
+        );
+        if (pushedIdx >= 0) {
+          afterPerpMigration[pushedIdx] = working[pentPerpIdx];
+        }
+        continue;
+      }
+
+      const sameTeacher =
+        legacyHasTeacher &&
+        targetHasTeacher &&
+        ((it.assignedTeacherId && it.assignedTeacherId === targetPerp?.assignedTeacherId) ||
+          (it.assignedTeacherName &&
+            it.assignedTeacherName.toUpperCase() === targetPerp?.assignedTeacherName?.toUpperCase()));
+
+      if (!legacyHasTeacher || sameTeacher) {
+        continue;
+      }
+      // If a DIFFERENT teacher was assigned to legacy GPM, keep it rather than silently dropping a teacher record
+      afterPerpMigration.push(it);
+      continue;
+    }
+    afterPerpMigration.push(it);
+  }
+  working = afterPerpMigration;
+
+  const hasNilam = working.some(
+    (it) => it.pillar === 'KURIKULUM' && /\bNILAM\b/i.test(it.jawatanRasmi || '')
+  );
+  if (!hasNilam && nilamDef) {
+    const firstKuriIdx = working.findIndex((it) => it.pillar === 'KURIKULUM');
+    const lastKuriIdx = working.reduce(
+      (last, it, idx) => (it.pillar === 'KURIKULUM' ? idx : last),
+      -1
+    );
+    const insertAt = lastKuriIdx >= 0 ? lastKuriIdx + 1 : firstKuriIdx >= 0 ? firstKuriIdx : working.length;
+    working.splice(insertAt, 0, makeCleanClone(nilamDef));
+  }
+
+  // 3. Reconcile Aset posts (12 JKPAK posts including Pegawai Stor & 2 slots each for Lembaga Pemeriksa Pelupusan, Pegawai Pendaftar, Pegawai Penerima, Pegawai Pemeriksa; never pre-filling any teacher names)
+  const hasNewPegawaiAset = working.some(
+    (it) =>
+      it.pillar === 'PENTADBIRAN' &&
+      it.jawatanRasmi.trim().toUpperCase() === 'PEGAWAI ASET'
+  );
+  const hasNewPegawaiPemeriksa1 = working.some(
+    (it) =>
+      it.pillar === 'PENTADBIRAN' &&
+      it.jawatanRasmi.trim().toUpperCase() === 'PEGAWAI PEMERIKSA 1'
+  );
+
+  working = working.map((it) => {
+    if (it.pillar !== 'PENTADBIRAN') return it;
+    const upper = it.jawatanRasmi.trim().toUpperCase();
+    if (upper === 'PEGAWAI ASET ALIH KERAJAAN (JKPAK)' && !hasNewPegawaiAset) {
+      const def = defaultById.get('PENTADBIRAN_ASET_1_Pegawai Aset');
+      if (def) {
+        return {
+          ...it,
+          id: def.id || it.id,
+          kodMySG: def.kodMySG,
+          jawatankuasaInduk: def.jawatankuasaInduk,
+          jawatanRasmi: def.jawatanRasmi,
+          tahapBeban: def.tahapBeban,
+          mataBeban: def.mataBeban,
+          skpmStandardRef: def.skpmStandardRef,
+          deskripsiTugas: def.deskripsiTugas,
+        };
+      }
+    }
+    if (upper === 'PEGAWAI PEMERIKSA & LEMBAGA PELUPUSAN ASET' && !hasNewPegawaiPemeriksa1) {
+      const def = defaultById.get('PENTADBIRAN_ASET_7_1_Pegawai Pemeriksa 1');
+      if (def) {
+        return {
+          ...it,
+          id: def.id || it.id,
+          kodMySG: def.kodMySG,
+          jawatankuasaInduk: def.jawatankuasaInduk,
+          jawatanRasmi: def.jawatanRasmi,
+          tahapBeban: def.tahapBeban,
+          mataBeban: def.mataBeban,
+          skpmStandardRef: def.skpmStandardRef,
+          deskripsiTugas: def.deskripsiTugas,
+        };
+      }
+    }
+    return it;
+  });
+
+  // Migrate single unnumbered Aset posts into dual-slot "... 1" preserving any saved teacher assignment
+  for (const dual of ASET_DUAL_SLOT_BASES) {
+    const baseUpper = dual.baseTitle.toUpperCase();
+    const slot1Upper = `${baseUpper} 1`;
+    const slot2Upper = `${baseUpper} 2`;
+    const hasSlot1 = working.some(
+      (it) => it.pillar === 'PENTADBIRAN' && it.jawatanRasmi.trim().toUpperCase() === slot1Upper
+    );
+    const hasSlot2 = working.some(
+      (it) => it.pillar === 'PENTADBIRAN' && it.jawatanRasmi.trim().toUpperCase() === slot2Upper
+    );
+    const slot1Def = defaultById.get(dual.slot1Id);
+    const slot2Def = defaultById.get(dual.slot2Id);
+
+    const nextAfterAsetDual: MySGJawatankuasaItem[] = [];
+    let promotedSlot1 = hasSlot1;
+    let promotedSlot2 = hasSlot2;
+
+    for (const it of working) {
+      if (it.pillar === 'PENTADBIRAN' && it.jawatanRasmi.trim().toUpperCase() === baseUpper) {
+        const hasTeacher = Boolean(
+          (it.assignedTeacherId || '').trim() || (it.assignedTeacherName || '').trim()
+        );
+        if (!promotedSlot1 && slot1Def) {
+          promotedSlot1 = true;
+          nextAfterAsetDual.push({
+            ...it,
+            id: slot1Def.id || it.id,
+            kodMySG: slot1Def.kodMySG,
+            jawatankuasaInduk: slot1Def.jawatankuasaInduk,
+            jawatanRasmi: slot1Def.jawatanRasmi,
+            tahapBeban: slot1Def.tahapBeban,
+            mataBeban: slot1Def.mataBeban,
+            skpmStandardRef: slot1Def.skpmStandardRef,
+            deskripsiTugas: slot1Def.deskripsiTugas,
+          });
+        } else if (hasTeacher && !promotedSlot2 && slot2Def) {
+          promotedSlot2 = true;
+          nextAfterAsetDual.push({
+            ...it,
+            id: slot2Def.id || it.id,
+            kodMySG: slot2Def.kodMySG,
+            jawatankuasaInduk: slot2Def.jawatankuasaInduk,
+            jawatanRasmi: slot2Def.jawatanRasmi,
+            tahapBeban: slot2Def.tahapBeban,
+            mataBeban: slot2Def.mataBeban,
+            skpmStandardRef: slot2Def.skpmStandardRef,
+            deskripsiTugas: slot2Def.deskripsiTugas,
+          });
+        } else if (!hasTeacher) {
+          // Drop empty unnumbered placeholder once slot 1 already exists
+          continue;
+        } else {
+          // Preserve if both slot 1 & slot 2 somehow already existed with different teachers
+          nextAfterAsetDual.push(it);
+        }
+        continue;
+      }
+      nextAfterAsetDual.push(it);
+    }
+    working = nextAfterAsetDual;
+  }
+
+  const asetDefs = MYSG_DEFAULT_CATALOG.filter((d) =>
+    ASET_CANONICAL_TITLES.includes(d.jawatanRasmi as (typeof ASET_CANONICAL_TITLES)[number])
+  );
+  for (const asetDef of asetDefs) {
+    const exists = working.some(
+      (it) =>
+        it.pillar === 'PENTADBIRAN' &&
+        it.jawatanRasmi.trim().toUpperCase() === asetDef.jawatanRasmi.toUpperCase()
+    );
+    if (!exists) {
+      const targetUpper = asetDef.jawatanRasmi.trim().toUpperCase();
+      let anchorIdx = -1;
+      if (targetUpper.endsWith(' 2')) {
+        const slot1Upper = targetUpper.slice(0, -2) + ' 1';
+        anchorIdx = working.findIndex(
+          (it) =>
+            it.pillar === 'PENTADBIRAN' &&
+            it.jawatanRasmi.trim().toUpperCase() === slot1Upper
+        );
+      } else if (targetUpper === 'PEGAWAI STOR') {
+        anchorIdx = working.findIndex(
+          (it) =>
+            it.pillar === 'PENTADBIRAN' &&
+            it.jawatanRasmi.trim().toUpperCase() === 'PEMBANTU PEGAWAI ASET'
+        );
+      }
+
+      const lastAsetIdx = working.reduce(
+        (last, it, idx) =>
+          it.pillar === 'PENTADBIRAN' &&
+          (ASET_CANONICAL_TITLES.some(
+            (t) => t.toUpperCase() === it.jawatanRasmi.trim().toUpperCase()
+          ) ||
+            it.jawatankuasaInduk.toUpperCase().includes('JKPAK'))
+            ? idx
+            : last,
+        -1
+      );
+      const firstPentIdx = working.findIndex((it) => it.pillar === 'PENTADBIRAN');
+      const insertAt =
+        anchorIdx >= 0
+          ? anchorIdx + 1
+          : lastAsetIdx >= 0
+          ? lastAsetIdx + 1
+          : firstPentIdx >= 0
+          ? firstPentIdx
+          : 0;
+      working.splice(insertAt, 0, makeCleanClone(asetDef));
+    }
+  }
+
+  // 4. Reconcile Kurikulum Ketua Panitia: split PAI & PM, canonicalize all 12 single-subject Panitia JR posts under JK Panitia Mata Pelajaran, & ensure all 12 exist
+  const paiDef = defaultById.get('KURIKULUM_27_Ketua Panitia Pendidikan Islam (PAI)');
+  const pmDef = defaultById.get('KURIKULUM_28_Ketua Panitia Pendidikan Moral (PM)');
+
+  const hasSeparatePai = working.some(
+    (it) =>
+      it.pillar === 'KURIKULUM' &&
+      /PANITIA/i.test(`${it.jawatanRasmi} ${it.jawatankuasaInduk}`) &&
+      /\bPAI\b|PENDIDIKAN\s+ISLAM/i.test(it.jawatanRasmi || '') &&
+      !/\bPM\b|PENDIDIKAN\s+MORAL/i.test(it.jawatanRasmi || '')
+  );
+  const hasSeparatePm = working.some(
+    (it) =>
+      it.pillar === 'KURIKULUM' &&
+      /PANITIA/i.test(`${it.jawatanRasmi} ${it.jawatankuasaInduk}`) &&
+      /\bPM\b|PENDIDIKAN\s+MORAL/i.test(it.jawatanRasmi || '') &&
+      !/\bPAI\b|PENDIDIKAN\s+ISLAM/i.test(it.jawatanRasmi || '')
+  );
+
+  const afterPanitiaSplit: MySGJawatankuasaItem[] = [];
+  for (const it of working) {
+    const upper = (it.jawatanRasmi || '').trim().toUpperCase();
+    const isCombinedPaiPm =
+      it.pillar === 'KURIKULUM' &&
+      /PANITIA/i.test(`${it.jawatanRasmi} ${it.jawatankuasaInduk}`) &&
+      /\bPAI\b|PENDIDIKAN\s+ISLAM/i.test(upper) &&
+      /\bPM\b|PENDIDIKAN\s+MORAL/i.test(upper);
+
+    if (isCombinedPaiPm && paiDef && pmDef) {
+      const hasAssigned = Boolean(
+        (it.assignedTeacherId || '').trim() || (it.assignedTeacherName || '').trim()
+      );
+      const assignToPai = hasAssigned && isLikelyIslamicEducator(it.assignedTeacherName || '');
+
+      if (!hasSeparatePai) {
+        afterPanitiaSplit.push(
+          assignToPai
+            ? {
+                ...it,
+                id: paiDef.id || it.id,
+                kodMySG: paiDef.kodMySG,
+                jawatankuasaInduk: paiDef.jawatankuasaInduk,
+                jawatanRasmi: paiDef.jawatanRasmi,
+                skpmBucket: paiDef.skpmBucket,
+                skpmStandardRef: paiDef.skpmStandardRef,
+                deskripsiTugas: paiDef.deskripsiTugas,
+              }
+            : makeCleanClone(paiDef)
+        );
+      }
+      if (!hasSeparatePm) {
+        afterPanitiaSplit.push(
+          hasAssigned && !assignToPai
+            ? {
+                ...it,
+                id: pmDef.id || it.id,
+                kodMySG: pmDef.kodMySG,
+                jawatankuasaInduk: pmDef.jawatankuasaInduk,
+                jawatanRasmi: pmDef.jawatanRasmi,
+                skpmBucket: pmDef.skpmBucket,
+                skpmStandardRef: pmDef.skpmStandardRef,
+                deskripsiTugas: pmDef.deskripsiTugas,
+              }
+            : makeCleanClone(pmDef)
+        );
+      }
+      continue;
+    }
+
+    afterPanitiaSplit.push(it);
+  }
+  working = afterPanitiaSplit;
+
+  const isPanitiaRoleCandidate = (it: MySGJawatankuasaItem): boolean => {
+    const titleUpper = (it.jawatanRasmi || '').trim().toUpperCase();
+    const kodUpper = (it.kodMySG || '').trim().toUpperCase();
+    if (it.pillar === 'KOKURIKULUM' || /KOAKADEMIK/i.test(titleUpper)) return false;
+    if (/SETIAUSAHA\s+(KURIKULUM|PEPERIKSAAN)|PENYELARAS\s+(PLC|MBMMBI|TRANSISI|NILAM|PBD|TMK)/i.test(titleUpper)) {
+      return false;
+    }
+    if (/^PENYELARAS\s+PROGRAM\s+HIP/i.test(titleUpper)) return false;
+    return (
+      /\bKETUA\s+PANITIA\b|^PANITIA\b/i.test(titleUpper) ||
+      kodUpper.startsWith('PM01') ||
+      kodUpper.startsWith('JKPB05-') ||
+      (it.pillar === 'KURIKULUM' && /PANITIA/i.test(`${it.jawatanRasmi} ${it.jawatankuasaInduk}`))
+    );
+  };
+
+  for (const panitiaSpec of KURIKULUM_PANITIA_MATCHERS) {
+    const def = defaultById.get(panitiaSpec.defaultId);
+    if (!def) continue;
+
+    const matchingIndices: number[] = [];
+    working.forEach((it, idx) => {
+      if (!isPanitiaRoleCandidate(it)) return;
+      const titleForMatch = (it.jawatanRasmi || '')
+        .replace(/&\s*PENYELARAS\s+(HIP|SEGAK|TASMIK)/gi, '')
+        .trim();
+      const matchedSpecs = KURIKULUM_PANITIA_MATCHERS.filter((m) =>
+        m.regex.test(titleForMatch)
+      );
+      if (matchedSpecs.length === 1 && matchedSpecs[0].defaultId === panitiaSpec.defaultId) {
+        matchingIndices.push(idx);
+      }
+    });
+
+    if (matchingIndices.length > 0) {
+      // Pick the primary record (prefer one with an assigned teacher, else exact canonical title match, else first)
+      const primaryIdx =
+        matchingIndices.find((idx) =>
+          Boolean(
+            (working[idx].assignedTeacherId || '').trim() ||
+              (working[idx].assignedTeacherName || '').trim()
+          )
+        ) ??
+        matchingIndices.find(
+          (idx) =>
+            working[idx].jawatanRasmi.trim().toUpperCase() ===
+            def.jawatanRasmi.trim().toUpperCase()
+        ) ??
+        matchingIndices[0];
+
+      const primary = working[primaryIdx];
+      const mergedAhli: MySGAhliItem[] = [...(primary.ahliList || [])];
+      const dropIndices = new Set<number>();
+
+      matchingIndices.forEach((idx) => {
+        if (idx === primaryIdx) return;
+        const dup = working[idx];
+        const dupHasTeacher = Boolean(
+          (dup.assignedTeacherId || '').trim() || (dup.assignedTeacherName || '').trim()
+        );
+        if (!dupHasTeacher) {
+          if (Array.isArray(dup.ahliList) && dup.ahliList.length > 0) {
+            mergedAhli.push(...dup.ahliList);
+          }
+          dropIndices.add(idx);
+        } else {
+          // Preserve extra assigned teacher if somehow different, still canonicalize metadata
+          working[idx] = {
+            ...dup,
+            pillar: 'KURIKULUM',
+            kodMySG: def.kodMySG,
+            jawatankuasaInduk: def.jawatankuasaInduk,
+            jawatanRasmi: def.jawatanRasmi,
+            skpmBucket: def.skpmBucket,
+            skpmStandardRef: def.skpmStandardRef,
+            deskripsiTugas: def.deskripsiTugas,
+          };
+        }
+      });
+
+      working[primaryIdx] = {
+        ...primary,
+        id: def.id || primary.id,
+        pillar: 'KURIKULUM',
+        kodMySG: def.kodMySG,
+        jawatankuasaInduk: def.jawatankuasaInduk,
+        jawatanRasmi: def.jawatanRasmi,
+        tahapBeban: primary.tahapBeban || def.tahapBeban,
+        mataBeban: Number(primary.mataBeban) || def.mataBeban,
+        skpmBucket: def.skpmBucket,
+        skpmStandardRef: def.skpmStandardRef,
+        deskripsiTugas: def.deskripsiTugas,
+        ahliList: mergedAhli,
+      };
+
+      if (dropIndices.size > 0) {
+        working = working.filter((_, idx) => !dropIndices.has(idx));
+      }
+    } else {
+      const lastPanitiaIdx = working.reduce(
+        (last, it, idx) =>
+          it.pillar === 'KURIKULUM' &&
+          `${it.jawatanRasmi} ${it.jawatankuasaInduk}`.toUpperCase().includes('PANITIA')
+            ? idx
+            : last,
+        -1
+      );
+      const lastKuriIdx = working.reduce(
+        (last, it, idx) => (it.pillar === 'KURIKULUM' ? idx : last),
+        -1
+      );
+      const insertAt =
+        lastPanitiaIdx >= 0
+          ? lastPanitiaIdx + 1
+          : lastKuriIdx >= 0
+          ? lastKuriIdx + 1
+          : working.length;
+      working.splice(insertAt, 0, makeCleanClone(def));
+    }
+  }
+
+  // 5. Reconcile Missing School Org-Chart Independent Posts & Combined Splits (MBMMBI/HIP, Guru Penyayang/Bimbingan)
+  const mbmmbiDef = defaultById.get('KURIKULUM_16_Penyelaras MBMMBI');
+  const hipDlpDef = defaultById.get('KURIKULUM_16B_Penyelaras Program HIP / DLP');
+  const bimbinganDef = defaultById.get('HEM_10_Guru Bimbingan & Kaunseling');
+  const penyayangDef = defaultById.get('HEM_10B_Penyelaras Amalan Guru Penyayang');
+
+  const hasMbmmbiOnly = working.some(
+    (it) =>
+      it.pillar === 'KURIKULUM' &&
+      /MBMMBI/i.test(it.jawatanRasmi || '') &&
+      !/\bHIP\b|HIGHLY\s+IMMERSIVE/i.test(it.jawatanRasmi || '')
+  );
+  const hasHipDlp = working.some(
+    (it) =>
+      it.pillar === 'KURIKULUM' &&
+      (/\bHIP\b|HIGHLY\s+IMMERSIVE|\bDLP\b/i.test(it.jawatanRasmi || '')) &&
+      !/MBMMBI/i.test(it.jawatanRasmi || '')
+  );
+  const hasBimbinganOnly = working.some(
+    (it) =>
+      it.pillar === 'HEM' &&
+      /GURU\s+BIMBINGAN/i.test(it.jawatanRasmi || '') &&
+      !/PENYAYANG/i.test(it.jawatanRasmi || '')
+  );
+  const hasPenyayangOnly = working.some(
+    (it) =>
+      it.pillar === 'HEM' &&
+      /PENYAYANG/i.test(it.jawatanRasmi || '') &&
+      !/GURU\s+BIMBINGAN/i.test(it.jawatanRasmi || '')
+  );
+
+  const afterOrgSplits: MySGJawatankuasaItem[] = [];
+  for (const it of working) {
+    const upper = (it.jawatanRasmi || '').toUpperCase();
+    // Split combined MBMMBI & HIP
+    if (
+      it.pillar === 'KURIKULUM' &&
+      upper.includes('MBMMBI') &&
+      (upper.includes('HIP') || upper.includes('HIGHLY IMMERSIVE')) &&
+      mbmmbiDef &&
+      hipDlpDef
+    ) {
+      if (!hasMbmmbiOnly) {
+        afterOrgSplits.push({
+          ...it,
+          id: mbmmbiDef.id || it.id,
+          jawatankuasaInduk: mbmmbiDef.jawatankuasaInduk,
+          jawatanRasmi: mbmmbiDef.jawatanRasmi,
+          skpmStandardRef: mbmmbiDef.skpmStandardRef,
+          deskripsiTugas: mbmmbiDef.deskripsiTugas,
+        });
+      }
+      if (!hasHipDlp) {
+        afterOrgSplits.push(makeCleanClone(hipDlpDef));
+      }
+      continue;
+    }
+
+    // Split combined Guru Bimbingan & Penyelaras Amalan Guru Penyayang
+    if (
+      it.pillar === 'HEM' &&
+      upper.includes('GURU BIMBINGAN') &&
+      upper.includes('PENYAYANG') &&
+      bimbinganDef &&
+      penyayangDef
+    ) {
+      if (!hasBimbinganOnly) {
+        afterOrgSplits.push({
+          ...it,
+          id: bimbinganDef.id || it.id,
+          kodMySG: bimbinganDef.kodMySG,
+          jawatankuasaInduk: bimbinganDef.jawatankuasaInduk,
+          jawatanRasmi: bimbinganDef.jawatanRasmi,
+          skpmStandardRef: bimbinganDef.skpmStandardRef,
+          deskripsiTugas: bimbinganDef.deskripsiTugas,
+        });
+      }
+      if (!hasPenyayangOnly) {
+        afterOrgSplits.push(makeCleanClone(penyayangDef));
+      }
+      continue;
+    }
+
+    afterOrgSplits.push(it);
+  }
+  working = afterOrgSplits;
+
+  // Upgrade legacy Setiausaha Kokurikulum & PAJSK -> Setiausaha Kokurikulum, Setiausaha Sukan & 1M1S -> Setiausaha Sukan & Stor Sukan (preserving assigned teachers!)
+  const suKokoDef = defaultById.get('KOKURIKULUM_1_Setiausaha Kokurikulum');
+  const suSukanDef = defaultById.get('KOKURIKULUM_2_Setiausaha Sukan & Stor Sukan');
+  const hasSuKokoCanonical = working.some(
+    (it) =>
+      it.pillar === 'KOKURIKULUM' &&
+      it.jawatanRasmi.trim().toUpperCase() === 'SETIAUSAHA KOKURIKULUM'
+  );
+  const hasSuSukanCanonical = working.some(
+    (it) =>
+      it.pillar === 'KOKURIKULUM' &&
+      it.jawatanRasmi.trim().toUpperCase() === 'SETIAUSAHA SUKAN & STOR SUKAN'
+  );
+
+  working = working.map((it) => {
+    if (it.pillar !== 'KOKURIKULUM') return it;
+    const u = it.jawatanRasmi.trim().toUpperCase();
+    if (
+      !hasSuKokoCanonical &&
+      suKokoDef &&
+      u === 'SETIAUSAHA KOKURIKULUM & PENYELARAS PAJSK'
+    ) {
+      return {
+        ...it,
+        id: suKokoDef.id || it.id,
+        jawatanRasmi: suKokoDef.jawatanRasmi,
+        skpmStandardRef: suKokoDef.skpmStandardRef,
+        deskripsiTugas: suKokoDef.deskripsiTugas,
+      };
+    }
+    if (
+      !hasSuSukanCanonical &&
+      suSukanDef &&
+      u === 'SETIAUSAHA SUKAN & PENYELARAS 1MURID 1SUKAN (1M1S)'
+    ) {
+      return {
+        ...it,
+        id: suSukanDef.id || it.id,
+        jawatanRasmi: suSukanDef.jawatanRasmi,
+        skpmStandardRef: suSukanDef.skpmStandardRef,
+        deskripsiTugas: suSukanDef.deskripsiTugas,
+      };
+    }
+    return it;
+  });
+
+  // Ensure all required org-chart additions & broad Kokurikulum core posts exist if missing
+  const requiredOrgChartPosts: Array<{
+    defaultId: string;
+    pillar: MySGPillar;
+    matchRegex: RegExp;
+  }> = [
+    {
+      defaultId: 'PENTADBIRAN_25_Setiausaha Dialog Prestasi',
+      pillar: 'PENTADBIRAN',
+      matchRegex: /DIALOG\s+PRESTASI/i,
+    },
+    {
+      defaultId: 'PENTADBIRAN_26_Pembantu Prasekolah (PPM)',
+      pillar: 'PENTADBIRAN',
+      matchRegex: /PEMBANTU\s+PRASEKOLAH|\bPPM\b/i,
+    },
+    {
+      defaultId: 'KURIKULUM_16_Penyelaras MBMMBI',
+      pillar: 'KURIKULUM',
+      matchRegex: /PENYELARAS\s+MBMMBI/i,
+    },
+    {
+      defaultId: 'KURIKULUM_16B_Penyelaras Program HIP / DLP',
+      pillar: 'KURIKULUM',
+      matchRegex: /\bHIP\b|\bDLP\b|HIGHLY\s+IMMERSIVE/i,
+    },
+    {
+      defaultId: 'KURIKULUM_16C_Penyelaras TMK / Teknologi Digital',
+      pillar: 'KURIKULUM',
+      matchRegex: /\bTMK\b|TEKNOLOGI\s+DIGITAL/i,
+    },
+    {
+      defaultId: 'HEM_2B_Penyelaras Aduan & Disiplin Murid',
+      pillar: 'HEM',
+      matchRegex: /ADUAN.*DISIPLIN|PENYELARAS\s+ADUAN/i,
+    },
+    {
+      defaultId: 'HEM_10_Guru Bimbingan & Kaunseling',
+      pillar: 'HEM',
+      matchRegex: /GURU\s+BIMBINGAN/i,
+    },
+    {
+      defaultId: 'HEM_10B_Penyelaras Amalan Guru Penyayang',
+      pillar: 'HEM',
+      matchRegex: /AMALAN\s+GURU\s+PENYAYANG|GURU\s+PENYAYANG/i,
+    },
+    {
+      defaultId: 'HEM_10C_Penyelaras Program Mentor-Mentee',
+      pillar: 'HEM',
+      matchRegex: /MENTOR[\s-]*MENTEE/i,
+    },
+    {
+      defaultId: 'HEM_9_Penyelaras Skim Pinjaman Buku Teks (SPBT / BOSS)',
+      pillar: 'HEM',
+      matchRegex: /\bSPBT\b|BUKU\s+TEKS/i,
+    },
+    {
+      defaultId: 'KOKURIKULUM_1_Setiausaha Kokurikulum',
+      pillar: 'KOKURIKULUM',
+      matchRegex: /^SETIAUSAHA\s+KOKURIKULUM/i,
+    },
+    {
+      defaultId: 'KOKURIKULUM_2_Setiausaha Sukan & Stor Sukan',
+      pillar: 'KOKURIKULUM',
+      matchRegex: /^SETIAUSAHA\s+SUKAN/i,
+    },
+    {
+      defaultId: 'KOKURIKULUM_15_Penyelaras Data Pentaksiran PAJSK',
+      pillar: 'KOKURIKULUM',
+      matchRegex: /DATA\s+PENTAKSIRAN\s+PAJSK|PENYELARAS.*\bPAJSK\b/i,
+    },
+    {
+      defaultId: 'KOKURIKULUM_3_Guru Penasihat Unit Kokurikulum',
+      pillar: 'KOKURIKULUM',
+      matchRegex: /GURU\s+PENASIHAT\s+UNIT\s+KOKURIKULUM/i,
+    },
+    {
+      defaultId: 'KOKURIKULUM_4_Penyelaras RIMUP & Lawatan',
+      pillar: 'KOKURIKULUM',
+      matchRegex: /RIMUP\s*(?:&|DAN)\s*LAWATAN/i,
+    },
+    {
+      defaultId: 'KOKURIKULUM_5_Ketua Rumah Sukan',
+      pillar: 'KOKURIKULUM',
+      matchRegex: /KETUA\s+RUMAH\s+SUKAN/i,
+    },
+    {
+      defaultId: 'KOKURIKULUM_12_Penyelaras Pembangunan Bakat & Jurulatih Pasukan Sekolah',
+      pillar: 'KOKURIKULUM',
+      matchRegex: /PEMBANGUNAN\s+BAKAT|JURULATIH\s+PASUKAN/i,
+    },
+    {
+      defaultId: 'KOKURIKULUM_13_Penyelaras Kejohanan Sukan Tahunan & Merentas Desa',
+      pillar: 'KOKURIKULUM',
+      matchRegex: /KEJOHANAN\s+SUKAN\s+TAHUNAN|MERENTAS\s+DESA/i,
+    },
+    {
+      defaultId: 'KOKURIKULUM_14_Penyelaras PALS (Program Alam Sekitar)',
+      pillar: 'KOKURIKULUM',
+      matchRegex: /\bPALS\b|ALAM\s+SEKITAR/i,
+    },
+  ];
+
+  for (const spec of requiredOrgChartPosts) {
+    const def = defaultById.get(spec.defaultId);
+    if (!def) continue;
+    const exists = working.some(
+      (it) => it.pillar === spec.pillar && spec.matchRegex.test(it.jawatanRasmi || '')
+    );
+    if (!exists) {
+      const lastPillarIdx = working.reduce(
+        (last, it, idx) => (it.pillar === spec.pillar ? idx : last),
+        -1
+      );
+      const insertAt = lastPillarIdx >= 0 ? lastPillarIdx + 1 : working.length;
+      working.splice(insertAt, 0, makeCleanClone(def));
+    }
+  }
+
+  // 6. Reconcile Kokurikulum Penyelaras (3 main categories × 6 independent equal-score RINGAN/1m slots = 18 posts)
+  for (const grp of KOKO_PENYELARAS_SLOT_GROUPS) {
+    const hasSlotOne = working.some(
+      (it) =>
+        it.pillar === 'KOKURIKULUM' &&
+        grp.slotRegex.test((it.jawatanRasmi || '').trim()) &&
+        (it.jawatanRasmi || '').trim().match(grp.slotRegex)?.[1] === '1'
+    );
+
+    const upgradedList: MySGJawatankuasaItem[] = [];
+    let promotedLegacy = false;
+
+    for (const it of working) {
+      if (it.pillar !== 'KOKURIKULUM') {
+        upgradedList.push(it);
+        continue;
+      }
+      const titleTrim = (it.jawatanRasmi || '').trim();
+      const slotMatch = titleTrim.match(grp.slotRegex);
+      if (slotMatch) {
+        const slotNum = slotMatch[1];
+        const targetTitle = `${grp.titlePrefix} ${slotNum}`;
+        const slotDef = defaultById.get(`${grp.idPrefix}_${slotNum}_${targetTitle}`);
+        upgradedList.push({
+          ...it,
+          id: slotDef?.id || `${grp.idPrefix}_${slotNum}_${targetTitle}`,
+          kodMySG: slotDef?.kodMySG || grp.kodMySG,
+          jawatankuasaInduk: grp.jawatankuasaInduk,
+          jawatanRasmi: targetTitle,
+          tahapBeban: 'RINGAN',
+          mataBeban: 1,
+          isOptionalSlot: true,
+        });
+        continue;
+      }
+
+      const isLegacyCombined =
+        grp.legacyRegex.test(titleTrim) &&
+        !/KOAKADEMIK/i.test(titleTrim) &&
+        !/SETIAUSAHA/i.test(titleTrim);
+
+      if (isLegacyCombined) {
+        if (!hasSlotOne && !promotedLegacy) {
+          promotedLegacy = true;
+          const slot1Def = defaultById.get(
+            `${grp.idPrefix}_1_${grp.titlePrefix} 1`
+          );
+          upgradedList.push({
+            ...it,
+            id: slot1Def?.id || `${grp.idPrefix}_1_${grp.titlePrefix} 1`,
+            kodMySG: slot1Def?.kodMySG || grp.kodMySG,
+            jawatankuasaInduk: grp.jawatankuasaInduk,
+            jawatanRasmi: `${grp.titlePrefix} 1`,
+            tahapBeban: 'RINGAN',
+            mataBeban: 1,
+            skpmStandardRef: slot1Def?.skpmStandardRef || it.skpmStandardRef,
+            deskripsiTugas: slot1Def?.deskripsiTugas || it.deskripsiTugas,
+            isOptionalSlot: true,
+          });
+        }
+        // Drop redundant legacy combined placeholder after promoting/matching slot 1
+        continue;
+      }
+
+      upgradedList.push(it);
+    }
+    working = upgradedList;
+
+    // Ensure all 6 slots (1..6) exist in order with identical score (RINGAN / 1m) and optional flag
+    for (let slot = 1; slot <= 6; slot++) {
+      const targetTitle = `${grp.titlePrefix} ${slot}`;
+      const existingIdx = working.findIndex(
+        (it) =>
+          it.pillar === 'KOKURIKULUM' &&
+          it.jawatanRasmi.trim().toUpperCase() === targetTitle.toUpperCase()
+      );
+      if (existingIdx === -1) {
+        const slotDef = defaultById.get(`${grp.idPrefix}_${slot}_${targetTitle}`);
+        const newSlotItem: MySGJawatankuasaItem = slotDef
+          ? makeCleanClone(slotDef)
+          : {
+              id: `${grp.idPrefix}_${slot}_${targetTitle}`,
+              kodMySG: grp.kodMySG,
+              pillar: 'KOKURIKULUM',
+              jawatankuasaInduk: grp.jawatankuasaInduk,
+              jawatanRasmi: targetTitle,
+              tahapBeban: 'RINGAN',
+              mataBeban: 1,
+              skpmBucket: 'Std 3.2',
+              skpmStandardRef: `SKPM Std 3.2 — ${grp.jawatankuasaInduk}`,
+              deskripsiTugas: '',
+              assignedTeacherId: '',
+              assignedTeacherName: '',
+              ahliList: [],
+              isOptionalSlot: true,
+            };
+
+        const prevSlotTitle = `${grp.titlePrefix} ${slot - 1}`.toUpperCase();
+        const prevIdx =
+          slot > 1
+            ? working.findIndex(
+                (it) =>
+                  it.pillar === 'KOKURIKULUM' &&
+                  it.jawatanRasmi.trim().toUpperCase() === prevSlotTitle
+              )
+            : -1;
+        const lastSameCatIdx = working.reduce(
+          (last, it, idx) =>
+            it.pillar === 'KOKURIKULUM' && grp.slotRegex.test(it.jawatanRasmi.trim()) ? idx : last,
+          -1
+        );
+        const firstKokoIdx = working.findIndex((it) => it.pillar === 'KOKURIKULUM');
+        const suSukanIdx = working.findIndex(
+          (it) =>
+            it.pillar === 'KOKURIKULUM' &&
+            /SETIAUSAHA\s+SUKAN/i.test(it.jawatanRasmi || '')
+        );
+        const insertAt =
+          prevIdx >= 0
+            ? prevIdx + 1
+            : lastSameCatIdx >= 0
+            ? lastSameCatIdx + 1
+            : suSukanIdx >= 0
+            ? suSukanIdx + 1
+            : firstKokoIdx >= 0
+            ? firstKokoIdx
+            : working.length;
+        working.splice(insertAt, 0, newSlotItem);
+      }
+    }
+  }
+
+  return working;
+}
+
 export function mergeMySGCatalogWithSaved(
   savedList?: MySGJawatankuasaItem[] | null
 ): MySGJawatankuasaItem[] {
@@ -1220,13 +2685,14 @@ export function mergeMySGCatalogWithSaved(
       MYSG_DEFAULT_CATALOG.map((item, idx) => ({
         ...item,
         id: getMySGItemId(item, idx),
+        assignedTeacherId: '',
+        assignedTeacherName: '',
         ahliList: item.ahliList ? [...item.ahliList] : [],
       }))
     );
   }
 
-  // When a saved catalog exists (including 79 imported items where multiple items share a Kod MySG),
-  // preserve every item by its unique id/row and NEVER collapse items sharing the same Kod MySG.
+  // When a saved catalog exists, preserve every item by its unique id/row and NEVER collapse items sharing the same Kod MySG.
   const defaultByComposite = new Map<string, MySGJawatankuasaItem>();
   MYSG_DEFAULT_CATALOG.forEach((d) => {
     const key = `${d.pillar}__${d.jawatanRasmi.toUpperCase().trim()}`;
@@ -1281,7 +2747,7 @@ export function mergeMySGCatalogWithSaved(
           ? s.id.trim()
           : `${pillar}_${idx + 1}_${cleanJawatan}`;
 
-      return {
+      const itemObj: MySGJawatankuasaItem = {
         id: uniqueId,
         kodMySG: (s.kodMySG || `JK-${idx + 1}`).trim(),
         pillar,
@@ -1299,13 +2765,19 @@ export function mergeMySGCatalogWithSaved(
         ahliList: cleanAhli,
         customDueDate: s.customDueDate || '',
       };
+
+      if (s.isOptionalSlot || def?.isOptionalSlot || isOptionalMySGSlot(itemObj)) {
+        itemObj.isOptionalSlot = true;
+      }
+      return itemObj;
     });
 
   // If a legacy partial catalog (<= 45 items, e.g. from older 26/40/43-item deduplicated version)
-  // was saved in Firestore, upgrade it cleanly to the full 79-item MYSG_DEFAULT_CATALOG while preserving all existing teacher & AJK appointments.
+  // was saved in Firestore, upgrade it cleanly to the full MYSG_DEFAULT_CATALOG while preserving all existing teacher, AJK, and custom items.
   if (normalizedSaved.length > 0 && normalizedSaved.length <= 45) {
     const savedById = new Map<string, MySGJawatankuasaItem>();
     const savedByComposite = new Map<string, MySGJawatankuasaItem>();
+    const savedByAlias = new Map<string, MySGJawatankuasaItem>();
     const savedByKodQueue = new Map<string, MySGJawatankuasaItem[]>();
 
     normalizedSaved.forEach((item, idx) => {
@@ -1313,6 +2785,10 @@ export function mergeMySGCatalogWithSaved(
       const compKey = `${item.pillar}__${item.jawatanRasmi.toUpperCase().trim()}`;
       if (!savedByComposite.has(compKey)) {
         savedByComposite.set(compKey, item);
+      }
+      const aliasTarget = getLegacySavedAliasTarget(item);
+      if (aliasTarget && !savedByAlias.has(aliasTarget)) {
+        savedByAlias.set(aliasTarget, item);
       }
       const kodKey = (item.kodMySG || '').toUpperCase().trim();
       if (kodKey) {
@@ -1323,19 +2799,32 @@ export function mergeMySGCatalogWithSaved(
     });
 
     const consumedSavedIds = new Set<string>();
+    const kodFallbackBlockedPrefixes = [
+      'JR04',
+      'JR12',
+      'JR16',
+      'JK04',
+      'PM01',
+      'PM02',
+      'PM03',
+      'PM04',
+    ];
 
-    const upgraded79 = MYSG_DEFAULT_CATALOG.map((def, defIdx) => {
+    const upgraded = MYSG_DEFAULT_CATALOG.map((def, defIdx) => {
       const defId = getMySGItemId(def, defIdx);
       const compKey = `${def.pillar}__${def.jawatanRasmi.toUpperCase().trim()}`;
       let matched =
-        savedById.get(defId.toUpperCase()) || savedByComposite.get(compKey);
+        savedById.get(defId.toUpperCase()) ||
+        savedByComposite.get(compKey) ||
+        savedByAlias.get(compKey);
 
       if (matched && consumedSavedIds.has(matched.id || '')) {
         matched = undefined;
       }
 
-      if (!matched) {
-        const kodKey = (def.kodMySG || '').toUpperCase().trim();
+      const kodKey = (def.kodMySG || '').toUpperCase().trim();
+      const allowKodFallback = !kodFallbackBlockedPrefixes.some((p) => kodKey.startsWith(p));
+      if (!matched && allowKodFallback) {
         const candidates = savedByKodQueue.get(kodKey) || [];
         matched = candidates.find((c) => !consumedSavedIds.has(c.id || ''));
       }
@@ -1349,6 +2838,8 @@ export function mergeMySGCatalogWithSaved(
         id: defId,
         assignedTeacherId: matched?.assignedTeacherId || '',
         assignedTeacherName: matched?.assignedTeacherName || '',
+        catatan: matched?.catatan || def.catatan || '',
+        customDueDate: matched?.customDueDate || def.customDueDate || '',
         ahliList:
           matched?.ahliList && matched.ahliList.length > 0
             ? [...matched.ahliList]
@@ -1358,10 +2849,18 @@ export function mergeMySGCatalogWithSaved(
       };
     });
 
-    return normalizeMySGItemsJKAhli(upgraded79);
+    // Preserve any extra custom items created by the user that were not matched to default catalog slots
+    const extraCustomItems = normalizedSaved.filter(
+      (item) =>
+        item.id &&
+        !consumedSavedIds.has(item.id) &&
+        !getLegacySavedAliasTarget(item)
+    );
+
+    return normalizeMySGItemsJKAhli(reconcileCatalogRequirements([...upgraded, ...extraCustomItems]));
   }
 
-  return normalizeMySGItemsJKAhli(normalizedSaved);
+  return normalizeMySGItemsJKAhli(reconcileCatalogRequirements(normalizedSaved));
 }
 
 export function computeTeacherWorkloadRadar(
@@ -2236,7 +3735,7 @@ export function downloadMySGImportTemplateExcel(
       'Mesyuarat Jawatankuasa Kokurikulum & Penyelarasan PAJSK Bil. 1',
       'JK Pengurusan Kokurikulum & PAJSK',
       'KOKURIKULUM',
-      'Setiausaha Kokurikulum & Penyelaras PAJSK',
+      'Setiausaha Kokurikulum',
     ],
   ];
   const wsTakwim = XLSX.utils.aoa_to_sheet(takwimRows);

@@ -550,201 +550,201 @@ const KURIKULUM_22_PORTFOLIOS: FullMySGPortfolioItem[] = [
     fileRefPrefix: '600-6/1',
   },
   {
-    kodMySG: 'JKPB05-BM [KP BAHASA MELAYU]',
-    legacyCodes: ['PM11-KP-BM'],
-    pillar: 'KURIKULUM',
-    jawatankuasaInduk: 'Panitia Bahasa Melayu',
-    jawatanRasmi: 'Ketua Panitia Bahasa Melayu',
-    tahapBeban: 'SEDERHANA',
-    mataBeban: 2,
-    skpmBucket: 'Std 3.1',
-    skpmStandardRef: 'SKPM Standard 3.1.2.1 — Pengurusan Mata Pelajaran Bahasa Melayu',
-    skpmCodeDisplay: 'STANDARD 3.1 • ASPEK 3.1.2',
-    skpmStandardTitle: 'STANDARD 3.1: PENGURUSAN KURIKULUM',
-    skpmAspekTitle: 'ASPEK 3.1.2: PENGURUSAN MATA PELAJARAN (PANITIA BAHASA MELAYU)',
-    skpmKualitiStatement: 'Panitia Bahasa Melayu diurus secara profesional bagi melonjakkan penguasaan dwibahasa murid.',
-    perincianTugas: 'Mempengerusikan mesyuarat panitia BM, menyemak RPT/DSKP, mengurus PCG BM dan program MBMMBI.',
-    fileRefPrefix: '600-3/BM',
-  },
-  {
     kodMySG: 'JKPB05-BC [KP BAHASA CINA]',
     legacyCodes: ['PM12-KP-BC'],
     pillar: 'KURIKULUM',
-    jawatankuasaInduk: 'Panitia Bahasa Cina',
-    jawatanRasmi: 'Ketua Panitia Bahasa Cina',
+    jawatankuasaInduk: 'JK Panitia Mata Pelajaran',
+    jawatanRasmi: 'Ketua Panitia Bahasa Cina (BC)',
     tahapBeban: 'SEDERHANA',
     mataBeban: 2,
     skpmBucket: 'Std 3.1',
-    skpmStandardRef: 'SKPM Standard 3.1.2.1 — Pengurusan Mata Pelajaran Bahasa Cina',
+    skpmStandardRef: 'SKPM Standard 3.1.2.1–3.1.2.4 — Pengurusan Panitia Bahasa Cina',
     skpmCodeDisplay: 'STANDARD 3.1 • ASPEK 3.1.2',
     skpmStandardTitle: 'STANDARD 3.1: PENGURUSAN KURIKULUM',
     skpmAspekTitle: 'ASPEK 3.1.2: PENGURUSAN MATA PELAJARAN (PANITIA BAHASA CINA)',
     skpmKualitiStatement: 'Panitia Bahasa Cina diurus secara sistematik dan terancang.',
-    perincianTugas: 'Mempengerusikan mesyuarat panitia BC, menyelaras RPT/RPH, program literasi BC dan peruntukan PCG.',
+    perincianTugas: 'Memimpin Panitia Bahasa Cina, mesyuarat panitia, penyelarasan DSKP/RPT, PCG panitia dan program peningkatan BC.',
     fileRefPrefix: '600-3/BC',
   },
   {
-    kodMySG: 'JKPB05-BI [KP BAHASA INGGERIS & HIP]',
-    legacyCodes: ['PM13-KP-BI'],
+    kodMySG: 'JKPB05-BM [KP BAHASA MELAYU]',
+    legacyCodes: ['PM11-KP-BM'],
     pillar: 'KURIKULUM',
-    jawatankuasaInduk: 'Panitia Bahasa Inggeris & Highly Immersive Programme (HIP)',
-    jawatanRasmi: 'Ketua Panitia Bahasa Inggeris & Penyelaras HIP',
+    jawatankuasaInduk: 'JK Panitia Mata Pelajaran',
+    jawatanRasmi: 'Ketua Panitia Bahasa Melayu (BM)',
     tahapBeban: 'SEDERHANA',
     mataBeban: 2,
     skpmBucket: 'Std 3.1',
-    skpmStandardRef: 'SKPM Standard 3.1.2.1 — Pengurusan Mata Pelajaran Bahasa Inggeris',
+    skpmStandardRef: 'SKPM Standard 3.1.2.1–3.1.2.4 — Pengurusan Panitia Bahasa Melayu',
+    skpmCodeDisplay: 'STANDARD 3.1 • ASPEK 3.1.2',
+    skpmStandardTitle: 'STANDARD 3.1: PENGURUSAN KURIKULUM',
+    skpmAspekTitle: 'ASPEK 3.1.2: PENGURUSAN MATA PELAJARAN (PANITIA BAHASA MELAYU)',
+    skpmKualitiStatement: 'Panitia Bahasa Melayu diurus secara profesional bagi melonjakkan penguasaan dwibahasa murid.',
+    perincianTugas: 'Memimpin Panitia Bahasa Melayu, mesyuarat panitia, penyelarasan DSKP/RPT, PCG panitia dan program pengukuhan BM.',
+    fileRefPrefix: '600-3/BM',
+  },
+  {
+    kodMySG: 'JKPB05-BI [KP BAHASA INGGERIS]',
+    legacyCodes: ['PM13-KP-BI', 'JKPB05-BI [KP BAHASA INGGERIS & HIP]'],
+    pillar: 'KURIKULUM',
+    jawatankuasaInduk: 'JK Panitia Mata Pelajaran',
+    jawatanRasmi: 'Ketua Panitia Bahasa Inggeris (BI)',
+    tahapBeban: 'SEDERHANA',
+    mataBeban: 2,
+    skpmBucket: 'Std 3.1',
+    skpmStandardRef: 'SKPM Standard 3.1.2.1–3.1.2.4 — Pengurusan Panitia Bahasa Inggeris',
     skpmCodeDisplay: 'STANDARD 3.1 • ASPEK 3.1.2',
     skpmStandardTitle: 'STANDARD 3.1: PENGURUSAN KURIKULUM',
     skpmAspekTitle: 'ASPEK 3.1.2: PENGURUSAN MATA PELAJARAN (PANITIA BAHASA INGGERIS)',
-    skpmKualitiStatement: 'Panitia Bahasa Inggeris dan program imersif HIP dilaksanakan secara menyeluruh.',
-    perincianTugas: 'Menyelaras pengurusan Panitia BI, penjajaran CEFR serta aktiviti Highly Immersive Programme (HIP).',
+    skpmKualitiStatement: 'Panitia Bahasa Inggeris dilaksanakan secara menyeluruh mengikut penjajaran CEFR.',
+    perincianTugas: 'Memimpin Panitia Bahasa Inggeris, mesyuarat panitia, penyelarasan CEFR/DSKP/RPT dan program peningkatan BI.',
     fileRefPrefix: '600-3/BI',
   },
   {
     kodMySG: 'JKPB05-MT [KP MATEMATIK]',
     legacyCodes: ['PM14-KP-MT'],
     pillar: 'KURIKULUM',
-    jawatankuasaInduk: 'Panitia Matematik',
-    jawatanRasmi: 'Ketua Panitia Matematik',
+    jawatankuasaInduk: 'JK Panitia Mata Pelajaran',
+    jawatanRasmi: 'Ketua Panitia Matematik (MT)',
     tahapBeban: 'SEDERHANA',
     mataBeban: 2,
     skpmBucket: 'Std 3.1',
-    skpmStandardRef: 'SKPM Standard 3.1.2.1 — Pengurusan Mata Pelajaran Matematik',
+    skpmStandardRef: 'SKPM Standard 3.1.2.1–3.1.2.4 — Pengurusan Panitia Matematik',
     skpmCodeDisplay: 'STANDARD 3.1 • ASPEK 3.1.2',
     skpmStandardTitle: 'STANDARD 3.1: PENGURUSAN KURIKULUM',
     skpmAspekTitle: 'ASPEK 3.1.2: PENGURUSAN MATA PELAJARAN (PANITIA MATEMATIK)',
     skpmKualitiStatement: 'Panitia Matematik diurus secara berfokus bagi meningkatkan kemahiran numerasi dan KBAT murid.',
-    perincianTugas: 'Menyelaras Panitia Matematik, klinik sifir/numerasi, penggunaan ABM dan analisis PBD/UASA Matematik.',
+    perincianTugas: 'Memimpin Panitia Matematik, mesyuarat panitia, penyelarasan DSKP/RPT dan intervensi penguasaan fakta asas.',
     fileRefPrefix: '600-3/MT',
   },
   {
     kodMySG: 'JKPB05-SN [KP SAINS]',
     legacyCodes: ['PM15-KP-SN'],
     pillar: 'KURIKULUM',
-    jawatankuasaInduk: 'Panitia Sains & STEM',
-    jawatanRasmi: 'Ketua Panitia Sains',
+    jawatankuasaInduk: 'JK Panitia Mata Pelajaran',
+    jawatanRasmi: 'Ketua Panitia Sains (SN)',
     tahapBeban: 'SEDERHANA',
     mataBeban: 2,
     skpmBucket: 'Std 3.1',
-    skpmStandardRef: 'SKPM Standard 3.1.2.1 — Pengurusan Mata Pelajaran Sains',
+    skpmStandardRef: 'SKPM Standard 3.1.2.1–3.1.2.4 — Pengurusan Panitia Sains',
     skpmCodeDisplay: 'STANDARD 3.1 • ASPEK 3.1.2',
     skpmStandardTitle: 'STANDARD 3.1: PENGURUSAN KURIKULUM',
     skpmAspekTitle: 'ASPEK 3.1.2: PENGURUSAN MATA PELAJARAN (PANITIA SAINS)',
     skpmKualitiStatement: 'Panitia Sains dan amali makmal diurus secara inkuiri dan terancang.',
-    perincianTugas: 'Menyelaras Panitia Sains, pelaksanaan KPS/KMS di makmal sains serta pengurusan radas PCG Sains.',
+    perincianTugas: 'Memimpin Panitia Sains, pengurusan Bilik Sains, pelaksanaan KPS/amali wajib dan perbelanjaan PCG Sains.',
     fileRefPrefix: '600-3/SN',
   },
   {
     kodMySG: 'JKPB05-SEJ [KP SEJARAH]',
     pillar: 'KURIKULUM',
-    jawatankuasaInduk: 'Panitia Sejarah',
-    jawatanRasmi: 'Ketua Panitia Sejarah',
+    jawatankuasaInduk: 'JK Panitia Mata Pelajaran',
+    jawatanRasmi: 'Ketua Panitia Sejarah (SEJ)',
     tahapBeban: 'SEDERHANA',
     mataBeban: 2,
     skpmBucket: 'Std 3.1',
-    skpmStandardRef: 'SKPM Standard 3.1.2.1 — Pengurusan Mata Pelajaran Sejarah',
+    skpmStandardRef: 'SKPM Standard 3.1.2.1–3.1.2.4 — Pengurusan Panitia Sejarah',
     skpmCodeDisplay: 'STANDARD 3.1 • ASPEK 3.1.2',
     skpmStandardTitle: 'STANDARD 3.1: PENGURUSAN KURIKULUM',
     skpmAspekTitle: 'ASPEK 3.1.2: PENGURUSAN MATA PELAJARAN (PANITIA SEJARAH)',
     skpmKualitiStatement: 'Panitia Sejarah dan kajian kes Tahap 2 diurus secara patriotik dan sistematik.',
-    perincianTugas: 'Menyelaras Panitia Sejarah Tahun 4–6, pelaksanaan Kajian Kes Sejarah dan sambutan Bulan Kebangsaan.',
+    perincianTugas: 'Memimpin Panitia Sejarah Tahap 2, pelaksanaan Kajian Kes Sejarah dan sambutan Bulan Kebangsaan.',
     fileRefPrefix: '600-3/SEJ',
   },
   {
     kodMySG: 'JKPB05-RBT [KP RBT]',
     pillar: 'KURIKULUM',
-    jawatankuasaInduk: 'Panitia Reka Bentuk dan Teknologi (RBT)',
-    jawatanRasmi: 'Ketua Panitia Reka Bentuk & Teknologi (RBT)',
+    jawatankuasaInduk: 'JK Panitia Mata Pelajaran',
+    jawatanRasmi: 'Ketua Panitia Reka Bentuk dan Teknologi (RBT)',
     tahapBeban: 'SEDERHANA',
     mataBeban: 2,
     skpmBucket: 'Std 3.1',
-    skpmStandardRef: 'SKPM Standard 3.1.2.1 — Pengurusan Mata Pelajaran RBT',
+    skpmStandardRef: 'SKPM Standard 3.1.2.1–3.1.2.4 — Pengurusan Panitia RBT',
     skpmCodeDisplay: 'STANDARD 3.1 • ASPEK 3.1.2',
     skpmStandardTitle: 'STANDARD 3.1: PENGURUSAN KURIKULUM',
     skpmAspekTitle: 'ASPEK 3.1.2: PENGURUSAN MATA PELAJARAN (PANITIA RBT)',
     skpmKualitiStatement: 'Panitia RBT dan aktiviti berasaskan projek inovasi murid diurus dengan berkesan.',
-    perincianTugas: 'Menyelaras Panitia RBT Tahap 2, projek reka bentuk dan keselamatan peralatan bengkel RBT.',
+    perincianTugas: 'Memimpin Panitia RBT Tahap 2, pengurusan Bengkel RBT, keselamatan alatan dan projek reka bentuk murid.',
     fileRefPrefix: '600-3/RBT',
   },
   {
     kodMySG: 'JKPB05-PJPK [KP PJPK & SEGAK]',
     pillar: 'KURIKULUM',
-    jawatankuasaInduk: 'Panitia Pendidikan Jasmani & Pendidikan Kesihatan (PJPK)',
-    jawatanRasmi: 'Ketua Panitia PJPK & Penyelaras SEGAK',
+    jawatankuasaInduk: 'JK Panitia Mata Pelajaran',
+    jawatanRasmi: 'Ketua Panitia Pendidikan Jasmani & Pendidikan Kesihatan (PJPK) / SEGAK',
     tahapBeban: 'SEDERHANA',
     mataBeban: 2,
     skpmBucket: 'Std 3.1',
-    skpmStandardRef: 'SKPM Standard 3.1.2.1 — Pengurusan Mata Pelajaran PJPK & SEGAK',
+    skpmStandardRef: 'SKPM Standard 3.1.2.1 & 3.1.4.1 — Pengurusan Panitia PJPK & Ujian SEGAK',
     skpmCodeDisplay: 'STANDARD 3.1 • ASPEK 3.1.2',
     skpmStandardTitle: 'STANDARD 3.1: PENGURUSAN KURIKULUM',
     skpmAspekTitle: 'ASPEK 3.1.2: PENGURUSAN MATA PELAJARAN (PANITIA PJPK)',
     skpmKualitiStatement: 'Panitia PJPK, stor sukan dan ujian kecergasan SEGAK dilaksanakan mengikut takwim KPM.',
-    perincianTugas: 'Menyelaras Panitia PJPK, ujian SEGAK Penggal 1 & 2 serta penyelenggaraan alatan stor PJ.',
+    perincianTugas: 'Memimpin Panitia PJPK, pengurusan Stor Sukan serta pelaksanaan ujian SEGAK dan BMI 5-9T dua kali setahun.',
     fileRefPrefix: '600-3/PJPK',
   },
   {
     kodMySG: 'JKPB05-PSV [KP PENDIDIKAN SENI VISUAL]',
     pillar: 'KURIKULUM',
-    jawatankuasaInduk: 'Panitia Pendidikan Seni Visual (PSV)',
-    jawatanRasmi: 'Ketua Panitia Pendidikan Seni Visual',
-    tahapBeban: 'RINGAN',
-    mataBeban: 1,
+    jawatankuasaInduk: 'JK Panitia Mata Pelajaran',
+    jawatanRasmi: 'Ketua Panitia Pendidikan Seni Visual (PSV)',
+    tahapBeban: 'SEDERHANA',
+    mataBeban: 2,
     skpmBucket: 'Std 3.1',
-    skpmStandardRef: 'SKPM Standard 3.1.2.1 — Pengurusan Mata Pelajaran PSV',
+    skpmStandardRef: 'SKPM Standard 3.1.2.1–3.1.2.4 — Pengurusan Panitia PSV',
     skpmCodeDisplay: 'STANDARD 3.1 • ASPEK 3.1.2',
     skpmStandardTitle: 'STANDARD 3.1: PENGURUSAN KURIKULUM',
     skpmAspekTitle: 'ASPEK 3.1.2: PENGURUSAN MATA PELAJARAN (PANITIA PSV)',
     skpmKualitiStatement: 'Panitia PSV memupuk daya kreativiti dan estetika murid secara terancang.',
-    perincianTugas: 'Menyelaras Panitia PSV, pameran karya seni murid dan perolehan bahan seni PCG.',
+    perincianTugas: 'Memimpin Panitia PSV, perolehan bahan seni PCG dan pameran karya seni visual murid.',
     fileRefPrefix: '600-3/PSV',
   },
   {
     kodMySG: 'JKPB05-MZ [KP PENDIDIKAN MUZIK]',
     pillar: 'KURIKULUM',
-    jawatankuasaInduk: 'Panitia Pendidikan Muzik',
-    jawatanRasmi: 'Ketua Panitia Pendidikan Muzik',
-    tahapBeban: 'RINGAN',
-    mataBeban: 1,
+    jawatankuasaInduk: 'JK Panitia Mata Pelajaran',
+    jawatanRasmi: 'Ketua Panitia Pendidikan Muzik (MZ)',
+    tahapBeban: 'SEDERHANA',
+    mataBeban: 2,
     skpmBucket: 'Std 3.1',
-    skpmStandardRef: 'SKPM Standard 3.1.2.1 — Pengurusan Mata Pelajaran Muzik',
+    skpmStandardRef: 'SKPM Standard 3.1.2.1–3.1.2.4 — Pengurusan Panitia Pendidikan Muzik',
     skpmCodeDisplay: 'STANDARD 3.1 • ASPEK 3.1.2',
     skpmStandardTitle: 'STANDARD 3.1: PENGURUSAN KURIKULUM',
     skpmAspekTitle: 'ASPEK 3.1.2: PENGURUSAN MATA PELAJARAN (PANITIA MUZIK)',
     skpmKualitiStatement: 'Panitia Pendidikan Muzik dan alatan muzik sekolah diurus secara aktif.',
-    perincianTugas: 'Menyelaras Panitia Muzik, latihan nyanyian lagu rasmi dan persembahan kesenian murid.',
+    perincianTugas: 'Memimpin Panitia Pendidikan Muzik, penyelenggaraan alatan muzik dan persembahan kesenian murid.',
     fileRefPrefix: '600-3/MZ',
-  },
-  {
-    kodMySG: 'JKPB05-PM [KP PENDIDIKAN MORAL]',
-    pillar: 'KURIKULUM',
-    jawatankuasaInduk: 'Panitia Pendidikan Moral',
-    jawatanRasmi: 'Ketua Panitia Pendidikan Moral',
-    tahapBeban: 'RINGAN',
-    mataBeban: 1,
-    skpmBucket: 'Std 3.1',
-    skpmStandardRef: 'SKPM Standard 3.1.2.1 — Pengurusan Mata Pelajaran Pendidikan Moral',
-    skpmCodeDisplay: 'STANDARD 3.1 • ASPEK 3.1.2',
-    skpmStandardTitle: 'STANDARD 3.1: PENGURUSAN KURIKULUM',
-    skpmAspekTitle: 'ASPEK 3.1.2: PENGURUSAN MATA PELAJARAN (PANITIA PENDIDIKAN MORAL)',
-    skpmKualitiStatement: 'Panitia Pendidikan Moral menghayati nilai murni dan pembentukan sahsiah murid.',
-    perincianTugas: 'Menyelaras Panitia Pendidikan Moral dan aktiviti amali nilai murni / khidmat masyarakat.',
-    fileRefPrefix: '600-3/PM',
   },
   {
     kodMySG: 'JKPB05-PAI [KP PENDIDIKAN ISLAM & TASMIK]',
     pillar: 'KURIKULUM',
-    jawatankuasaInduk: 'Panitia Pendidikan Islam & Program j-QAF / Tasmik',
-    jawatanRasmi: 'Ketua Panitia Pendidikan Islam & Penyelaras Tasmik',
+    jawatankuasaInduk: 'JK Panitia Mata Pelajaran',
+    jawatanRasmi: 'Ketua Panitia Pendidikan Islam (PAI)',
     tahapBeban: 'SEDERHANA',
     mataBeban: 2,
     skpmBucket: 'Std 3.1',
-    skpmStandardRef: 'SKPM Standard 3.1.2.1 — Pengurusan Panitia PAI & j-QAF',
+    skpmStandardRef: 'SKPM Standard 3.1.2.1–3.1.2.4 — Pengurusan Panitia Pendidikan Islam & j-QAF',
     skpmCodeDisplay: 'STANDARD 3.1 • ASPEK 3.1.2',
     skpmStandardTitle: 'STANDARD 3.1: PENGURUSAN KURIKULUM',
     skpmAspekTitle: 'ASPEK 3.1.2: PENGURUSAN MATA PELAJARAN (PANITIA PENDIDIKAN ISLAM)',
     skpmKualitiStatement: 'Panitia Pendidikan Islam, Kem Bestari Solat dan Tasmik diurus mengikut garis panduan KPM.',
-    perincianTugas: 'Menyelaras Panitia PAI, pelaksanaan waktu Tasmik, Kem Bestari Solat dan Kem Cemerlang Jawi.',
+    perincianTugas: 'Memimpin Panitia Pendidikan Islam (PAI), pelaksanaan Kem Bestari Solat, Tasmik/e-Pelaporan j-QAF dan penghayatan Adab murid Islam.',
     fileRefPrefix: '600-3/PAI',
+  },
+  {
+    kodMySG: 'JKPB05-PM [KP PENDIDIKAN MORAL]',
+    pillar: 'KURIKULUM',
+    jawatankuasaInduk: 'JK Panitia Mata Pelajaran',
+    jawatanRasmi: 'Ketua Panitia Pendidikan Moral (PM)',
+    tahapBeban: 'SEDERHANA',
+    mataBeban: 2,
+    skpmBucket: 'Std 3.1',
+    skpmStandardRef: 'SKPM Standard 3.1.2.1–3.1.2.4 — Pengurusan Panitia Pendidikan Moral',
+    skpmCodeDisplay: 'STANDARD 3.1 • ASPEK 3.1.2',
+    skpmStandardTitle: 'STANDARD 3.1: PENGURUSAN KURIKULUM',
+    skpmAspekTitle: 'ASPEK 3.1.2: PENGURUSAN MATA PELAJARAN (PANITIA PENDIDIKAN MORAL)',
+    skpmKualitiStatement: 'Panitia Pendidikan Moral menghayati nilai murni dan pembentukan sahsiah murid.',
+    perincianTugas: 'Memimpin Panitia Pendidikan Moral (PM), mesyuarat panitia, penyelarasan DSKP/RPT serta program pemupukan nilai murni murid.',
+    fileRefPrefix: '600-3/PM',
   },
   {
     kodMySG: 'JKPB12 [PENYELARAS PRASEKOLAH]',
@@ -1401,33 +1401,52 @@ export const ALL_79_MYSG_PORTFOLIOS: FullMySGPortfolioItem[] = [
   ...KOKO_16_PORTFOLIOS,
 ];
 
-// Merge the 79 official portfolios with saved Firestore items (`mysg_jawatankuasa_assignments`)
+// Merge official portfolios with saved/canonical MySG catalog items (`mysg_catalog`)
 function hydrate79PortfoliosWithSaved(
   savedItems?: MySGJawatankuasaItem[] | null
 ): FullMySGPortfolioItem[] {
   const mergedBase = mergeMySGCatalogWithSaved(savedItems);
-  const byCode = new Map<string, MySGJawatankuasaItem>();
+  const byUniqueCode = new Map<string, MySGJawatankuasaItem>();
+  const codeCounts = new Map<string, number>();
   const byTitle = new Map<string, MySGJawatankuasaItem>();
+  const byPillarJawatan = new Map<string, MySGJawatankuasaItem>();
 
   mergedBase.forEach((it) => {
-    if (it.kodMySG) byCode.set(it.kodMySG.toUpperCase(), it);
-    const normTitle = `${it.jawatankuasaInduk}__${it.jawatanRasmi}`.toUpperCase();
+    const codeKey = (it.kodMySG || '').toUpperCase().trim();
+    if (codeKey) {
+      codeCounts.set(codeKey, (codeCounts.get(codeKey) || 0) + 1);
+    }
+  });
+
+  mergedBase.forEach((it) => {
+    const codeKey = (it.kodMySG || '').toUpperCase().trim();
+    if (codeKey && codeCounts.get(codeKey) === 1) {
+      byUniqueCode.set(codeKey, it);
+    }
+    const normTitle = `${it.jawatankuasaInduk}__${it.jawatanRasmi}`.toUpperCase().trim();
     byTitle.set(normTitle, it);
+    const pillarJawatanKey = `${it.pillar}__${it.jawatanRasmi}`.toUpperCase().trim();
+    byPillarJawatan.set(pillarJawatanKey, it);
   });
 
   if (Array.isArray(savedItems)) {
     savedItems.forEach((it) => {
-      if (it?.kodMySG) byCode.set(it.kodMySG.toUpperCase(), it);
-      const normTitle = `${it?.jawatankuasaInduk || ''}__${it?.jawatanRasmi || ''}`.toUpperCase();
-      byTitle.set(normTitle, it);
+      if (!it) return;
+      const normTitle = `${it.jawatankuasaInduk || ''}__${it.jawatanRasmi || ''}`.toUpperCase().trim();
+      if (!byTitle.has(normTitle)) byTitle.set(normTitle, it);
+      const pillarJawatanKey = `${it.pillar || ''}__${it.jawatanRasmi || ''}`.toUpperCase().trim();
+      if (!byPillarJawatan.has(pillarJawatanKey)) byPillarJawatan.set(pillarJawatanKey, it);
     });
   }
 
-  return ALL_79_MYSG_PORTFOLIOS.map((def) => {
-    let matched = byCode.get(def.kodMySG.toUpperCase());
+  const matchedMergedIds = new Set<string>();
+  const usedKodKeys = new Set<string>();
+
+  const hydratedDefs: FullMySGPortfolioItem[] = ALL_79_MYSG_PORTFOLIOS.map((def) => {
+    let matched = byUniqueCode.get(def.kodMySG.toUpperCase().trim());
     if (!matched && def.legacyCodes) {
       for (const leg of def.legacyCodes) {
-        const m = byCode.get(leg.toUpperCase());
+        const m = byUniqueCode.get(leg.toUpperCase().trim());
         if (m) {
           matched = m;
           break;
@@ -1435,9 +1454,19 @@ function hydrate79PortfoliosWithSaved(
       }
     }
     if (!matched) {
-      const normTitle = `${def.jawatankuasaInduk}__${def.jawatanRasmi}`.toUpperCase();
+      const normTitle = `${def.jawatankuasaInduk}__${def.jawatanRasmi}`.toUpperCase().trim();
       matched = byTitle.get(normTitle);
     }
+    if (!matched) {
+      const pillarJawatanKey = `${def.pillar}__${def.jawatanRasmi}`.toUpperCase().trim();
+      matched = byPillarJawatan.get(pillarJawatanKey);
+    }
+
+    if (matched) {
+      if (matched.id) matchedMergedIds.add(matched.id);
+      matchedMergedIds.add(`${matched.pillar}__${matched.jawatanRasmi}`.toUpperCase().trim());
+    }
+    usedKodKeys.add(def.kodMySG.toUpperCase().trim());
 
     const cleanAhli: MySGAhliItem[] = Array.isArray(matched?.ahliList)
       ? matched!.ahliList!
@@ -1450,11 +1479,67 @@ function hydrate79PortfoliosWithSaved(
 
     return {
       ...def,
+      tahapBeban: matched?.tahapBeban || def.tahapBeban,
+      mataBeban: matched?.mataBeban ?? def.mataBeban,
       assignedTeacherId: matched?.assignedTeacherId || '',
       assignedTeacherName: matched?.assignedTeacherName || '',
       ahliList: cleanAhli,
     };
   });
+
+  // Include all remaining canonical JR positions from mergedBase (e.g. Penyelaras Perpustakaan, HIP/DLP, TMK, Pegawai Stor, dual Aset & Kokurikulum slots)
+  const extraPortfolios: FullMySGPortfolioItem[] = [];
+  mergedBase.forEach((it) => {
+    const pKey = `${it.pillar}__${it.jawatanRasmi}`.toUpperCase().trim();
+    if ((it.id && matchedMergedIds.has(it.id)) || matchedMergedIds.has(pKey)) {
+      return;
+    }
+
+    let uniqueKod = (it.kodMySG || it.id || it.jawatanRasmi).trim();
+    if (usedKodKeys.has(uniqueKod.toUpperCase())) {
+      uniqueKod = `${uniqueKod} · ${it.jawatanRasmi}`;
+    }
+    usedKodKeys.add(uniqueKod.toUpperCase());
+
+    const skpmBucketLabel = it.skpmBucket || 'Std 1 & 2';
+    const cleanAhli: MySGAhliItem[] = Array.isArray(it.ahliList)
+      ? it.ahliList
+          .filter((a) => a && (a.teacherId || a.teacherName))
+          .map((a) => ({
+            teacherId: String(a.teacherId || '').trim(),
+            teacherName: String(a.teacherName || '').trim().toUpperCase(),
+          }))
+      : [];
+
+    extraPortfolios.push({
+      kodMySG: uniqueKod,
+      pillar: it.pillar,
+      jawatankuasaInduk: it.jawatankuasaInduk,
+      jawatanRasmi: it.jawatanRasmi,
+      tahapBeban: it.tahapBeban,
+      mataBeban: it.mataBeban,
+      skpmBucket: skpmBucketLabel,
+      skpmStandardRef: it.skpmStandardRef || `SKPM ${skpmBucketLabel} — ${it.jawatankuasaInduk}`,
+      skpmCodeDisplay: `${skpmBucketLabel.toUpperCase()} • ${it.pillar}`,
+      skpmStandardTitle: `SKPM KUALITI@SEKOLAH (${skpmBucketLabel.toUpperCase()})`,
+      skpmAspekTitle: it.jawatankuasaInduk.toUpperCase(),
+      skpmKualitiStatement: it.deskripsiTugas || it.skpmStandardRef || it.jawatankuasaInduk,
+      perincianTugas: it.deskripsiTugas || it.skpmStandardRef || it.jawatanRasmi,
+      fileRefPrefix:
+        it.pillar === 'PENTADBIRAN'
+          ? '100-1/1'
+          : it.pillar === 'KURIKULUM'
+          ? '600-1/1'
+          : it.pillar === 'HEM'
+          ? '700-1/1'
+          : '800-1/1',
+      assignedTeacherId: it.assignedTeacherId || '',
+      assignedTeacherName: it.assignedTeacherName || '',
+      ahliList: cleanAhli,
+    });
+  });
+
+  return [...hydratedDefs, ...extraPortfolios];
 }
 
 // ============================================================================

@@ -22,6 +22,7 @@ import { UserProfile, SchoolSettings, PersonnelProfile } from '../../types';
 import {
   MYSG_DEFAULT_CATALOG,
   MySGJawatankuasaItem,
+  getMySGItemId,
 } from '../../utils/mysgJawatankuasaCatalog';
 import {
   AISetiausahaDocument,
@@ -58,7 +59,7 @@ export const ModuleMemoMesyuarat: React.FC<Props> = ({
   const [selectedMemoId, setSelectedMemoId] = useState<string | null>(null);
 
   const [selectedKodMySG, setSelectedKodMySG] = useState<string>(
-    mysgItems[0]?.kodMySG || 'JK01-SU-PENGURUSAN'
+    mysgItems[0] ? getMySGItemId(mysgItems[0], 0) : 'JK01-SU-PENGURUSAN'
   );
   const [tajukMesyuarat, setTajukMesyuarat] = useState<string>(
     `MESYUARAT JAWATANKUASA BIL. 1/${academicYear}`
@@ -82,7 +83,11 @@ export const ModuleMemoMesyuarat: React.FC<Props> = ({
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
   const selectedCommittee = useMemo(
-    () => mysgItems.find((i) => i.kodMySG === selectedKodMySG) || null,
+    () =>
+      mysgItems.find(
+        (i, idx) =>
+          getMySGItemId(i, idx) === selectedKodMySG || i.kodMySG === selectedKodMySG
+      ) || null,
     [mysgItems, selectedKodMySG]
   );
 
@@ -167,7 +172,9 @@ export const ModuleMemoMesyuarat: React.FC<Props> = ({
       return;
     }
 
-    const comm = mysgItems.find((i) => i.kodMySG === kod);
+    const comm = mysgItems.find(
+      (i, idx) => getMySGItemId(i, idx) === kod || i.kodMySG === kod
+    );
     if (!comm) {
       setInvitedTeacherIds([]);
       return;
@@ -292,7 +299,7 @@ export const ModuleMemoMesyuarat: React.FC<Props> = ({
         academicYear: resolvedSession.primaryYear,
         academicYears: resolvedSession.academicYears,
         pillar: selectedCommittee?.pillar || 'PENTADBIRAN',
-        kodMySG: selectedKodMySG,
+        kodMySG: selectedCommittee?.kodMySG || selectedKodMySG,
         jawatankuasaInduk:
           selectedCommittee?.jawatankuasaInduk || 'JK Pengurusan & Pentadbiran Sekolah',
         jawatanRasmi: selectedCommittee?.jawatanRasmi || 'Setiausaha Mesyuarat',
@@ -331,7 +338,7 @@ export const ModuleMemoMesyuarat: React.FC<Props> = ({
           academicYear,
           title: tajukMesyuarat.trim().toUpperCase(),
           category: selectedCommittee?.pillar || 'PENTADBIRAN',
-          kodMySG: selectedKodMySG,
+          kodMySG: selectedCommittee?.kodMySG || selectedKodMySG,
           jawatankuasaInduk:
             selectedCommittee?.jawatankuasaInduk || 'JK Pengurusan Sekolah',
           dueDate: tarikhMesyuarat,
@@ -408,7 +415,9 @@ export const ModuleMemoMesyuarat: React.FC<Props> = ({
                 const nextKod = e.target.value;
                 setSelectedMemoId(null);
                 setSelectedKodMySG(nextKod);
-                const comm = mysgItems.find((i) => i.kodMySG === nextKod);
+                const comm = mysgItems.find(
+                  (i, idx) => getMySGItemId(i, idx) === nextKod || i.kodMySG === nextKod
+                );
                 if (comm) {
                   setTajukMesyuarat(
                     `MESYUARAT ${comm.jawatankuasaInduk.toUpperCase()} BIL. 1/${academicYear}`
@@ -427,9 +436,10 @@ export const ModuleMemoMesyuarat: React.FC<Props> = ({
               </option>
               {mysgItems.map((it, idx) => {
                 const ahliLen = Array.isArray(it.ahliList) ? it.ahliList.length : 0;
+                const itemId = getMySGItemId(it, idx);
                 return (
-                  <option key={`${it.kodMySG}_${idx}`} value={it.kodMySG}>
-                    {it.kodMySG} — {it.jawatankuasaInduk} (Penyelaras:{' '}
+                  <option key={itemId} value={itemId}>
+                    {it.kodMySG} — {it.jawatanRasmi} ({it.jawatankuasaInduk} · Penyelaras:{' '}
                     {it.assignedTeacherName || 'Tiada'} + {ahliLen} AJK)
                   </option>
                 );
