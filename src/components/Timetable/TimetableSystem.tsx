@@ -47,6 +47,7 @@ import {
   TimetableClash 
 } from './types';
 import { 
+  auditMatrixCompliance,
   autoPairPKARInGrid,
   createEmptyScheduleGrid, 
   detectScheduleClashes, 
@@ -1123,7 +1124,7 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
       hydrateSchedulePemulihanLinks(grid, guruPemulihanCode);
       let finalValidation = validateTimetable(grid, selectedYear, guruPemulihanCode);
       if (!finalValidation.isValid) {
-        const repaired = repairScheduleViolations(grid, selectedYear, guruPemulihanCode);
+        const repaired = repairScheduleViolations(grid, selectedYear, guruPemulihanCode, currentMatrix);
         grid = repaired.grid;
         hydrateSchedulePemulihanLinks(grid, guruPemulihanCode);
         finalValidation = validateTimetable(grid, selectedYear, guruPemulihanCode);
@@ -1194,10 +1195,13 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
           });
       }
 
+      const complianceCheck = auditMatrixCompliance(grid, currentMatrix, selectedYear);
       if (!finalValidation.isValid) {
         setSaveStatus(`Amaran: ${finalValidation.summaryText}${unplaced.length > 0 ? ` (${unplaced.length} waktu tidak dapat ditempatkan)` : ''}`);
-      } else if (unplaced.length > 0) {
-        setSaveStatus(`${finalValidation.summaryText} (${unplaced.length} waktu memerlukan pelarasan manual)`);
+      } else if (!complianceCheck.isCompliant || unplaced.length > 0) {
+        setSaveStatus(
+          `Amaran Agihan: ${finalValidation.summaryText} (${complianceCheck.mismatches.length} ketidakpatuhan Agihan${unplaced.length > 0 ? ` · ${unplaced.length} waktu di Dok` : ''})`
+        );
       } else {
         setSaveStatus(`Jadual waktu berjaya dijana & disimpan! ${finalValidation.summaryText}`);
       }
@@ -1824,6 +1828,11 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
                     {timetableValidation.crossRecessCount} Rentas Rehat
                   </span>
                 )}
+                {!healthDiagnostic.compliance.isCompliant && (
+                  <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[10px] font-black">
+                    {healthDiagnostic.compliance.mismatches.length} Ketidakpatuhan Agihan
+                  </span>
+                )}
               </div>
               {hasDiagIssues && (
                 <button
@@ -1926,6 +1935,18 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
           <SchoolTimetableMatrix
             activeAcademicYear={selectedYear}
             schoolCode={activeSchoolCode}
+            initialMatrixData={matrixData}
+            initialClassTeachers={classTeachers}
+            onMatrixChange={(rows, teachersMap, yr) => {
+              if (yr === selectedYear) {
+                setMatrixData(
+                  hasAnyTeacherAssigned(rows) || !isLegacySchool
+                    ? rows
+                    : hydrateMatrixTeachers(rows, yr, true)
+                );
+                setClassTeachers(teachersMap);
+              }
+            }}
             onMatrixSaved={(rows, teachersMap, yr) => {
               if (yr === selectedYear) {
                 setMatrixData(

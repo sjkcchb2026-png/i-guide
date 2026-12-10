@@ -158,14 +158,12 @@ export function computeUnscheduledLessons(
       });
     }
 
-    // 3. All remaining regular subjects (plus Tahun 2 & 3 Klinik which 100% count in class periods)
+    // 3. All remaining regular subjects (plus Klinik periods across T1-T6)
     for (const row of matrixData) {
       const code = (row.subjectCode || '').toUpperCase().trim();
       const isKli = code.startsWith('KLI');
       if (!code || code.startsWith('PKAR')) continue;
-      if (isKli) {
-        if (grade < 2) continue;
-      } else if (handledCodes.has(code)) {
+      if (!isKli && handledCodes.has(code)) {
         continue;
       }
       const count = Number(row.periods?.[grade] || 0);
@@ -184,22 +182,41 @@ export function computeUnscheduledLessons(
       });
     }
 
-    // Count actually scheduled regular slots (and T2/T3 Klinik periods) for this grade
+    // Count actually scheduled regular slots (and T1-T6 Klinik periods) for this grade
     const scheduledCounts = new Map<string, number>();
     for (const day of DAYS_OF_WEEK) {
       const slots = getGradeDaySlots(grade, day, academicYear);
       for (const s of slots) {
-        if (
-          s.isRecess ||
-          s.slotId === 'PKAR' ||
-          s.slotId === 'MEMBACA' ||
-          s.slotId === 'TASMIK' ||
-          (grade === 1 && day !== 'JUMAAT' && s.slotId === 'W5')
-        ) {
+        if (s.isRecess || s.slotId === 'PKAR' || s.slotId === 'MEMBACA' || s.slotId === 'TASMIK') {
           continue;
         }
         const cell = schedule[grade]?.[day]?.[s.slotId];
         if (!cell || !cell.subjectCode) continue;
+
+        if (grade === 1 && day !== 'JUMAAT' && s.slotId === 'W5') {
+          const isAutoW5 = Boolean(
+            cell.isAutoPKAR || cell.klinikSubjectCode || (cell.subjectCode || '').includes('+PKAR')
+          );
+          if (isAutoW5) {
+            const kCode = (cell.klinikSubjectCode || cell.subjectCode.replace(/\+PKAR$/, '')).toUpperCase().trim();
+            if (kCode.startsWith('KLI')) {
+              scheduledCounts.set(kCode, (scheduledCounts.get(kCode) || 0) + (cell.periodLength ?? 1));
+            }
+          } else {
+            const regCode = cell.subjectCode.toUpperCase().trim();
+            if (
+              regCode &&
+              regCode !== 'PN' &&
+              regCode !== 'MEMBACA' &&
+              regCode !== 'KEROHANIAN' &&
+              regCode !== 'TASMIK' &&
+              !regCode.startsWith('PKAR')
+            ) {
+              scheduledCounts.set(regCode, (scheduledCounts.get(regCode) || 0) + 1);
+            }
+          }
+          continue;
+        }
 
         // Count paired Klinik 0.5+0.5 entries inside a shared slot
         if (Array.isArray(cell.klinikHalfEntries) && cell.klinikHalfEntries.length > 0 && grade >= 2) {
@@ -235,9 +252,7 @@ export function computeUnscheduledLessons(
           continue;
         }
         if (code.startsWith('KLI')) {
-          if (grade >= 2) {
-            scheduledCounts.set(code, (scheduledCounts.get(code) || 0) + (cell.periodLength ?? 1));
-          }
+          scheduledCounts.set(code, (scheduledCounts.get(code) || 0) + (cell.periodLength ?? 1));
           continue;
         }
         scheduledCounts.set(code, (scheduledCounts.get(code) || 0) + 1);

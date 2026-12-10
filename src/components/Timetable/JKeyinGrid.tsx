@@ -234,7 +234,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
       let importedSchedule = res.schedule;
       const initialClashes = validateTimetable(importedSchedule, academicYear, guruPemulihanCode).clashCount;
       if (initialClashes > 0) {
-        const repaired = repairScheduleViolations(importedSchedule, academicYear, guruPemulihanCode);
+        const repaired = repairScheduleViolations(importedSchedule, academicYear, guruPemulihanCode, matrixData);
         if (repaired.validation.clashCount < initialClashes) {
           importedSchedule = repaired.grid;
         }

@@ -160,41 +160,14 @@ export function buildDefaultCurriculumMatrix(
       periods: {
         1: kp(1) ? 3 : 2,
         2: kp(2) ? 3 : 2,
-        3: 2,
-        4: 2,
-        5: 2,
-        6: 2,
+        3: kp(3) ? 4 : 2,
+        4: kp(4) ? 4 : 2,
+        5: kp(5) ? 4 : 2,
+        6: kp(6) ? 4 : 2,
       },
       teachers: t({ 1: 'TKI', 2: 'TKI', 3: 'TKI', 4: 'JW', 5: 'JW', 6: 'JW' }),
     },
-    // 10. Pendidikan Kesihatan (PK)
-    {
-      id: 'pk',
-      category: 'COMMON',
-      subjectName: 'PENDIDIKAN KESIHATAN',
-      subjectCode: 'PK',
-      periods: { 1: kp(1) ? 0 : 1, 2: kp(2) ? 0 : 1, 3: 1, 4: 1, 5: 1, 6: 1 },
-      teachers: t({ 1: 'TKI', 2: 'TKI', 3: 'TKI', 4: 'JW', 5: 'JW', 6: 'JW' }),
-    },
-    // 11. Muzik (MZ)
-    {
-      id: 'mz',
-      category: 'COMMON',
-      subjectName: 'PENDIDIKAN MUZIK',
-      subjectCode: 'MZ',
-      periods: { 1: kp(1) ? 0 : 1, 2: kp(2) ? 0 : 1, 3: 1, 4: 1, 5: 1, 6: 1 },
-      teachers: t({ 1: 'LMI', 2: 'LMI', 3: 'LMI', 4: 'LRR', 5: 'LRR', 6: 'LRR' }),
-    },
-    // 12. Seni Visual (PSV)
-    {
-      id: 'psv',
-      category: 'COMMON',
-      subjectName: 'PENDIDIKAN SENI VISUAL',
-      subjectCode: 'PSV',
-      periods: { 1: kp(1) ? 0 : 2, 2: kp(2) ? 0 : 2, 3: 2, 4: 2, 5: 2, 6: 2 },
-      teachers: t({ 1: 'NCY', 2: 'NCY', 3: 'NCY', 4: 'KL', 5: 'KL', 6: 'KL' }),
-    },
-    // 13. Alam dan Manusia (AM) - KP2027 Tahap I Co-Teaching (Guru 1 & Guru 2)
+    // 10. Alam dan Manusia (AM) - KP2027 Tahap I Co-Teaching (Guru 1 & Guru 2)
     {
       id: 'am',
       category: 'KP2027_ONLY',
@@ -204,32 +177,128 @@ export function buildDefaultCurriculumMatrix(
       teachers: t({ 1: 'NCY', 2: 'NCY', 3: '', 4: '', 5: '', 6: '' }),
       secondaryTeachers: t({ 1: 'VY', 2: 'VY', 3: '', 4: '', 5: '', 6: '' }),
     },
+    // 11. Eksplorasi Seni dan Dunia (ESD) - KP2027 Tahap II
+    {
+      id: 'esd',
+      category: 'KP2027_ONLY',
+      subjectName: 'EKSPLORASI SENI DAN DUNIA (TAHAP II)',
+      subjectCode: 'ESD',
+      periods: { 1: 0, 2: 0, 3: kp(3) ? 3 : 0, 4: kp(4) ? 3 : 0, 5: 0, 6: 0 },
+      teachers: t({ 1: '', 2: '', 3: '', 4: '', 5: '', 6: '' }),
+    },
+    // 12. Eksplorasi Sains dan Teknologi (EST) - KP2027 Tahap II
+    {
+      id: 'est',
+      category: 'KP2027_ONLY',
+      subjectName: 'EKSPLORASI SAINS DAN TEKNOLOGI (TAHAP II)',
+      subjectCode: 'EST',
+      periods: { 1: 0, 2: 0, 3: kp(3) ? 3 : 0, 4: kp(4) ? 3 : 0, 5: 0, 6: 0 },
+      teachers: t({ 1: '', 2: '', 3: '', 4: '', 5: '', 6: '' }),
+    },
+    // 13. Teknologi dan Digital (TD) - KP2027 Tahap III
+    {
+      id: 'td',
+      category: 'KP2027_ONLY',
+      subjectName: 'TEKNOLOGI DAN DIGITAL (TAHAP III)',
+      subjectCode: 'TD',
+      periods: { 1: 0, 2: 0, 3: 0, 4: 0, 5: kp(5) ? 2 : 0, 6: kp(6) ? 2 : 0 },
+      teachers: t({ 1: '', 2: '', 3: '', 4: '', 5: '', 6: '' }),
+    },
     // 14. Sains (SN)
     {
       id: 'sn',
-      category: 'COMMON',
+      category: 'KSSR_LEGACY',
       subjectName: 'SAINS',
       subjectCode: 'SN',
-      periods: { 1: kp(1) ? 0 : 3, 2: kp(2) ? 0 : 3, 3: 3, 4: 4, 5: 4, 6: 4 },
+      periods: {
+        1: kp(1) ? 0 : 3,
+        2: kp(2) ? 0 : 3,
+        3: kp(3) ? 0 : 3,
+        4: kp(4) ? 0 : 4,
+        5: 4,
+        6: 4,
+      },
       teachers: t({ 1: 'NCY', 2: 'NCY', 3: 'NCY', 4: 'NCY', 5: 'NCY', 6: 'NCY' }),
     },
-    // 14. Sejarah (SEJ)
+    // 15. Pendidikan Kesihatan (PK)
     {
-      id: 'sej',
+      id: 'pk',
       category: 'KSSR_LEGACY',
-      subjectName: 'SEJARAH',
-      subjectCode: 'SEJ',
-      periods: { 1: 0, 2: 0, 3: 0, 4: 2, 5: 2, 6: 2 },
-      teachers: t({ 1: '', 2: '', 3: '', 4: 'LCI', 5: 'LCI', 6: 'LCI' }),
+      subjectName: 'PENDIDIKAN KESIHATAN',
+      subjectCode: 'PK',
+      periods: {
+        1: kp(1) ? 0 : 1,
+        2: kp(2) ? 0 : 1,
+        3: kp(3) ? 0 : 1,
+        4: kp(4) ? 0 : 1,
+        5: kp(5) ? 0 : 1,
+        6: kp(6) ? 0 : 1,
+      },
+      teachers: t({ 1: 'TKI', 2: 'TKI', 3: 'TKI', 4: 'JW', 5: 'JW', 6: 'JW' }),
     },
-    // 15. Reka Bentuk & Teknologi (RBT)
+    // 16. Seni Visual (PSV)
+    {
+      id: 'psv',
+      category: 'KSSR_LEGACY',
+      subjectName: 'PENDIDIKAN SENI VISUAL',
+      subjectCode: 'PSV',
+      periods: {
+        1: kp(1) ? 0 : 2,
+        2: kp(2) ? 0 : 2,
+        3: kp(3) ? 0 : 2,
+        4: kp(4) ? 0 : 2,
+        5: 2,
+        6: 2,
+      },
+      teachers: t({ 1: 'NCY', 2: 'NCY', 3: 'NCY', 4: 'KL', 5: 'KL', 6: 'KL' }),
+    },
+    // 17. Muzik (MZ)
+    {
+      id: 'mz',
+      category: 'KSSR_LEGACY',
+      subjectName: 'PENDIDIKAN MUZIK',
+      subjectCode: 'MZ',
+      periods: {
+        1: kp(1) ? 0 : 1,
+        2: kp(2) ? 0 : 1,
+        3: kp(3) ? 0 : 1,
+        4: kp(4) ? 0 : 1,
+        5: kp(5) ? 2 : 1,
+        6: kp(6) ? 2 : 1,
+      },
+      teachers: t({ 1: 'LMI', 2: 'LMI', 3: 'LMI', 4: 'LRR', 5: 'LRR', 6: 'LRR' }),
+    },
+    // 18. Reka Bentuk & Teknologi (RBT)
     {
       id: 'rbt',
       category: 'KSSR_LEGACY',
       subjectName: 'REKA BENTUK & TEKNOLOGI',
       subjectCode: 'RBT',
-      periods: { 1: 0, 2: 0, 3: 0, 4: 2, 5: 2, 6: 2 },
+      periods: {
+        1: 0,
+        2: 0,
+        3: 0,
+        4: kp(4) ? 0 : 2,
+        5: kp(5) ? 0 : 2,
+        6: kp(6) ? 0 : 2,
+      },
       teachers: t({ 1: '', 2: '', 3: '', 4: 'VY', 5: 'VY', 6: 'VY' }),
+    },
+    // 19. Sejarah (SEJ)
+    {
+      id: 'sej',
+      category: 'KSSR_LEGACY',
+      subjectName: 'SEJARAH',
+      subjectCode: 'SEJ',
+      periods: {
+        1: 0,
+        2: 0,
+        3: 0,
+        4: kp(4) ? 0 : 2,
+        5: 2,
+        6: 2,
+      },
+      teachers: t({ 1: '', 2: '', 3: '', 4: 'LCI', 5: 'LCI', 6: 'LCI' }),
     },
     // 16. Klinik Bahasa & Sains (Tahun 1 – Tahun 3: KLIBM, KLIBI, KLIMT, KLISN, KLIBC)
     // Tahun 1: Setiap Klinik (KLIBM, KLIBI, KLIMT, KLIBC / KLISN) digabung dengan PKAR sebagai 1 waktu berterusan (guru yang sama, tidak dipecahkan)

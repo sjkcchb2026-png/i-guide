@@ -13,10 +13,12 @@ import { PersonnelProfile } from '../../types';
 import { isTeacherForTimetable } from '../../utils/checkoutRules';
 import { OFFICIAL_TEACHERS, generateTeacherShortCode } from '../../constants/officialRoster';
 import {
+  buildDefaultCurriculumMatrix,
   getDefaultClassTeachers,
   getEffectiveMatrixRowPeriods,
   hasAnyTeacherAssigned,
   hydrateMatrixTeachers,
+  isGradeKP2027,
   normalizeSavedMatrixForKP2027,
 } from '../../constants/defaultCurriculumMatrix';
 import { useSchoolTenant } from '../../contexts/SchoolTenantContext';
@@ -64,12 +66,18 @@ export interface SubjectAllocationRow {
 interface SchoolTimetableMatrixProps {
   activeAcademicYear?: string;
   schoolCode?: string;
+  initialMatrixData?: SubjectAllocationRow[];
+  initialClassTeachers?: Record<number, string>;
+  onMatrixChange?: (rows: SubjectAllocationRow[], classTeachers: Record<number, string>, year: string) => void;
   onMatrixSaved?: (rows: SubjectAllocationRow[], classTeachers: Record<number, string>, year: string) => void;
 }
 
 export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
   activeAcademicYear = '2027',
   schoolCode: propSchoolCode,
+  initialMatrixData,
+  initialClassTeachers,
+  onMatrixChange,
   onMatrixSaved,
 }) => {
   const tenant = useSchoolTenant();
@@ -92,352 +100,18 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
 
   // 级任老师 (T1 - T6) 默认采用正式级任名册 (hanya untuk sekolah legasi YCC3404)
   const [classTeachers, setClassTeachers] = useState<Record<number, string>>(() =>
-    getDefaultClassTeachers(isLegacySchool)
+    initialClassTeachers && Object.values(initialClassTeachers).filter(Boolean).length > 0
+      ? initialClassTeachers
+      : getDefaultClassTeachers(isLegacySchool)
   );
 
-  // 判断某一年级在选定年份是否已采用 KP2027
-  // 2027: T1 | 2028: T1-T2 | 2029: T1-T3 | 2030: T1-T4 | 2031: T1-T5 | 2032+: T1-T6
-  const isGradeKP2027 = (yearStr: string, grade: number): boolean => {
-    const yr = parseInt(yearStr, 10) || 2027;
-    if (yr < 2027) return false;
-    const maxKP2027Grade = yr - 2026; // 2027->1, 2028->2, 2029->3...
-    return grade <= maxKP2027Grade;
-  };
-
-  // 生成严格符合 KP2027 / KSSR 逐年推进规则的预设科目表（节数与默认教师自动预填且不锁死）
-  const buildPresetRows = (yearStr: string): SubjectAllocationRow[] => {
-    const kp = (g: number) => isGradeKP2027(yearStr, g);
-    const emptyTeachers = () => ({ 1: '', 2: '', 3: '', 4: '', 5: '', 6: '' });
-
-    const baseRows: SubjectAllocationRow[] = [
-      // ================= 1. 共同核心科目 (KP2027 & KSSR Semakan 共有) =================
-      {
-        id: 'pn',
-        category: 'COMMON',
-        subjectName: 'PERHIMPUNAN',
-        subjectCode: 'PN',
-        periods: { 1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 6: 1 },
-        teachers: emptyTeachers(),
-      },
-      {
-        id: 'bc',
-        category: 'COMMON',
-        subjectName: 'BAHASA CINA',
-        subjectCode: 'BC',
-        // KPM 5 Nov 2026 文告：KP2027 Tahap I (T1 & T2) 华文保留 12 节；KP2027 T3-T4 为 9 节，T5-T6 为 7 节（或按学校需要微调）
-        periods: {
-          1: 12,
-          2: 12,
-          3: kp(3) ? 9 : 12,
-          4: kp(4) ? 9 : 10,
-          5: kp(5) ? 7 : 10,
-          6: kp(6) ? 7 : 10,
-        },
-        teachers: emptyTeachers(),
-      },
-      {
-        id: 'bm',
-        category: 'COMMON',
-        subjectName: 'BAHASA MELAYU',
-        subjectCode: 'BM',
-        periods: {
-          1: 10,
-          2: 10,
-          3: kp(3) ? 9 : 10,
-          4: kp(4) ? 9 : 8,
-          5: kp(5) ? 7 : 8,
-          6: kp(6) ? 7 : 8,
-        },
-        teachers: emptyTeachers(),
-      },
-      {
-        id: 'bi',
-        category: 'COMMON',
-        subjectName: 'BAHASA INGGERIS',
-        subjectCode: 'BI',
-        // KP2027: T1-T4 为 4 节，T5-T6 为 3 节；旧课表: T1-T3 为 5 节，T4-T6 为 6 节
-        periods: {
-          1: kp(1) ? 4 : 5,
-          2: kp(2) ? 4 : 5,
-          3: kp(3) ? 4 : 5,
-          4: kp(4) ? 4 : 6,
-          5: kp(5) ? 3 : 6,
-          6: kp(6) ? 3 : 6,
-        },
-        teachers: emptyTeachers(),
-      },
-      {
-        id: 'mt',
-        category: 'COMMON',
-        subjectName: 'MATEMATIK',
-        subjectCode: 'MT',
-        // KP2027: T1-T2 为 7 节，T3-T6 为 6 节；旧课表: T1-T6 皆为 6 节
-        periods: {
-          1: kp(1) ? 7 : 6,
-          2: kp(2) ? 7 : 6,
-          3: 6,
-          4: 6,
-          5: 6,
-          6: 6,
-        },
-        teachers: emptyTeachers(),
-      },
-      {
-        id: 'pm',
-        category: 'COMMON',
-        subjectName: 'PENDIDIKAN MORAL',
-        subjectCode: 'PM',
-        // KP2027: T1-T6 皆为 4 节；旧课表: T1-T3 为 4 节，T4-T6 为 5 节
-        periods: {
-          1: 4,
-          2: 4,
-          3: 4,
-          4: kp(4) ? 4 : 5,
-          5: kp(5) ? 4 : 5,
-          6: kp(6) ? 4 : 5,
-        },
-        teachers: emptyTeachers(),
-      },
-      {
-        id: 'pai',
-        category: 'COMMON',
-        subjectName: 'PENDIDIKAN ISLAM',
-        subjectCode: 'PAI',
-        // Waktu Serentak selaras dengan PM (T1-T3: 4节, T4-T6: 5节 / KP2027: 4节)
-        periods: {
-          1: 4,
-          2: 4,
-          3: 4,
-          4: kp(4) ? 4 : 5,
-          5: kp(5) ? 4 : 5,
-          6: kp(6) ? 4 : 5,
-        },
-        teachers: emptyTeachers(),
-      },
-      {
-        id: 'tasmik',
-        category: 'COMMON',
-        subjectName: 'PROGRAM TASMIK (SELEPAS SEKOLAH)',
-        subjectCode: 'TASMIK',
-        // Program Tasmik 2 waktu seminggu (Selepas sekolah - Rabu, Khamis, Jumaat)
-        periods: {
-          1: 2,
-          2: 2,
-          3: 2,
-          4: 2,
-          5: 2,
-          6: 2,
-        },
-        teachers: emptyTeachers(),
-      },
-      {
-        id: 'pj',
-        category: 'COMMON',
-        subjectName: 'PENDIDIKAN JASMANI',
-        subjectCode: 'PJ',
-        // KP2027: T1-T2 独立 PJ 3 节；T3-T6 为 PJPK 4 节；旧课表: PJ 2 节
-        periods: {
-          1: kp(1) ? 3 : 2,
-          2: kp(2) ? 3 : 2,
-          3: kp(3) ? 4 : 2,
-          4: kp(4) ? 4 : 2,
-          5: kp(5) ? 4 : 2,
-          6: kp(6) ? 4 : 2,
-        },
-        teachers: emptyTeachers(),
-      },
-
-      // ================= 2. KP2027 专属新设科目 (未进入 KP2027 的年级自动为 0) =================
-      {
-        id: 'am',
-        category: 'KP2027_ONLY',
-        subjectName: 'ALAM DAN MANUSIA: PEMBELAJARAN BERSEPADU',
-        subjectCode: 'AM',
-        // KP2027 Tahap I (T1: 5 节, T2: 3 节 · 双师协同教学 Co-Teaching)
-        periods: {
-          1: kp(1) ? 5 : 0,
-          2: kp(2) ? 3 : 0,
-          3: 0, 4: 0, 5: 0, 6: 0,
-        },
-        teachers: emptyTeachers(),
-        secondaryTeachers: emptyTeachers(),
-      },
-      {
-        id: 'esd',
-        category: 'KP2027_ONLY',
-        subjectName: 'EKSPLORASI SENI DAN DUNIA (TAHAP II)',
-        subjectCode: 'ESD',
-        periods: {
-          1: 0, 2: 0,
-          3: kp(3) ? 3 : 0,
-          4: kp(4) ? 3 : 0,
-          5: 0, 6: 0,
-        },
-        teachers: emptyTeachers(),
-      },
-      {
-        id: 'est',
-        category: 'KP2027_ONLY',
-        subjectName: 'EKSPLORASI SAINS DAN TEKNOLOGI (TAHAP II)',
-        subjectCode: 'EST',
-        periods: {
-          1: 0, 2: 0,
-          3: kp(3) ? 3 : 0,
-          4: kp(4) ? 3 : 0,
-          5: 0, 6: 0,
-        },
-        teachers: emptyTeachers(),
-      },
-      {
-        id: 'td',
-        category: 'KP2027_ONLY',
-        subjectName: 'TEKNOLOGI DAN DIGITAL (TAHAP III)',
-        subjectCode: 'TD',
-        periods: {
-          1: 0, 2: 0, 3: 0, 4: 0,
-          5: kp(5) ? 2 : 0,
-          6: kp(6) ? 2 : 0,
-        },
-        teachers: emptyTeachers(),
-      },
-
-      // ================= 3. KSSR SEMAKAN 旧课表科目 (已升入 KP2027 Tahap I 的年级严格清零) =================
-      {
-        id: 'sn',
-        category: 'KSSR_LEGACY',
-        subjectName: 'SAINS',
-        subjectCode: 'SN',
-        // T1-T4 进入 KP2027 后由 AM / EST 取代；T5-T6 在 KP2027 中保留 Sains 4 节
-        periods: {
-          1: kp(1) ? 0 : 3,
-          2: kp(2) ? 0 : 3,
-          3: kp(3) ? 0 : 3,
-          4: kp(4) ? 0 : 4,
-          5: 4,
-          6: 4,
-        },
-        teachers: emptyTeachers(),
-      },
-      {
-        id: 'pk',
-        category: 'KSSR_LEGACY',
-        subjectName: 'PENDIDIKAN KESIHATAN',
-        subjectCode: 'PK',
-        periods: {
-          1: kp(1) ? 0 : 1,
-          2: kp(2) ? 0 : 1,
-          3: kp(3) ? 0 : 1,
-          4: kp(4) ? 0 : 1,
-          5: kp(5) ? 0 : 1,
-          6: kp(6) ? 0 : 1,
-        },
-        teachers: emptyTeachers(),
-      },
-      {
-        id: 'psv',
-        category: 'KSSR_LEGACY',
-        subjectName: 'PENDIDIKAN SENI VISUAL',
-        subjectCode: 'PSV',
-        // KP2027 Tahap III (T5 & T6) 恢复 PSV 2 节
-        periods: {
-          1: kp(1) ? 0 : 2,
-          2: kp(2) ? 0 : 2,
-          3: kp(3) ? 0 : 2,
-          4: kp(4) ? 0 : 2,
-          5: 2,
-          6: 2,
-        },
-        teachers: emptyTeachers(),
-      },
-      {
-        id: 'mz',
-        category: 'KSSR_LEGACY',
-        subjectName: 'PENDIDIKAN MUZIK',
-        subjectCode: 'MZ',
-        // KP2027 Tahap III (T5 & T6) 为 2 节；旧课表为 1 节
-        periods: {
-          1: kp(1) ? 0 : 1,
-          2: kp(2) ? 0 : 1,
-          3: kp(3) ? 0 : 1,
-          4: kp(4) ? 0 : 1,
-          5: kp(5) ? 2 : 1,
-          6: kp(6) ? 2 : 1,
-        },
-        teachers: emptyTeachers(),
-      },
-      {
-        id: 'rbt',
-        category: 'KSSR_LEGACY',
-        subjectName: 'REKA BENTUK & TEKNOLOGI',
-        subjectCode: 'RBT',
-        periods: {
-          1: 0, 2: 0, 3: 0,
-          4: kp(4) ? 0 : 2,
-          5: kp(5) ? 0 : 2,
-          6: kp(6) ? 0 : 2,
-        },
-        teachers: emptyTeachers(),
-      },
-      {
-        id: 'sej',
-        category: 'KSSR_LEGACY',
-        subjectName: 'SEJARAH',
-        subjectCode: 'SEJ',
-        // KP2027 仅 Tahap III (T5 & T6) 有 Sejarah 2 节；旧课表 T4-T6 有 2 节
-        periods: {
-          1: 0, 2: 0, 3: 0,
-          4: kp(4) ? 0 : 2,
-          5: 2,
-          6: 2,
-        },
-        teachers: emptyTeachers(),
-      },
-      {
-        id: 'klibm',
-        category: 'COMMON',
-        subjectName: 'KLINIK BM (T.1: W5 + PKAR)',
-        subjectCode: 'KLIBM',
-        periods: { 1: 1, 2: 0.5, 3: 0.5, 4: 0, 5: 0, 6: 0 },
-        teachers: emptyTeachers(),
-      },
-      {
-        id: 'klibi',
-        category: 'COMMON',
-        subjectName: 'KLINIK BI (T.2–T.3 Sahaja)',
-        subjectCode: 'KLIBI',
-        periods: { 1: 0, 2: 0.5, 3: 0.5, 4: 0, 5: 0, 6: 0 },
-        teachers: emptyTeachers(),
-      },
-      {
-        id: 'klimt',
-        category: 'COMMON',
-        subjectName: 'KLINIK MT (T.1: W5 + PKAR)',
-        subjectCode: 'KLIMT',
-        periods: { 1: 1, 2: 0.5, 3: 0.5, 4: 0, 5: 0, 6: 0 },
-        teachers: emptyTeachers(),
-      },
-      {
-        id: 'klisn',
-        category: 'COMMON',
-        subjectName: 'KLINIK SN (T.1: W5 + PKAR)',
-        subjectCode: 'KLISN',
-        periods: { 1: 1, 2: 0.5, 3: 0.5, 4: 0, 5: 0, 6: 0 },
-        teachers: emptyTeachers(),
-      },
-      {
-        id: 'klibc',
-        category: 'COMMON',
-        subjectName: 'KLINIK BC (T.1: W5 + PKAR)',
-        subjectCode: 'KLIBC',
-        periods: { 1: 1, 2: 0.5, 3: 0.5, 4: 0, 5: 0, 6: 0 },
-        teachers: emptyTeachers(),
-      },
-    ];
-    return hydrateMatrixTeachers(baseRows, yearStr, isLegacySchool);
-  };
+  const buildPresetRows = (yearStr: string): SubjectAllocationRow[] =>
+    buildDefaultCurriculumMatrix(yearStr, { includeLegacyTeachers: isLegacySchool });
 
   const presetRows = useMemo(() => buildPresetRows(selectedYear), [selectedYear, isLegacySchool]);
-  const [matrixData, setMatrixData] = useState<SubjectAllocationRow[]>(presetRows);
+  const [matrixData, setMatrixData] = useState<SubjectAllocationRow[]>(() =>
+    initialMatrixData && initialMatrixData.length > 0 ? initialMatrixData : presetRows
+  );
 
   // 纯动态从 Firestore 读取 Master Data 教师名册（绝不使用任何硬编码假名册）
   useEffect(() => {
@@ -668,42 +342,62 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
     });
   }, [guruPemulihanCode]);
 
+  const syncMatrixLive = (nextRows: SubjectAllocationRow[], nextTeachers: Record<number, string> = classTeachers) => {
+    writeLocalMatrixBackup({
+      schoolCode: activeSchoolCode,
+      academicYear: selectedYear,
+      matrixData: nextRows,
+      classTeachers: nextTeachers,
+      syncedToFirestore: false,
+      updatedAtMs: Date.now(),
+    });
+    onMatrixChange?.(nextRows, nextTeachers, selectedYear);
+  };
+
   // 修改各科节数（完全不锁死）
   const handlePeriodChange = (rowId: string, grade: number, val: number) => {
-    setMatrixData((prev) =>
-      prev.map((r) =>
+    setMatrixData((prev) => {
+      const next = prev.map((r) =>
         r.id === rowId
-          ? { ...r, periods: { ...r.periods, [grade]: isNaN(val) ? 0 : val } }
+          ? { ...r, periods: { ...r.periods, [grade]: isNaN(val) ? 0 : Math.max(0, val) } }
           : r
-      )
-    );
+      );
+      syncMatrixLive(next);
+      return next;
+    });
   };
 
   // 修改任课老师 (Guru 1 / Guru Utama)
   const handleTeacherChange = (rowId: string, grade: number, teacherCode: string) => {
-    setMatrixData((prev) =>
-      prev.map((r) =>
+    setMatrixData((prev) => {
+      const next = prev.map((r) =>
         r.id === rowId
           ? { ...r, teachers: { ...r.teachers, [grade]: teacherCode } }
           : r
-      )
-    );
+      );
+      syncMatrixLive(next);
+      return next;
+    });
   };
 
   // 修改协同教学副老师 (Guru 2 / Guru Bersama / Co-Teacher)
   const handleSecondaryTeacherChange = (rowId: string, grade: number, teacherCode: string) => {
-    setMatrixData((prev) =>
-      prev.map((r) =>
+    setMatrixData((prev) => {
+      const next = prev.map((r) =>
         r.id === rowId
           ? { ...r, secondaryTeachers: { ...(r.secondaryTeachers || {}), [grade]: teacherCode } }
           : r
-      )
-    );
+      );
+      syncMatrixLive(next);
+      return next;
+    });
   };
 
   // 一键重置为当前学年的 KP2027 / KSSR 官方预设节数
   const handleResetToOfficialPreset = () => {
-    setMatrixData(buildPresetRows(selectedYear));
+    const next = buildPresetRows(selectedYear);
+    setMatrixData(next);
+    syncMatrixLive(next);
   };
 
   // 计算每个年级（T1 - T6）的每周总节数
@@ -1360,9 +1054,11 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
                   </span>
                   <select
                     value={classTeachers[g] || ''}
-                    onChange={(e) =>
-                      setClassTeachers((prev) => ({ ...prev, [g]: e.target.value }))
-                    }
+                    onChange={(e) => {
+                      const nextTeachers = { ...classTeachers, [g]: e.target.value };
+                      setClassTeachers(nextTeachers);
+                      syncMatrixLive(matrixData, nextTeachers);
+                    }}
                     className="flex-1 py-1.5 px-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white font-sans outline-none focus:border-blue-500 cursor-pointer"
                   >
                     <option value="">-- Belum Ditetapkan --</option>
