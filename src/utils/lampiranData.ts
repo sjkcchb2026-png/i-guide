@@ -451,13 +451,22 @@ export function hydrateSchedulePemulihanLinks(
           sCode === 'KEROHANIAN' ||
           cell.subjectId === 'membaca';
 
+        const isKlinikSubjectCell =
+          sCode === 'KLIBM' ||
+          sCode === 'KLIBI' ||
+          sCode === 'KLIMT' ||
+          sCode === 'KLISN' ||
+          sCode === 'KLIBC' ||
+          sCode.endsWith('+PKAR') ||
+          (Array.isArray(cell.klinikHalfEntries) && cell.klinikHalfEntries.length > 0);
+
         const isPaiTeachingSubject =
           isPmPaiSubject ||
           sCode === 'TASMIK' ||
           sCode === 'TAS' ||
           isMembacaSubject;
 
-        if (!isPaiTeachingSubject) {
+        if (!isPaiTeachingSubject && !isKlinikSubjectCell) {
           if (cell.secondaryTeacherCode) {
             const cleanedSec = parseTeacherCodes(cell.secondaryTeacherCode)
               .filter((c) => !isPaiOrGpiTeacher({ code: c }))

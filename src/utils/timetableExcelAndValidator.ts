@@ -770,7 +770,13 @@ function parseTimetableCellContent(
       subjectToken === 'TASMIK' ||
       subjectToken === 'TAS' ||
       subjectToken === 'MEMBACA' ||
-      subjectToken === 'KEROHANIAN';
+      subjectToken === 'KEROHANIAN' ||
+      subjectToken === 'KLIBM' ||
+      subjectToken === 'KLIBI' ||
+      subjectToken === 'KLIMT' ||
+      subjectToken === 'KLISN' ||
+      subjectToken === 'KLIBC' ||
+      subjectToken.endsWith('+PKAR');
     if (!isPaiTeachingSubj && tParts.some((c) => isPaiOrGpiTeacher({ code: c }))) {
       tParts = tParts.filter((c) => !isPaiOrGpiTeacher({ code: c }));
     }

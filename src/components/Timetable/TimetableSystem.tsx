@@ -331,9 +331,17 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
             if (!c || sid === 'REHAT' || sid === 'MEMBACA' || sid === 'TASMIK' || sid === 'PKAR') return;
             const sc = (c.subjectCode || '').trim().toUpperCase();
             if (!sc || sc === 'PN' || sc === 'PM' || sc === 'PAI' || sc === 'PM/PAI') return;
+            const isKlinikCell =
+              sc === 'KLIBM' ||
+              sc === 'KLIBI' ||
+              sc === 'KLIMT' ||
+              sc === 'KLISN' ||
+              sc === 'KLIBC' ||
+              sc.endsWith('+PKAR') ||
+              (Array.isArray(c.klinikHalfEntries) && c.klinikHalfEntries.length > 0);
             if (
               !c.teacherCode?.trim() ||
-              isPaiOrGpiTeacher({ code: c.teacherCode }) ||
+              (!isKlinikCell && isPaiOrGpiTeacher({ code: c.teacherCode })) ||
               (c.secondaryTeacherCode?.trim() && sc !== 'AM') ||
               (c.isCoTeaching && sc !== 'AM')
             ) {
@@ -342,6 +350,37 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
           });
         });
       });
+
+      const activeT1Kliniks = effectiveMat
+        .filter((r) => {
+          const rc = (r.subjectCode || '').trim().toUpperCase();
+          return (
+            (rc === 'KLIBM' || rc === 'KLIBC' || rc === 'KLIMT' || rc === 'KLISN') &&
+            Number(r.periods?.[1] || 0) > 0
+          );
+        })
+        .map((r) => (r.subjectCode || '').trim().toUpperCase());
+      if (activeT1Kliniks.length > 0) {
+        const seenW5Kliniks: string[] = [];
+        (['ISNIN', 'SELASA', 'RABU', 'KHAMIS'] as const).forEach((d) => {
+          const w5Cell = cleaned[1]?.[d]?.['W5'];
+          if (!w5Cell || !w5Cell.teacherCode?.trim()) {
+            hasMissingOrGpi = true;
+            return;
+          }
+          const kCode = (w5Cell.klinikSubjectCode || (w5Cell.subjectCode || '').replace(/\+PKAR$/i, ''))
+            .trim()
+            .toUpperCase();
+          if (!kCode || seenW5Kliniks.includes(kCode)) {
+            hasMissingOrGpi = true;
+          }
+          if (kCode) seenW5Kliniks.push(kCode);
+        });
+        if (activeT1Kliniks.some((kc) => !seenW5Kliniks.includes(kc))) {
+          hasMissingOrGpi = true;
+        }
+      }
+
       if (hasMissingOrGpi) {
         return hydrateSchedulePemulihanLinks(
           reconcileGridTeachersWithMatrix(cleaned, effectiveMat, year, true),
