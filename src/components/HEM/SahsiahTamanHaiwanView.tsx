@@ -87,6 +87,9 @@ interface SahsiahTamanHaiwanViewProps {
   isGuruBesarOrPK: boolean;
   canAccessRotanConfidential: boolean; // ONLY true for Guru Besar & PK HEM
   taughtClasses?: string[];
+  initialViewMode?: 'MOD_GURU' | 'MOD_PENTADBIR';
+  initialAdminSubTab?: 'RADAR' | 'SKEMA_RULES' | 'REHAB_MAKP' | 'ROTAN_SULIT';
+  jumpToken?: number;
   onNavigateToAISetiausaha?: (prefill: {
     targetTab: 'MEMO' | 'SURAT' | 'SURAT_LANTIKAN' | 'OPR' | 'SIJIL';
     programTitle: string;
@@ -121,6 +124,9 @@ export const SahsiahTamanHaiwanView: React.FC<SahsiahTamanHaiwanViewProps> = ({
   isGuruBesarOrPK,
   canAccessRotanConfidential,
   taughtClasses = [],
+  initialViewMode,
+  initialAdminSubTab,
+  jumpToken = 0,
   onNavigateToAISetiausaha,
 }) => {
   const petsCatalog = usePetsManifest();
@@ -141,6 +147,7 @@ export const SahsiahTamanHaiwanView: React.FC<SahsiahTamanHaiwanViewProps> = ({
   // On mobile (<768px), default to Mod Guru so principals/PKs entering class can score immediately with one hand
   const [viewMode, setViewMode] = useState<'MOD_GURU' | 'MOD_PENTADBIR'>(() => {
     if (!isGuruBesarOrPK) return 'MOD_GURU';
+    if (initialViewMode) return initialViewMode;
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
       return 'MOD_GURU';
     }
@@ -149,7 +156,25 @@ export const SahsiahTamanHaiwanView: React.FC<SahsiahTamanHaiwanViewProps> = ({
 
   const [adminSubTab, setAdminSubTab] = useState<
     'RADAR' | 'SKEMA_RULES' | 'REHAB_MAKP' | 'ROTAN_SULIT'
-  >('RADAR');
+  >(() => {
+    if (initialAdminSubTab === 'ROTAN_SULIT' && !canAccessRotanConfidential) {
+      return 'RADAR';
+    }
+    return initialAdminSubTab || 'RADAR';
+  });
+
+  useEffect(() => {
+    if (initialViewMode) {
+      setViewMode(isGuruBesarOrPK ? initialViewMode : 'MOD_GURU');
+    }
+    if (initialAdminSubTab && isGuruBesarOrPK) {
+      if (initialAdminSubTab === 'ROTAN_SULIT' && !canAccessRotanConfidential) {
+        setAdminSubTab('RADAR');
+      } else {
+        setAdminSubTab(initialAdminSubTab);
+      }
+    }
+  }, [initialViewMode, initialAdminSubTab, jumpToken, isGuruBesarOrPK, canAccessRotanConfidential]);
 
   // Embedded Classroom TV preview
   const [openTvClass, setOpenTvClass] = useState<string | null>(null);

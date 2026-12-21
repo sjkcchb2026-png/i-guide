@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import {
   ShieldCheck,
@@ -53,8 +53,12 @@ import {
   MySGImportParseResult,
   buildGroupedJKCommittees,
   computeTeacherWorkloadRadar,
+  diffMySGCatalogSessions,
   downloadMySGImportTemplateExcel,
+  getKokoCategoryFromMysgItem,
   getMySGItemId,
+  isKokoUnitPenyelarasItem,
+  mergeMissingItemsFromSourceSession,
   mergeMySGCatalogWithSaved,
   normalizeJawatankuasaIndukKey,
   normalizeMySGItemsJKAhli,
@@ -62,6 +66,13 @@ import {
 } from '../../utils/mysgJawatankuasaCatalog';
 import { belongsToSchool, scopedDocId } from '../../utils/schoolTenant';
 import { deepSanitizeFirestore } from '../../utils/sanitizeFirestore';
+import {
+  extractKokoUnitNameFromItem,
+  hydrateKokoPenasihatBersamaFromFirestore,
+  pullKokoCommitteesIntoMySGItems,
+  reconcileKokoCategoryAhliFromUnits,
+  syncMySGKokoUnitsToKokoCommittees,
+} from '../../utils/kokoMysgSync';
 import ModuleSuratLantikan, { SuratLantikanMode } from '../AISetiausaha/ModuleSuratLantikan';
 
 interface Props {
@@ -93,6 +104,90 @@ const PILLAR_TABS: { id: 'ALL' | MySGPillar; label: string }[] = [
   { id: 'KOKURIKULUM', label: '4. Kokurikulum' },
 ];
 
+async function fetchSavedMySGItemsForYear(
+  schoolCode: string,
+  year: string
+): Promise<MySGJawatankuasaItem[] | null> {
+  const resolvedSchoolCode = (schoolCode || 'YCC3404').trim() || 'YCC3404';
+  const sourceSlug = (year || '2026').trim().replace(/\//g, '-');
+  const mysgPrimaryId = `${resolvedSchoolCode}_${sourceSlug}`;
+  const legacyConfigId = `mysg_catalog_${resolvedSchoolCode}_${sourceSlug}`;
+  const directGovDocId = `mysg_jawatankuasa_${sourceSlug}`;
+  const govDocId = scopedDocId(resolvedSchoolCode, `mysg_jawatankuasa_${sourceSlug}`);
+
+  const [primarySnap, configSnap, directGovSnap, govSnap] = await Promise.all([
+    getDoc(doc(db, 'mysg_catalog', mysgPrimaryId)).catch(() => null),
+    getDoc(doc(db, 'school_config', legacyConfigId)).catch(() => null),
+    getDoc(doc(db, 'school_governance', directGovDocId)).catch(() => null),
+    getDoc(doc(db, 'school_governance', govDocId)).catch(() => null),
+  ]);
+
+  let rawItems: MySGJawatankuasaItem[] | null = null;
+  if (
+    primarySnap?.exists() &&
+    Array.isArray(primarySnap.data()?.items) &&
+    primarySnap.data().items.length > 0
+  ) {
+    rawItems = primarySnap.data().items as MySGJawatankuasaItem[];
+  } else if (
+    configSnap?.exists() &&
+    Array.isArray(configSnap.data()?.items) &&
+    configSnap.data().items.length > 0
+  ) {
+    rawItems = configSnap.data().items as MySGJawatankuasaItem[];
+  } else if (
+    directGovSnap?.exists() &&
+    Array.isArray(directGovSnap.data()?.items) &&
+    directGovSnap.data().items.length > 0
+  ) {
+    rawItems = directGovSnap.data().items as MySGJawatankuasaItem[];
+  } else if (
+    govSnap?.exists() &&
+    Array.isArray(govSnap.data()?.items) &&
+    govSnap.data().items.length > 0
+  ) {
+    rawItems = govSnap.data().items as MySGJawatankuasaItem[];
+  } else if (sourceSlug === '2026') {
+    const altPrimaryId = `${resolvedSchoolCode}_2026-2027`;
+    const altConfigId = `mysg_catalog_${resolvedSchoolCode}_2026-2027`;
+    const altDirectGovId = 'mysg_jawatankuasa_2026-2027';
+    const altGovId = scopedDocId(resolvedSchoolCode, 'mysg_jawatankuasa_2026-2027');
+    const [altPrimarySnap, altConfigSnap, altDirectGovSnap, altSnap] = await Promise.all([
+      getDoc(doc(db, 'mysg_catalog', altPrimaryId)).catch(() => null),
+      getDoc(doc(db, 'school_config', altConfigId)).catch(() => null),
+      getDoc(doc(db, 'school_governance', altDirectGovId)).catch(() => null),
+      getDoc(doc(db, 'school_governance', altGovId)).catch(() => null),
+    ]);
+    if (
+      altPrimarySnap?.exists() &&
+      Array.isArray(altPrimarySnap.data()?.items) &&
+      altPrimarySnap.data().items.length > 0
+    ) {
+      rawItems = altPrimarySnap.data().items as MySGJawatankuasaItem[];
+    } else if (
+      altConfigSnap?.exists() &&
+      Array.isArray(altConfigSnap.data()?.items) &&
+      altConfigSnap.data().items.length > 0
+    ) {
+      rawItems = altConfigSnap.data().items as MySGJawatankuasaItem[];
+    } else if (
+      altDirectGovSnap?.exists() &&
+      Array.isArray(altDirectGovSnap.data()?.items) &&
+      altDirectGovSnap.data().items.length > 0
+    ) {
+      rawItems = altDirectGovSnap.data().items as MySGJawatankuasaItem[];
+    } else if (
+      altSnap?.exists() &&
+      Array.isArray(altSnap.data()?.items) &&
+      altSnap.data().items.length > 0
+    ) {
+      rawItems = altSnap.data().items as MySGJawatankuasaItem[];
+    }
+  }
+
+  return rawItems ? mergeMySGCatalogWithSaved(rawItems) : null;
+}
+
 export const MySGJawatankuasaTab: React.FC<Props> = ({
   activeSchoolCode,
   displaySchoolName,
@@ -118,6 +213,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
 
   const [saving, setSaving] = useState<boolean>(false);
   const [cloning, setCloning] = useState<boolean>(false);
+  const [pullingKoko, setPullingKoko] = useState<boolean>(false);
   const [syncToMakluman, setSyncToMakluman] = useState<boolean>(true);
   const [banner, setBanner] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(
     null
@@ -182,6 +278,79 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
   const isCurrentSession =
     effectiveSession === '2026' || effectiveSession.startsWith('2026');
 
+  // Hydrate missing per-unit `kokoPenasihatBersama` from `koko_committees` once per school+session
+  // when viewing older MySG catalog docs saved before per-unit co-advisors were persisted on items.
+  const hydratedKokoSessionsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (loading || items.length === 0 || personnel.length === 0) return;
+    const sessionKey = `${activeSchoolCode || 'YCC3404'}__${effectiveSession}`;
+    if (hydratedKokoSessionsRef.current.has(sessionKey)) return;
+
+    const needsHydration = items.some(
+      (it) =>
+        isKokoUnitPenyelarasItem(it) &&
+        it.kokoPenasihatBersama === undefined &&
+        Boolean(it.kokoGroupId || extractKokoUnitNameFromItem(it))
+    );
+    if (!needsHydration) return;
+    hydratedKokoSessionsRef.current.add(sessionKey);
+
+    let cancelled = false;
+    hydrateKokoPenasihatBersamaFromFirestore({
+      items,
+      schoolCode: activeSchoolCode || 'YCC3404',
+      academicYear: effectiveSession,
+      teachers: personnel.map((p) => ({ id: p.id, name: p.name })),
+    }).then((res) => {
+      if (!cancelled && res.changed) {
+        onItemsChange(res.items);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSchoolCode, effectiveSession, items, loading, onItemsChange, personnel]);
+
+  // Read-only background load of Sesi 2026 when viewing another session (e.g. 2027)
+  // so admins immediately see any missing/extra jawatan vs Sesi 2026 and can restore in 1 click.
+  const [source2026Items, setSource2026Items] = useState<MySGJawatankuasaItem[] | null>(null);
+  const [loadingSource2026, setLoadingSource2026] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (effectiveSession === '2026') {
+      setSource2026Items(null);
+      setLoadingSource2026(false);
+      return;
+    }
+    let cancelled = false;
+    setLoadingSource2026(true);
+    fetchSavedMySGItemsForYear(activeSchoolCode || 'YCC3404', '2026')
+      .then((res) => {
+        if (!cancelled) {
+          setSource2026Items(res);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSource2026Items(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingSource2026(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSchoolCode, effectiveSession]);
+
+  const sessionDiff = useMemo(() => {
+    if (effectiveSession === '2026' || !source2026Items) return null;
+    return diffMySGCatalogSessions(source2026Items, items);
+  }, [effectiveSession, source2026Items, items]);
+
   const sessionOptions = useMemo(() => {
     const base = ['2026', '2027', '2028'];
     const merged = Array.from(new Set([...base, ...availableYears, effectiveSession])).filter(
@@ -219,13 +388,18 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
       if (bebanFilter !== 'ALL' && item.tahapBeban !== bebanFilter) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
+        const coMatch = (item.kokoPenasihatBersama || []).some((co) =>
+          (co.teacherName || '').toLowerCase().includes(q)
+        );
         return (
           item.kodMySG.toLowerCase().includes(q) ||
           item.jawatankuasaInduk.toLowerCase().includes(q) ||
           item.jawatanRasmi.toLowerCase().includes(q) ||
+          (item.kokoUnitName || '').toLowerCase().includes(q) ||
           (item.deskripsiTugas || '').toLowerCase().includes(q) ||
           (item.skpmStandardRef || '').toLowerCase().includes(q) ||
-          (item.assignedTeacherName || '').toLowerCase().includes(q)
+          (item.assignedTeacherName || '').toLowerCase().includes(q) ||
+          coMatch
         );
       }
       return true;
@@ -242,7 +416,10 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
           (jr) =>
             jr.jawatanRasmi.toLowerCase().includes(q) ||
             jr.kodMySG.toLowerCase().includes(q) ||
-            (jr.assignedTeacherName || '').toLowerCase().includes(q)
+            (jr.assignedTeacherName || '').toLowerCase().includes(q) ||
+            (jr.kokoPenasihatBersama || []).some((co) =>
+              (co.teacherName || '').toLowerCase().includes(q)
+            )
         );
         const ahliMatch = group.ahliList.some((a) =>
           (a.teacherName || '').toLowerCase().includes(q)
@@ -263,22 +440,91 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
     [groupedJKCommittees]
   );
 
-  // Assign teacher to a JR position by unique itemId & automatically remove that teacher from AJK of the same Jawatankuasa Induk
+  // Assign teacher to a JR position by unique itemId & automatically remove that teacher from AJK / Penasihat Bersama
   const handleAssignJrTeacher = (itemId: string, teacherId: string) => {
     const matchedTeacher = personnel.find((p) => p.id === teacherId);
     const assignedName = matchedTeacher ? matchedTeacher.name.toUpperCase() : '';
+    let affectedKokoCategory: 'uniform' | 'club' | 'sport' | null = null;
 
-    const updated = items.map((it, idx) =>
-      getMySGItemId(it, idx) === itemId
-        ? {
-            ...it,
-            id: getMySGItemId(it, idx),
-            assignedTeacherId: teacherId,
-            assignedTeacherName: assignedName,
-          }
-        : it
-    );
+    const updated = items.map((it, idx) => {
+      if (getMySGItemId(it, idx) !== itemId) return it;
+      const isKokoUnit = isKokoUnitPenyelarasItem(it);
+      if (isKokoUnit) {
+        affectedKokoCategory = getKokoCategoryFromMysgItem(it);
+      }
+      const nextCo = Array.isArray(it.kokoPenasihatBersama)
+        ? it.kokoPenasihatBersama.filter(
+            (co) =>
+              (!teacherId || co.teacherId !== teacherId) &&
+              (!assignedName || co.teacherName.toUpperCase() !== assignedName)
+          )
+        : undefined;
+
+      return {
+        ...it,
+        id: getMySGItemId(it, idx),
+        assignedTeacherId: teacherId,
+        assignedTeacherName: assignedName,
+        ...(nextCo !== undefined ? { kokoPenasihatBersama: nextCo } : {}),
+      };
+    });
+
+    if (affectedKokoCategory) {
+      onItemsChange(reconcileKokoCategoryAhliFromUnits(updated, affectedKokoCategory));
+      return;
+    }
     // Normalize so if this teacher was previously an AJK in this same JK Induk, they are auto-filtered out
+    onItemsChange(normalizeMySGItemsJKAhli(updated));
+  };
+
+  // Assign or clear Penasihat Bersama (slot 0 = Penasihat Bersama 1, slot 1 = Penasihat Bersama 2) on a Kokurikulum unit row
+  const handleAssignKokoCoAdvisor = (itemId: string, slotIndex: number, teacherId: string) => {
+    const matchedTeacher = personnel.find((p) => p.id === teacherId);
+    const nextName = matchedTeacher ? matchedTeacher.name.toUpperCase() : '';
+    let affectedCategory: 'uniform' | 'club' | 'sport' | null = null;
+
+    const updated = items.map((it, idx) => {
+      if (getMySGItemId(it, idx) !== itemId) return it;
+      affectedCategory = getKokoCategoryFromMysgItem(it);
+
+      const ketuaId = String(it.assignedTeacherId || '').trim();
+      const ketuaName = String(it.assignedTeacherName || '').trim().toUpperCase();
+      const currentCo = Array.isArray(it.kokoPenasihatBersama)
+        ? [...it.kokoPenasihatBersama]
+        : [];
+
+      if (!teacherId || !nextName) {
+        if (slotIndex >= 0 && slotIndex < currentCo.length) {
+          currentCo.splice(slotIndex, 1);
+        }
+      } else {
+        if ((ketuaId && teacherId === ketuaId) || (ketuaName && nextName === ketuaName)) {
+          return it;
+        }
+        // Build slot list preserving order while preventing duplicates across slots
+        const nextEntry: MySGAhliItem = { teacherId, teacherName: nextName };
+        const filteredOthers = currentCo.filter(
+          (co, cIdx) =>
+            cIdx !== slotIndex &&
+            co.teacherId !== teacherId &&
+            co.teacherName.toUpperCase() !== nextName
+        );
+        const insertAt = Math.min(slotIndex, filteredOthers.length);
+        filteredOthers.splice(insertAt, 0, nextEntry);
+        currentCo.splice(0, currentCo.length, ...filteredOthers);
+      }
+
+      return {
+        ...it,
+        id: getMySGItemId(it, idx),
+        kokoPenasihatBersama: currentCo,
+      };
+    });
+
+    if (affectedCategory) {
+      onItemsChange(reconcileKokoCategoryAhliFromUnits(updated, affectedCategory));
+      return;
+    }
     onItemsChange(normalizeMySGItemsJKAhli(updated));
   };
 
@@ -667,55 +913,9 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
     setBanner(null);
     try {
       const resolvedSchoolCode = (activeSchoolCode || 'YCC3404').trim() || 'YCC3404';
-      const sourceSlug = sourceYear.replace(/\//g, '-');
-      const mysgPrimaryId = `${resolvedSchoolCode}_${sourceSlug}`;
-      const legacyConfigId = `mysg_catalog_${resolvedSchoolCode}_${sourceSlug}`;
-      const govDocId = scopedDocId(resolvedSchoolCode, `mysg_jawatankuasa_${sourceSlug}`);
+      const clonedMerged = await fetchSavedMySGItemsForYear(resolvedSchoolCode, sourceYear);
 
-      const [primarySnap, configSnap, govSnap] = await Promise.all([
-        getDoc(doc(db, 'mysg_catalog', mysgPrimaryId)).catch(() => null),
-        getDoc(doc(db, 'school_config', legacyConfigId)).catch(() => null),
-        getDoc(doc(db, 'school_governance', govDocId)).catch(() => null),
-      ]);
-
-      let sourceItems: MySGJawatankuasaItem[] | null = null;
-      if (
-        primarySnap?.exists() &&
-        Array.isArray(primarySnap.data()?.items) &&
-        primarySnap.data().items.length > 0
-      ) {
-        sourceItems = primarySnap.data().items as MySGJawatankuasaItem[];
-      } else if (
-        configSnap?.exists() &&
-        Array.isArray(configSnap.data()?.items) &&
-        configSnap.data().items.length > 0
-      ) {
-        sourceItems = configSnap.data().items as MySGJawatankuasaItem[];
-      } else if (
-        govSnap?.exists() &&
-        Array.isArray(govSnap.data()?.items) &&
-        govSnap.data().items.length > 0
-      ) {
-        sourceItems = govSnap.data().items as MySGJawatankuasaItem[];
-      } else if (sourceYear === '2026') {
-        const altPrimaryId = `${resolvedSchoolCode}_2026-2027`;
-        const altConfigId = `mysg_catalog_${resolvedSchoolCode}_2026-2027`;
-        const altGovId = scopedDocId(resolvedSchoolCode, 'mysg_jawatankuasa_2026-2027');
-        const [altPrimarySnap, altConfigSnap, altSnap] = await Promise.all([
-          getDoc(doc(db, 'mysg_catalog', altPrimaryId)).catch(() => null),
-          getDoc(doc(db, 'school_config', altConfigId)).catch(() => null),
-          getDoc(doc(db, 'school_governance', altGovId)).catch(() => null),
-        ]);
-        if (altPrimarySnap?.exists() && Array.isArray(altPrimarySnap.data()?.items)) {
-          sourceItems = altPrimarySnap.data().items as MySGJawatankuasaItem[];
-        } else if (altConfigSnap?.exists() && Array.isArray(altConfigSnap.data()?.items)) {
-          sourceItems = altConfigSnap.data().items as MySGJawatankuasaItem[];
-        } else if (altSnap?.exists() && Array.isArray(altSnap.data()?.items)) {
-          sourceItems = altSnap.data().items as MySGJawatankuasaItem[];
-        }
-      }
-
-      if (!sourceItems || sourceItems.length === 0) {
+      if (!clonedMerged || clonedMerged.length === 0) {
         setBanner({
           type: 'error',
           text: `Tiada rekod lantikan ditemui dalam Sesi ${sourceYear} untuk disalin. Sila pastikan Sesi ${sourceYear} telah disimpan.`,
@@ -724,7 +924,6 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
         return;
       }
 
-      const clonedMerged = mergeMySGCatalogWithSaved(sourceItems);
       onItemsChange(clonedMerged);
 
       const pCount = clonedMerged.filter((i) => i.assignedTeacherId).length;
@@ -744,6 +943,42 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
       });
     } finally {
       setCloning(false);
+    }
+  };
+
+  const handleRestoreMissingFrom2026 = () => {
+    if (!source2026Items || !sessionDiff || sessionDiff.missingInTarget.length === 0) return;
+    const { items: restoredItems, addedCount } = mergeMissingItemsFromSourceSession(
+      source2026Items,
+      items,
+      { preserveSourceAssignments: true }
+    );
+    onItemsChange(restoredItems);
+    setBanner({
+      type: 'info',
+      text: `✅ Berjaya memulihkan ${addedCount} Jawatan Rasmi (JR) daripada Sesi 2026 ke draf Sesi ${effectiveSession}! Sila klik "Simpan & Segerak 4-Arah" untuk menyimpan ke pangkalan data.`,
+    });
+  };
+
+  const handlePullFromKokurikulum = async () => {
+    setPullingKoko(true);
+    setBanner(null);
+    try {
+      const res = await pullKokoCommitteesIntoMySGItems({
+        items,
+        schoolCode: activeSchoolCode || 'YCC3404',
+        academicYear: effectiveSession,
+        teachers: personnel.map((p) => ({ id: p.id, name: p.name })),
+      });
+      if (res.ok) {
+        onItemsChange(res.items);
+      }
+      setBanner({
+        type: res.ok ? 'info' : 'error',
+        text: res.message,
+      });
+    } finally {
+      setPullingKoko(false);
     }
   };
 
@@ -840,6 +1075,9 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
               it.jawatanRasmi.toUpperCase().includes('KETUA') ||
               it.kodMySG.includes('-KP-');
 
+            const unitName = extractKokoUnitNameFromItem(it);
+            const entitySuffix = unitName ? ` — Unit: ${unitName}` : '';
+
             govBatch.set(
               doc(db, 'governance_assignments', gaId),
               deepSanitizeFirestore({
@@ -853,7 +1091,7 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                 personnelId: it.assignedTeacherId,
                 personnelName: it.assignedTeacherName.toUpperCase(),
                 governanceType: 'COORDINATOR',
-                entityName: `${it.jawatanRasmi} (${it.jawatankuasaInduk})`,
+                entityName: `${it.jawatanRasmi}${entitySuffix} (${it.jawatankuasaInduk})`,
                 jawatankuasaInduk: it.jawatankuasaInduk,
                 jawatanRasmi: it.jawatanRasmi,
                 role: isSecretary ? 'SECRETARY' : isChair ? 'CHAIR' : 'COORDINATOR_LEAD',
@@ -918,9 +1156,10 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
         const pBatch = writeBatch(db);
         radarList.forEach((r) => {
           if (r.teacherId && knownPersonnelIds.has(r.teacherId)) {
-            const penyelarasTitles = r.positions.map(
-              (p) => `${p.jawatanRasmi} (${p.jawatankuasaInduk})`
-            );
+            const penyelarasTitles = r.positions.map((p) => {
+              const unitName = extractKokoUnitNameFromItem(p);
+              return `${p.jawatanRasmi}${unitName ? ` — Unit: ${unitName}` : ''} (${p.jawatankuasaInduk})`;
+            });
             const ahliTitles = r.ahliPositions.map(
               (p) => `AJK ${p.jawatankuasaInduk}`
             );
@@ -1024,6 +1263,13 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
           `Simpan & Segerak 4-Arah Katalog JR & JK MySG Sesi ${ay} (${lockedServerItems.length} Jawatan Katalog, ${totalPenyelarasAssigned} JR, ${groupedJKCommittees.length} JK Induk, ${totalAhliAssigned} AJK)`
         ).catch(() => null);
       }
+
+      // 5. Reverse-sync Kokurikulum unit Ketua & Penasihat Bersama back to `koko_committees`
+      await syncMySGKokoUnitsToKokoCommittees({
+        items: lockedServerItems,
+        schoolCode: resolvedSchoolCode,
+        academicYear: ay,
+      }).catch(() => 0);
 
       if (onSynced) {
         await onSynced().catch(() => null);
@@ -1300,6 +1546,122 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
       )}
 
       {/* ===================================================================== */}
+      {/* CROSS-SESSION DIFF BANNER (Sesi 2026 vs Current Session, e.g. 2027)   */}
+      {/* ===================================================================== */}
+      {effectiveSession !== '2026' && !loadingSource2026 && sessionDiff && (
+        sessionDiff.missingInTarget.length > 0 || sessionDiff.extraInTarget.length > 0 ? (
+          <div className="p-4 rounded-2xl border border-amber-300 bg-amber-50/90 text-amber-950 space-y-3 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div className="text-xs space-y-1">
+                  <div className="font-black text-amber-950">
+                    Semakan Perbandingan Jawatan (Sesi 2026: {sessionDiff.sourceCount} JR vs Sesi{' '}
+                    {effectiveSession}: {sessionDiff.targetCount} JR)
+                  </div>
+                  <div className="font-semibold text-amber-900">
+                    {sessionDiff.missingInTarget.length > 0 && (
+                      <span>
+                        Terdapat <strong>{sessionDiff.missingInTarget.length}</strong> jawatan dalam
+                        Sesi 2026 yang tiada dalam Sesi {effectiveSession}.
+                      </span>
+                    )}
+                    {sessionDiff.missingInTarget.length > 0 &&
+                      sessionDiff.extraInTarget.length > 0 &&
+                      ' · '}
+                    {sessionDiff.extraInTarget.length > 0 && (
+                      <span>
+                        Terdapat <strong>{sessionDiff.extraInTarget.length}</strong> jawatan
+                        tambahan khusus dalam Sesi {effectiveSession}.
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {sessionDiff.missingInTarget.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleRestoreMissingFrom2026}
+                  className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black shadow-sm transition-colors flex items-center gap-1.5"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Pulihkan {sessionDiff.missingInTarget.length} Jawatan Hilang dari Sesi 2026</span>
+                </button>
+              )}
+            </div>
+
+            {sessionDiff.missingInTarget.length > 0 && (
+              <div className="bg-white/85 rounded-xl border border-amber-200 p-3 space-y-1.5">
+                <div className="text-[11px] font-black uppercase tracking-wider text-amber-900">
+                  Senarai Jawatan Sesi 2026 yang Tiada dalam Sesi {effectiveSession}:
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
+                  {sessionDiff.missingInTarget.map((m, idx) => (
+                    <div
+                      key={`${m.id || m.kodMySG || idx}`}
+                      className="text-[11px] px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-black text-amber-950">{m.jawatanRasmi}</span>
+                        <span className="text-amber-800 ml-1.5">
+                          ({m.pillar} · {m.kodMySG}
+                          {m.kokoUnitName ? ` · Unit: ${m.kokoUnitName}` : ''})
+                        </span>
+                      </div>
+                      {m.assignedTeacherName && (
+                        <span className="text-[10px] font-bold text-indigo-800 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded shrink-0">
+                          {m.assignedTeacherName}
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {sessionDiff.extraInTarget.length > 0 && (
+              <div className="bg-white/85 rounded-xl border border-indigo-200 p-3 space-y-1.5">
+                <div className="text-[11px] font-black uppercase tracking-wider text-indigo-900">
+                  Jawatan Tambahan dalam Sesi {effectiveSession} (Tiada dalam Sesi 2026):
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
+                  {sessionDiff.extraInTarget.map((ex, idx) => (
+                    <div
+                      key={`${ex.id || ex.kodMySG || idx}`}
+                      className="text-[11px] px-2.5 py-1.5 rounded-lg bg-indigo-50/70 border border-indigo-200 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-black text-indigo-950">{ex.jawatanRasmi}</span>
+                        <span className="text-indigo-800 ml-1.5">
+                          ({ex.pillar} · {ex.kodMySG})
+                        </span>
+                      </div>
+                      {ex.assignedTeacherName && (
+                        <span className="text-[10px] font-bold text-indigo-800 bg-white border border-indigo-200 px-1.5 py-0.5 rounded shrink-0">
+                          {ex.assignedTeacherName}
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="px-4 py-2.5 rounded-2xl border border-emerald-200 bg-emerald-50/80 text-emerald-900 text-xs font-bold flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>
+                Senarai Jawatan Rasmi Sesi {effectiveSession} sepadan sepenuhnya dengan Sesi 2026 (
+                {sessionDiff.targetCount} / {sessionDiff.sourceCount} JR).
+              </span>
+            </div>
+          </div>
+        )
+      )}
+
+      {/* ===================================================================== */}
       {/* TOP UNIFIED WORKLOAD RADAR (Radar Mata Beban Guru)                    */}
       {/* ===================================================================== */}
       <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm space-y-3">
@@ -1512,6 +1874,19 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
 
               <button
                 type="button"
+                disabled={pullingKoko || loading}
+                onClick={handlePullFromKokurikulum}
+                className="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-xs font-black uppercase flex items-center gap-1.5 cursor-pointer shadow-sm transition"
+                title="Tarik semua unit, Ketua Penasihat & Penasihat Bersama terus dari modul Kokurikulum"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${pullingKoko ? 'animate-spin' : ''}`} />
+                <span>
+                  {pullingKoko ? 'Menarik...' : 'Tarik dari Kokurikulum'}
+                </span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setShowAddJrForm((prev) => !prev)}
                 className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black uppercase flex items-center gap-1.5 cursor-pointer shadow-sm"
               >
@@ -1520,6 +1895,23 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
               </button>
             </div>
           </div>
+
+          {pillarFilter === 'KOKURIKULUM' && (
+            <div className="px-4 py-3 rounded-2xl bg-teal-50/80 border border-teal-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-teal-950 font-semibold">
+                🏅 Setiap unit <strong>Badan Beruniform, Kelab &amp; Persatuan, dan Sukan &amp; Permainan</strong> menyokong pelantikan <strong>Ketua Penasihat</strong> dan <strong>Penasihat Bersama 1 &amp; 2</strong> — klik butang di sebelah untuk menarik terus senarai terkini dari modul Kokurikulum (Sesi {effectiveSession}).
+              </span>
+              <button
+                type="button"
+                disabled={pullingKoko || loading}
+                onClick={handlePullFromKokurikulum}
+                className="px-3 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-[11px] font-black uppercase flex items-center gap-1.5 cursor-pointer shrink-0 transition"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${pullingKoko ? 'animate-spin' : ''}`} />
+                <span>{pullingKoko ? 'Menarik Data...' : 'Tarik Penasihat Bersama dari Kokurikulum'}</span>
+              </button>
+            </div>
+          )}
 
           {/* Collapsible Add New JR Form */}
           {showAddJrForm && (
@@ -1709,9 +2101,8 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                               setEditDraft({
                                 ...editDraft,
                                 jawatanRasmi: editDraft.jawatanRasmi,
-                                jawawatankuasaInduk: e.target.value,
                                 jawatankuasaInduk: e.target.value,
-                              } as any)
+                              })
                             }
                             placeholder="Jawatankuasa Induk (JK)"
                             className="w-full bg-white border border-indigo-300 rounded-lg px-2.5 py-1 text-[11px] font-bold text-slate-700"
@@ -1743,7 +2134,14 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                           </select>
                         </td>
                         <td className="py-3 px-4 text-[11px] text-slate-500">
-                          {item.assignedTeacherName || 'Belum Dilantik'}
+                          <div>Ketua: {item.assignedTeacherName || 'Belum Dilantik'}</div>
+                          {Array.isArray(item.kokoPenasihatBersama) &&
+                            item.kokoPenasihatBersama.length > 0 && (
+                              <div className="text-[10px] text-teal-700 mt-0.5">
+                                Penasihat Bersama:{' '}
+                                {item.kokoPenasihatBersama.map((co) => co.teacherName).join(', ')}
+                              </div>
+                            )}
                         </td>
                         <td className="py-3 px-3 text-center">
                           <div className="flex items-center justify-center gap-1">
@@ -1772,6 +2170,29 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                     );
                   }
 
+                  const isKokoUnitRow = isKokoUnitPenyelarasItem(item);
+                  const kokoCoList = Array.isArray(item.kokoPenasihatBersama)
+                    ? item.kokoPenasihatBersama
+                    : [];
+                  const resolvePersonnelIdForCo = (co?: MySGAhliItem) => {
+                    if (!co) return '';
+                    const found = personnel.find(
+                      (p) =>
+                        (co.teacherId && p.id === co.teacherId) ||
+                        (co.teacherName &&
+                          p.name.toUpperCase() === co.teacherName.trim().toUpperCase())
+                    );
+                    return found?.id || co.teacherId || '';
+                  };
+                  const coSlot0Id = resolvePersonnelIdForCo(kokoCoList[0]);
+                  const coSlot1Id = resolvePersonnelIdForCo(kokoCoList[1]);
+                  const ketuaNameUpper = (item.assignedTeacherName || '').trim().toUpperCase();
+                  const hasAnyKokoOrJrTeacher = Boolean(
+                    item.assignedTeacherId ||
+                      item.assignedTeacherName ||
+                      kokoCoList.length > 0
+                  );
+
                   return (
                     <tr key={itemId} className="hover:bg-slate-50 align-middle">
                       <td className="py-3 px-4 font-mono text-[11px]">
@@ -1784,16 +2205,30 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                         </span>
                       </td>
                       <td className="py-3 px-4">
-                        <div className="font-black text-slate-900 text-xs">{item.jawatanRasmi}</div>
-                        <div className="text-[11px] text-indigo-600 font-bold mt-0.5 flex items-center gap-1">
-                          <Building2 className="w-3 h-3 shrink-0" />
-                          <span>{item.jawatankuasaInduk}</span>
-                        </div>
-                        {(item.deskripsiTugas || item.skpmStandardRef) && (
-                          <div className="text-[10px] text-slate-500 mt-0.5">
-                            {item.deskripsiTugas || item.skpmStandardRef}
-                          </div>
-                        )}
+                        {(() => {
+                          const unitLabel = extractKokoUnitNameFromItem(item);
+                          return (
+                            <>
+                              <div className="font-black text-slate-900 text-xs">
+                                {item.jawatanRasmi}
+                                {unitLabel && (
+                                  <span className="ml-1.5 text-emerald-700 font-extrabold">
+                                    — Unit: {unitLabel}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-indigo-600 font-bold mt-0.5 flex items-center gap-1">
+                                <Building2 className="w-3 h-3 shrink-0" />
+                                <span>{item.jawatankuasaInduk}</span>
+                              </div>
+                              {(item.deskripsiTugas || item.skpmStandardRef) && (
+                                <div className="text-[10px] text-slate-500 mt-0.5">
+                                  {item.deskripsiTugas || item.skpmStandardRef}
+                                </div>
+                              )}
+                            </>
+                          );
+                        })()}
                       </td>
                       <td className="py-3 px-3">
                         <select
@@ -1809,36 +2244,174 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                         </select>
                       </td>
                       <td className="py-3 px-4">
-                        <select
-                          value={item.assignedTeacherId || ''}
-                          onChange={(e) => handleAssignJrTeacher(itemId, e.target.value)}
-                          className={`w-full border rounded-xl px-3 py-2 text-xs font-bold outline-none transition ${
-                            item.assignedTeacherId
-                              ? 'bg-indigo-50/70 border-indigo-300 text-indigo-950'
-                              : 'bg-slate-50 border-slate-200 text-slate-600 focus:border-indigo-500'
-                          }`}
-                        >
-                          <option value="">-- Pilih Guru Dilantik (JR · {item.mataBeban}m) --</option>
-                          {personnel.map((p, pIdx) => (
-                            <option key={`${p.id}_${pIdx}`} value={p.id}>
-                              {p.name}
+                        {isKokoUnitRow ? (
+                          <div className="space-y-1.5">
+                            <div>
+                              <span className="text-[10px] font-black uppercase tracking-wide text-indigo-700 block mb-0.5">
+                                Ketua Penasihat ({item.mataBeban}m)
+                              </span>
+                              <select
+                                value={item.assignedTeacherId || ''}
+                                onChange={(e) => handleAssignJrTeacher(itemId, e.target.value)}
+                                className={`w-full border rounded-xl px-3 py-1.5 text-xs font-bold outline-none transition ${
+                                  item.assignedTeacherId
+                                    ? 'bg-indigo-50/70 border-indigo-300 text-indigo-950'
+                                    : 'bg-slate-50 border-slate-200 text-slate-600 focus:border-indigo-500'
+                                }`}
+                              >
+                                <option value="">
+                                  -- Pilih Ketua Penasihat (JR · {item.mataBeban}m) --
+                                </option>
+                                {personnel.map((p, pIdx) => (
+                                  <option key={`${p.id}_${pIdx}`} value={p.id}>
+                                    {p.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                              <div>
+                                <span className="text-[10px] font-bold uppercase tracking-wide text-teal-700 block mb-0.5">
+                                  Penasihat Bersama 1
+                                </span>
+                                <select
+                                  value={coSlot0Id}
+                                  onChange={(e) =>
+                                    handleAssignKokoCoAdvisor(itemId, 0, e.target.value)
+                                  }
+                                  className={`w-full border rounded-xl px-2.5 py-1.5 text-[11px] font-bold outline-none transition ${
+                                    coSlot0Id
+                                      ? 'bg-teal-50/80 border-teal-300 text-teal-950'
+                                      : 'bg-slate-50 border-slate-200 text-slate-600 focus:border-teal-500'
+                                  }`}
+                                >
+                                  <option value="">-- Penasihat Bersama 1 --</option>
+                                  {coSlot0Id && !personnel.some((p) => p.id === coSlot0Id) && (
+                                    <option value={coSlot0Id}>
+                                      {kokoCoList[0]?.teacherName || coSlot0Id}
+                                    </option>
+                                  )}
+                                  {personnel
+                                    .filter(
+                                      (p) =>
+                                        p.id !== item.assignedTeacherId &&
+                                        p.name.toUpperCase() !== ketuaNameUpper &&
+                                        p.id !== coSlot1Id
+                                    )
+                                    .map((p, pIdx) => (
+                                      <option key={`co0_${p.id}_${pIdx}`} value={p.id}>
+                                        {p.name}
+                                      </option>
+                                    ))}
+                                </select>
+                              </div>
+
+                              <div>
+                                <span className="text-[10px] font-bold uppercase tracking-wide text-teal-700 block mb-0.5">
+                                  Penasihat Bersama 2
+                                </span>
+                                <select
+                                  value={coSlot1Id}
+                                  onChange={(e) =>
+                                    handleAssignKokoCoAdvisor(itemId, 1, e.target.value)
+                                  }
+                                  className={`w-full border rounded-xl px-2.5 py-1.5 text-[11px] font-bold outline-none transition ${
+                                    coSlot1Id
+                                      ? 'bg-teal-50/80 border-teal-300 text-teal-950'
+                                      : 'bg-slate-50 border-slate-200 text-slate-600 focus:border-teal-500'
+                                  }`}
+                                >
+                                  <option value="">-- Penasihat Bersama 2 --</option>
+                                  {coSlot1Id && !personnel.some((p) => p.id === coSlot1Id) && (
+                                    <option value={coSlot1Id}>
+                                      {kokoCoList[1]?.teacherName || coSlot1Id}
+                                    </option>
+                                  )}
+                                  {personnel
+                                    .filter(
+                                      (p) =>
+                                        p.id !== item.assignedTeacherId &&
+                                        p.name.toUpperCase() !== ketuaNameUpper &&
+                                        p.id !== coSlot0Id
+                                    )
+                                    .map((p, pIdx) => (
+                                      <option key={`co1_${p.id}_${pIdx}`} value={p.id}>
+                                        {p.name}
+                                      </option>
+                                    ))}
+                                </select>
+                              </div>
+                            </div>
+
+                            {kokoCoList.length > 2 && (
+                              <div className="flex flex-wrap gap-1 pt-0.5">
+                                {kokoCoList.slice(2).map((extraCo, extraIdx) => (
+                                  <span
+                                    key={`extra_co_${extraCo.teacherId || extraCo.teacherName}_${extraIdx}`}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-50 border border-teal-200 text-[10px] font-bold text-teal-900"
+                                  >
+                                    <span>
+                                      +{extraIdx + 3}. {extraCo.teacherName}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleAssignKokoCoAdvisor(itemId, 2 + extraIdx, '')
+                                      }
+                                      className="text-teal-700 hover:text-rose-600 cursor-pointer"
+                                      title="Buang Penasihat Bersama ini"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <select
+                            value={item.assignedTeacherId || ''}
+                            onChange={(e) => handleAssignJrTeacher(itemId, e.target.value)}
+                            className={`w-full border rounded-xl px-3 py-2 text-xs font-bold outline-none transition ${
+                              item.assignedTeacherId
+                                ? 'bg-indigo-50/70 border-indigo-300 text-indigo-950'
+                                : 'bg-slate-50 border-slate-200 text-slate-600 focus:border-indigo-500'
+                            }`}
+                          >
+                            <option value="">
+                              -- Pilih Guru Dilantik (JR · {item.mataBeban}m) --
                             </option>
-                          ))}
-                        </select>
+                            {personnel.map((p, pIdx) => (
+                              <option key={`${p.id}_${pIdx}`} value={p.id}>
+                                {p.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
                       </td>
                       <td className="py-3 px-3 text-center">
                         <div className="flex items-center justify-center gap-1">
-                          {(item.assignedTeacherId || item.assignedTeacherName) && (
+                          {hasAnyKokoOrJrTeacher && (
                             <button
                               type="button"
-                              onClick={() =>
-                                openSuratLantikanModal(
-                                  'TEACHER',
-                                  item.assignedTeacherId || item.assignedTeacherName || ''
-                                )
-                              }
+                              onClick={() => {
+                                if (item.assignedTeacherId || item.assignedTeacherName) {
+                                  openSuratLantikanModal(
+                                    'TEACHER',
+                                    item.assignedTeacherId || item.assignedTeacherName || ''
+                                  );
+                                } else if (kokoCoList[0]) {
+                                  openSuratLantikanModal(
+                                    'TEACHER',
+                                    kokoCoList[0].teacherId || kokoCoList[0].teacherName
+                                  );
+                                }
+                              }}
                               className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-black cursor-pointer transition"
-                              title={`Jana Surat Lantikan untuk ${item.assignedTeacherName}`}
+                              title={`Jana Surat Lantikan untuk ${
+                                item.assignedTeacherName || kokoCoList[0]?.teacherName || 'Guru'
+                              }`}
                             >
                               📜 Surat
                             </button>
@@ -1986,13 +2559,26 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                               }`}
                             >
                               <span className="text-[10px] font-bold text-slate-500">
-                                {jr.jawatanRasmi} ({jr.mataBeban}m)
+                                {jr.jawatanRasmi}
+                                {extractKokoUnitNameFromItem(jr)
+                                  ? ` — Unit: ${extractKokoUnitNameFromItem(jr)}`
+                                  : ''}{' '}
+                                ({jr.mataBeban}m)
                               </span>
                               <span className="font-black">
                                 {hasTeacher
                                   ? jr.assignedTeacherName
                                   : 'Belum Dilantik (Lantik di Tab JR)'}
                               </span>
+                              {Array.isArray(jr.kokoPenasihatBersama) &&
+                                jr.kokoPenasihatBersama.length > 0 && (
+                                  <span className="text-[10px] font-semibold text-teal-800 mt-0.5">
+                                    Penasihat Bersama:{' '}
+                                    {jr.kokoPenasihatBersama
+                                      .map((co) => co.teacherName)
+                                      .join(', ')}
+                                  </span>
+                                )}
                             </div>
                           );
                         })}
@@ -2639,9 +3225,17 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
                 mysgItems={items}
                 personnel={personnel}
                 academicYear={effectiveSession}
+                availableYears={availableYears}
+                onAcademicYearChange={onSelectAcademicYear}
                 schoolCode={activeSchoolCode || 'YCC3404'}
                 schoolName={displaySchoolName}
-                principalName="TEO YANG MING"
+                principalName={
+                  personnel.find(
+                    (p) =>
+                      String((p as any).category || '').toUpperCase() === 'PRINCIPAL' ||
+                      /\bGURU\s+BESAR\b|^GB$/i.test(String(p.position || (p as any).role || ''))
+                  )?.name || 'TEO YANG MING'
+                }
                 initialViewMode={suratModalMode}
                 initialTeacherKey={suratTargetTeacherKey}
                 initialCommitteeKey={suratTargetCommitteeKey}

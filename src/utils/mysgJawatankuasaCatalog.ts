@@ -27,6 +27,11 @@ export interface MySGJawatankuasaItem {
   ahliList?: MySGAhliItem[];
   customDueDate?: string;
   isOptionalSlot?: boolean;
+  kokoUnitName?: string;
+  kokoGroupId?: string;
+  kokoCategory?: 'uniform' | 'club' | 'sport';
+  kokoSyncedAhliKeys?: string[];
+  kokoPenasihatBersama?: MySGAhliItem[];
 }
 
 export function getMySGItemId(
@@ -1508,6 +1513,76 @@ export function isOptionalMySGSlot(
   return KOKO_PENYELARAS_SLOT_GROUPS.some((g) => g.slotRegex.test(title));
 }
 
+export function getKokoCategoryFromMysgItem(
+  item: Pick<
+    MySGJawatankuasaItem,
+    'id' | 'kodMySG' | 'pillar' | 'jawatanRasmi' | 'jawatankuasaInduk' | 'kokoCategory'
+  >
+): 'uniform' | 'club' | 'sport' | null {
+  if (item.kokoCategory === 'uniform' || item.kokoCategory === 'club' || item.kokoCategory === 'sport') {
+    return item.kokoCategory;
+  }
+  if (item.pillar !== 'KOKURIKULUM') return null;
+  const upperTitle = (item.jawatanRasmi || '').replace(/\s+/g, ' ').trim().toUpperCase();
+  const upperInduk = (item.jawatankuasaInduk || '').replace(/\s+/g, ' ').trim().toUpperCase();
+  const upperKod = (item.kodMySG || '').replace(/\s+/g, ' ').trim().toUpperCase();
+  const upperId = (item.id || '').replace(/\s+/g, ' ').trim().toUpperCase();
+
+  if (
+    upperTitle.includes('KOAKADEMIK') ||
+    upperKod.includes('KOAKADEMIK') ||
+    upperTitle.includes('SETIAUSAHA') ||
+    upperTitle.includes('PAJSK') ||
+    upperTitle.includes('RIMUP')
+  ) {
+    return null;
+  }
+
+  if (
+    upperKod.includes('PM02') ||
+    upperId.startsWith('KOKURIKULUM_UB') ||
+    upperTitle.includes('BADAN BERUNIFORM') ||
+    upperInduk.includes('BADAN BERUNIFORM')
+  ) {
+    return 'uniform';
+  }
+  if (
+    upperKod.includes('PM03') ||
+    upperId.startsWith('KOKURIKULUM_KP') ||
+    upperTitle.includes('KELAB DAN PERSATUAN') ||
+    upperTitle.includes('KELAB & PERSATUAN') ||
+    upperInduk.includes('KELAB DAN PERSATUAN')
+  ) {
+    return 'club';
+  }
+  if (
+    upperKod.includes('PM04') ||
+    upperId.startsWith('KOKURIKULUM_SP') ||
+    upperTitle.includes('SUKAN DAN PERMAINAN') ||
+    upperTitle.includes('SUKAN & PERMAINAN') ||
+    upperInduk.includes('SUKAN DAN PERMAINAN')
+  ) {
+    return 'sport';
+  }
+  return null;
+}
+
+export function isKokoUnitPenyelarasItem(
+  item: Pick<
+    MySGJawatankuasaItem,
+    'id' | 'kodMySG' | 'pillar' | 'jawatanRasmi' | 'jawatankuasaInduk' | 'kokoCategory'
+  >
+): boolean {
+  if (item.pillar !== 'KOKURIKULUM') return false;
+  const cat = getKokoCategoryFromMysgItem(item);
+  if (!cat) return false;
+  const titleUpper = (item.jawatanRasmi || '').replace(/\s+/g, ' ').trim().toUpperCase();
+  return (
+    titleUpper.startsWith('PENYELARAS') ||
+    KOKO_PENYELARAS_SLOT_GROUPS.some((g) => g.slotRegex.test(titleUpper))
+  );
+}
+
 export function validateMySGCatalogAssignments(items: MySGJawatankuasaItem[]): {
   valid: boolean;
   assignedCount: number;
@@ -2581,7 +2656,9 @@ function reconcileCatalogRequirements(items: MySGJawatankuasaItem[]): MySGJawata
       const isLegacyCombined =
         grp.legacyRegex.test(titleTrim) &&
         !/KOAKADEMIK/i.test(titleTrim) &&
-        !/SETIAUSAHA/i.test(titleTrim);
+        !/SETIAUSAHA/i.test(titleTrim) &&
+        !/\s([7-9]|\d{2,})$/.test(titleTrim) &&
+        !it.kokoUnitName;
 
       if (isLegacyCombined) {
         if (!hasSlotOne && !promotedLegacy) {
@@ -2769,6 +2846,33 @@ export function mergeMySGCatalogWithSaved(
       if (s.isOptionalSlot || def?.isOptionalSlot || isOptionalMySGSlot(itemObj)) {
         itemObj.isOptionalSlot = true;
       }
+      if (s.kokoUnitName) itemObj.kokoUnitName = String(s.kokoUnitName).trim();
+      if (s.kokoGroupId) itemObj.kokoGroupId = String(s.kokoGroupId).trim();
+      if (s.kokoCategory) itemObj.kokoCategory = s.kokoCategory;
+      if (Array.isArray(s.kokoSyncedAhliKeys) && s.kokoSyncedAhliKeys.length > 0) {
+        itemObj.kokoSyncedAhliKeys = s.kokoSyncedAhliKeys.map((k) => String(k).trim()).filter(Boolean);
+      }
+      if (Array.isArray(s.kokoPenasihatBersama)) {
+        const ketuaId = String(itemObj.assignedTeacherId || '').trim();
+        const ketuaName = String(itemObj.assignedTeacherName || '').trim().toUpperCase();
+        const seenCo = new Set<string>();
+        itemObj.kokoPenasihatBersama = s.kokoPenasihatBersama
+          .filter((a) => a && (a.teacherId || a.teacherName))
+          .map((a) => ({
+            teacherId: String(a.teacherId || '').trim(),
+            teacherName: String(a.teacherName || '').trim().toUpperCase(),
+          }))
+          .filter((a) => {
+            if (!a.teacherName && !a.teacherId) return false;
+            if ((ketuaId && a.teacherId === ketuaId) || (ketuaName && a.teacherName === ketuaName)) {
+              return false;
+            }
+            const key = a.teacherName || a.teacherId;
+            if (seenCo.has(key)) return false;
+            seenCo.add(key);
+            return true;
+          });
+      }
       return itemObj;
     });
 
@@ -2840,6 +2944,13 @@ export function mergeMySGCatalogWithSaved(
         assignedTeacherName: matched?.assignedTeacherName || '',
         catatan: matched?.catatan || def.catatan || '',
         customDueDate: matched?.customDueDate || def.customDueDate || '',
+        kokoUnitName: matched?.kokoUnitName || def.kokoUnitName,
+        kokoGroupId: matched?.kokoGroupId || def.kokoGroupId,
+        kokoCategory: matched?.kokoCategory || def.kokoCategory,
+        kokoSyncedAhliKeys: matched?.kokoSyncedAhliKeys || def.kokoSyncedAhliKeys,
+        ...(Array.isArray(matched?.kokoPenasihatBersama)
+          ? { kokoPenasihatBersama: [...matched.kokoPenasihatBersama] }
+          : {}),
         ahliList:
           matched?.ahliList && matched.ahliList.length > 0
             ? [...matched.ahliList]
@@ -3745,4 +3856,148 @@ export function downloadMySGImportTemplateExcel(
     wb,
     `iSEPADU_MySG_Jawatankuasa_Tugas_Dan_Peringatan-v3_Sesi_${academicYear.replace(/\//g, '-')}.xlsx`
   );
+}
+
+export interface MySGSessionDiffResult {
+  sourceCount: number;
+  targetCount: number;
+  missingInTarget: MySGJawatankuasaItem[];
+  extraInTarget: MySGJawatankuasaItem[];
+  unassignedFromSource: Array<{
+    sourceItem: MySGJawatankuasaItem;
+    targetItem: MySGJawatankuasaItem;
+  }>;
+}
+
+function normalizeMySGComparisonId(id?: string): string {
+  return String(id || '').replace(/\s+/g, ' ').trim().toUpperCase();
+}
+
+function getMySGComparisonSignature(item: MySGJawatankuasaItem): string {
+  const pillar = String(item.pillar || 'PENTADBIRAN').toUpperCase().trim();
+  const title = String(item.jawatanRasmi || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+  const unit = String(item.kokoUnitName || '').replace(/\s+/g, ' ').trim().toUpperCase();
+  return unit ? `${pillar}__${title}__UNIT:${unit}` : `${pillar}__${title}`;
+}
+
+export function diffMySGCatalogSessions(
+  sourceItems: MySGJawatankuasaItem[],
+  targetItems: MySGJawatankuasaItem[]
+): MySGSessionDiffResult {
+  const srcList = Array.isArray(sourceItems) ? sourceItems : [];
+  const tgtList = Array.isArray(targetItems) ? targetItems : [];
+
+  const unmatchedTargetIndices = new Set<number>(tgtList.map((_, i) => i));
+  const matchedPairs: Array<{ src: MySGJawatankuasaItem; tgt: MySGJawatankuasaItem }> = [];
+  const missingInTarget: MySGJawatankuasaItem[] = [];
+
+  const claimTarget = (predicate: (tgt: MySGJawatankuasaItem) => boolean): number => {
+    for (const idx of unmatchedTargetIndices) {
+      if (predicate(tgtList[idx])) {
+        unmatchedTargetIndices.delete(idx);
+        return idx;
+      }
+    }
+    return -1;
+  };
+
+  for (const src of srcList) {
+    const srcId = normalizeMySGComparisonId(src.id);
+    const srcSig = getMySGComparisonSignature(src);
+    const srcTitleOnly = `${String(src.pillar || '').toUpperCase().trim()}__${String(
+      src.jawatanRasmi || ''
+    )
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toUpperCase()}`;
+
+    let matchedIdx = srcId
+      ? claimTarget((t) => normalizeMySGComparisonId(t.id) === srcId)
+      : -1;
+
+    if (matchedIdx === -1) {
+      matchedIdx = claimTarget((t) => getMySGComparisonSignature(t) === srcSig);
+    }
+
+    if (matchedIdx === -1) {
+      matchedIdx = claimTarget(
+        (t) =>
+          `${String(t.pillar || '').toUpperCase().trim()}__${String(t.jawatanRasmi || '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .toUpperCase()}` === srcTitleOnly
+      );
+    }
+
+    if (matchedIdx !== -1) {
+      matchedPairs.push({ src, tgt: tgtList[matchedIdx] });
+    } else {
+      missingInTarget.push(src);
+    }
+  }
+
+  const extraInTarget: MySGJawatankuasaItem[] = Array.from(unmatchedTargetIndices)
+    .sort((a, b) => a - b)
+    .map((idx) => tgtList[idx]);
+
+  const unassignedFromSource = matchedPairs
+    .filter(
+      ({ src, tgt }) =>
+        Boolean((src.assignedTeacherId || '').trim() || (src.assignedTeacherName || '').trim()) &&
+        !(tgt.assignedTeacherId || '').trim() &&
+        !(tgt.assignedTeacherName || '').trim()
+    )
+    .map(({ src, tgt }) => ({ sourceItem: src, targetItem: tgt }));
+
+  return {
+    sourceCount: srcList.length,
+    targetCount: tgtList.length,
+    missingInTarget,
+    extraInTarget,
+    unassignedFromSource,
+  };
+}
+
+export function mergeMissingItemsFromSourceSession(
+  sourceItems: MySGJawatankuasaItem[],
+  targetItems: MySGJawatankuasaItem[],
+  options?: { preserveSourceAssignments?: boolean }
+): {
+  items: MySGJawatankuasaItem[];
+  addedCount: number;
+} {
+  const preserveAssignments = options?.preserveSourceAssignments ?? true;
+  const diff = diffMySGCatalogSessions(sourceItems, targetItems);
+  if (diff.missingInTarget.length === 0) {
+    return { items: normalizeMySGItemsJKAhli(targetItems), addedCount: 0 };
+  }
+
+  const working = targetItems.map((it) => ({ ...it }));
+  for (const missing of diff.missingInTarget) {
+    const cloneItem: MySGJawatankuasaItem = {
+      ...missing,
+      assignedTeacherId: preserveAssignments ? missing.assignedTeacherId || '' : '',
+      assignedTeacherName: preserveAssignments ? missing.assignedTeacherName || '' : '',
+      ahliList: preserveAssignments && Array.isArray(missing.ahliList) ? [...missing.ahliList] : [],
+      ...(preserveAssignments && Array.isArray(missing.kokoPenasihatBersama)
+        ? { kokoPenasihatBersama: [...missing.kokoPenasihatBersama] }
+        : !preserveAssignments
+        ? { kokoPenasihatBersama: [] }
+        : {}),
+    };
+    const lastSamePillarIdx = working.reduce(
+      (last, it, idx) => (it.pillar === cloneItem.pillar ? idx : last),
+      -1
+    );
+    const insertAt = lastSamePillarIdx >= 0 ? lastSamePillarIdx + 1 : working.length;
+    working.splice(insertAt, 0, cloneItem);
+  }
+
+  return {
+    items: normalizeMySGItemsJKAhli(reconcileCatalogRequirements(working)),
+    addedCount: diff.missingInTarget.length,
+  };
 }

@@ -37,7 +37,13 @@ import {
   Square,
   FileText,
   Lock,
-  HeartHandshake
+  HeartHandshake,
+  Network,
+  Building2,
+  Calendar,
+  Smartphone,
+  ShieldAlert,
+  ClipboardList,
 } from 'lucide-react';
 
 import SchoolLogo from '../SchoolLogo';
@@ -46,8 +52,8 @@ import { ChangePasswordModal } from '../ChangePasswordModal';
 import SubjectTeacherView from '../Teacher/SubjectTeacherView';
 import AcademicAnalysisDashboard, { MainAssessmentMode } from '../Academic/AcademicAnalysisDashboard';
 import { PrasekolahAssessmentView } from '../Academic/PrasekolahAssessmentView';
-import MasterDataDashboard from '../Dashboard/MasterDataDashboard';
-import KokurikulumSystem from '../Kokurikulum/KokurikulumSystem';
+import MasterDataDashboard, { MDSubTab } from '../Dashboard/MasterDataDashboard';
+import KokurikulumSystem, { KokoMainTab } from '../Kokurikulum/KokurikulumSystem';
 import type { MaklumanOPRPrefill } from '../Kokurikulum/KokoSmartOPRManager';
 import { StaffPunchIn } from '../StaffPunchIn';
 import { PrincipalDashboard } from '../PrincipalDashboard';
@@ -67,9 +73,30 @@ import {
 } from '../../utils/kawalanProgramHelper';
 import { useAcademicAccessControl } from '../../utils/academicAccessControl';
 import { SahsiahTamanHaiwanView } from '../HEM/SahsiahTamanHaiwanView';
+import { CartaOrganisasiCenter } from '../CartaOrganisasi/CartaOrganisasiCenter';
+import type { CartaOrgTabId } from '../../utils/cartaOrganisasiHelper';
+import {
+  GlobalModuleSearchBar,
+  ModularCard,
+  ModularSearchTarget,
+  ModuleBreadcrumbBar,
+} from './ModularPortalComponents';
 
-export type Workspace = 'dashboard' | 'kawalan-program' | 'makluman' | 'surat-masuk' | 'ai-setiausaha' | 'academic' | 'hem' | 'kokurikulum' | 'attendance' | 'master-data';
+export type Workspace =
+  | 'dashboard'
+  | 'pentadbiran'
+  | 'kawalan-program'
+  | 'makluman'
+  | 'surat-masuk'
+  | 'ai-setiausaha'
+  | 'academic'
+  | 'hem'
+  | 'kokurikulum'
+  | 'carta-organisasi'
+  | 'attendance'
+  | 'master-data';
 export type AcademicTab = 'pbd' | 'uasa' | 'prasekolah' | 'analysis' | 'timetable' | 'relief' | 'opr';
+type AISetiausahaSubTab = 'OPR' | 'MEMO' | 'MINIT' | 'LANTIKAN' | 'SIJIL';
 
 interface ISEPADUShellProps {
   currentUser: UserProfile;
@@ -86,6 +113,24 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
 }) => {
   const [activeWorkspace, setActiveWorkspace] = useState<Workspace>('dashboard');
   const [academicTab, setAcademicTab] = useState<AcademicTab>('pbd');
+  const [academicShowHub, setAcademicShowHub] = useState<boolean>(true);
+  const [attendanceShowHub, setAttendanceShowHub] = useState<boolean>(true);
+  const [pentadbiranSubView, setPentadbiranSubView] = useState<'hub' | 'relief' | 'kawalan-program'>('hub');
+  const [hemShowHub, setHemShowHub] = useState<boolean>(true);
+  const [hemViewMode, setHemViewMode] = useState<'MOD_GURU' | 'MOD_PENTADBIR' | undefined>(undefined);
+  const [hemAdminSubTab, setHemAdminSubTab] = useState<'RADAR' | 'SKEMA_RULES' | 'REHAB_MAKP' | 'ROTAN_SULIT' | undefined>(undefined);
+  const [hemJumpToken, setHemJumpToken] = useState<number>(0);
+
+  const [kokoInitialTab, setKokoInitialTab] = useState<KokoMainTab | undefined>(undefined);
+  const [kokoJumpToken, setKokoJumpToken] = useState<number>(0);
+  const [aiInitialTab, setAiInitialTab] = useState<AISetiausahaSubTab | undefined>(undefined);
+  const [aiJumpToken, setAiJumpToken] = useState<number>(0);
+  const [cartaInitialTab, setCartaInitialTab] = useState<CartaOrgTabId | undefined>(undefined);
+  const [cartaJumpToken, setCartaJumpToken] = useState<number>(0);
+  const [masterInitialSubTab, setMasterInitialSubTab] = useState<MDSubTab | undefined>(undefined);
+  const [masterJumpToken, setMasterJumpToken] = useState<number>(0);
+  const [pendingScrollId, setPendingScrollId] = useState<string | null>(null);
+
   const [analysisInitialMode, setAnalysisInitialMode] = useState<MainAssessmentMode>('PBD');
   const [kokoOprPrefill, setKokoOprPrefill] = useState<MaklumanOPRPrefill | null>(null);
   const [setiausahaPrefill, setSetiausahaPrefill] = useState<SetiausahaExternalPrefill | null>(null);
@@ -198,6 +243,7 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
       const buttons = root.querySelectorAll('button, input[type="submit"], label[role="button"]');
       buttons.forEach((el) => {
         const htmlEl = el as HTMLElement;
+        if (htmlEl.dataset.navControl === 'true') return;
         const text = (htmlEl.textContent || htmlEl.getAttribute('title') || '').trim();
         const isSubmit = htmlEl.getAttribute('type') === 'submit';
 
@@ -250,7 +296,15 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
       observer.disconnect();
       root.removeEventListener('submit', blockSubmit, true);
     };
-  }, [isInspector, activeWorkspace, academicTab]);
+  }, [
+    isInspector,
+    activeWorkspace,
+    academicTab,
+    academicShowHub,
+    attendanceShowHub,
+    hemShowHub,
+    pentadbiranSubView,
+  ]);
 
   // OPPM & PDCA module is currently closed to all users per administrator instruction
   const isOppmPdcaOpen = false;
@@ -377,6 +431,129 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
       isMounted = false;
     };
   }, [activeSchoolCode]);
+
+  useEffect(() => {
+    if (!pendingScrollId) return;
+    const timer = window.setTimeout(() => {
+      const targetEl = document.getElementById(pendingScrollId);
+      if (targetEl) {
+        targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      setPendingScrollId(null);
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [pendingScrollId, activeWorkspace]);
+
+  const scrollToElementOrRoute = (elementId: string, fallbackWorkspace: Workspace) => {
+    if (activeWorkspace === fallbackWorkspace) {
+      const el = document.getElementById(elementId);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
+      }
+    }
+    setActiveWorkspace(fallbackWorkspace);
+    setPendingScrollId(elementId);
+  };
+
+  const openWorkspaceHub = (workspace: Workspace) => {
+    setActiveWorkspace(workspace);
+    if (workspace === 'attendance') setAttendanceShowHub(true);
+    if (workspace === 'pentadbiran') setPentadbiranSubView('hub');
+    if (workspace === 'academic') setAcademicShowHub(true);
+    if (workspace === 'hem') {
+      setHemShowHub(true);
+      setHemViewMode(undefined);
+      setHemAdminSubTab(undefined);
+    }
+    if (workspace === 'kokurikulum') {
+      setKokoInitialTab(undefined);
+      setKokoJumpToken((prev) => prev + 1);
+    }
+    if (workspace === 'ai-setiausaha') {
+      setAiInitialTab(undefined);
+      setAiJumpToken((prev) => prev + 1);
+    }
+    if (workspace === 'carta-organisasi') {
+      setCartaInitialTab(undefined);
+      setCartaJumpToken((prev) => prev + 1);
+    }
+    if (workspace === 'master-data') {
+      setMasterInitialSubTab(undefined);
+      setMasterJumpToken((prev) => prev + 1);
+    }
+  };
+
+  const handleGlobalSearchSelect = (target: ModularSearchTarget) => {
+    switch (target.workspace) {
+      case 'surat-masuk':
+        setActiveWorkspace('surat-masuk');
+        break;
+      case 'makluman':
+        scrollToElementOrRoute('makluman-direct-section', 'dashboard');
+        break;
+      case 'attendance':
+        setActiveWorkspace('attendance');
+        if (target.subTab) {
+          setPrincipalAttendanceView(target.subTab);
+          setAttendanceShowHub(false);
+        } else {
+          setAttendanceShowHub(true);
+        }
+        break;
+      case 'pentadbiran':
+        if (target.subTab === 'surat-masuk') {
+          setActiveWorkspace('surat-masuk');
+        } else if (target.subTab === 'makluman') {
+          scrollToElementOrRoute('makluman-direct-section', 'dashboard');
+        } else {
+          setActiveWorkspace('pentadbiran');
+          setPentadbiranSubView(target.subTab || 'hub');
+        }
+        break;
+      case 'academic':
+        setActiveWorkspace('academic');
+        if (target.subTab) {
+          if (target.subTab === 'analysis') setAnalysisInitialMode('PBD');
+          setAcademicTab(target.subTab);
+          setAcademicShowHub(false);
+        } else {
+          setAcademicShowHub(true);
+        }
+        break;
+      case 'hem':
+        setActiveWorkspace('hem');
+        if (target.viewMode) {
+          setHemViewMode(target.viewMode);
+          setHemAdminSubTab(target.adminSubTab || 'RADAR');
+          setHemJumpToken((prev) => prev + 1);
+          setHemShowHub(false);
+        } else {
+          setHemShowHub(true);
+        }
+        break;
+      case 'kokurikulum':
+        setActiveWorkspace('kokurikulum');
+        setKokoInitialTab(target.subTab);
+        setKokoJumpToken((prev) => prev + 1);
+        break;
+      case 'ai-setiausaha':
+        setActiveWorkspace('ai-setiausaha');
+        setAiInitialTab(target.subTab);
+        setAiJumpToken((prev) => prev + 1);
+        break;
+      case 'carta-organisasi':
+        setActiveWorkspace('carta-organisasi');
+        setCartaInitialTab(target.subTab);
+        setCartaJumpToken((prev) => prev + 1);
+        break;
+      case 'master-data':
+        setActiveWorkspace('master-data');
+        setMasterInitialSubTab(target.subTab);
+        setMasterJumpToken((prev) => prev + 1);
+        break;
+    }
+  };
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans print:min-h-0 print:bg-white print:text-slate-900">
@@ -515,152 +692,168 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
           </div>
         </div>
 
-        {/* ROW 2: Secondary Full-Width Module Navigation Bar (No Scrollbar, Clean Pill Tabs) */}
-        <div className="w-full bg-slate-950/80 border-t border-slate-800/90 px-4 sm:px-6 lg:px-8 py-2">
-          <nav
-            aria-label="Navigasi Modul Utama"
-            className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto lg:overflow-x-visible lg:flex-wrap no-scrollbar"
-          >
-            {/* 1. Dashboard */}
-            <button
-              onClick={() => setActiveWorkspace('dashboard')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                activeWorkspace === 'dashboard'
-                  ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
-              }`}
+        {/* ROW 2: Top Navigation Bar (Utama, Surat Masuk, Makluman + 4 Teras Utama + Global Search Bar) */}
+        <div className="w-full bg-slate-950/90 border-t border-slate-800/90 px-4 sm:px-6 lg:px-8 py-2.5">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+            <nav
+              aria-label="Navigasi Utama Sekolah"
+              className="flex items-center gap-1.5 flex-wrap"
             >
-              <LayoutDashboard className="w-3.5 h-3.5 shrink-0" />
-              <span>Dashboard</span>
-            </button>
-
-            {/* 2. Kawalan Program (PInTaS · OPPM · PDCA) */}
-            <button
-              onClick={() => setActiveWorkspace('kawalan-program')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                activeWorkspace === 'kawalan-program'
-                  ? 'bg-amber-600 text-white shadow-lg shadow-amber-600/30'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
-              }`}
-              title="Modul Kawalan Program (PInTaS · OPPM · PDCA)"
-            >
-              <Target className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-              <span>Kawalan Program</span>
-              {!isOppmPdcaOpen && <Lock className="w-3 h-3 text-amber-400 shrink-0" />}
-            </button>
-
-            {/* 3. Makluman */}
-            <button
-              onClick={() => setActiveWorkspace('makluman')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                activeWorkspace === 'makluman'
-                  ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
-              }`}
-            >
-              <Bell className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-              <span>Makluman</span>
-            </button>
-
-            {/* 4. Surat Masuk (PO) */}
-            <button
-              onClick={() => setActiveWorkspace('surat-masuk')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                activeWorkspace === 'surat-masuk'
-                  ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
-                  : isAkp
-                  ? 'bg-blue-950/70 text-blue-300 border border-blue-700/60 hover:bg-blue-900/60 hover:text-white'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
-              }`}
-            >
-              <Mail className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-              <span>Surat Masuk (PO)</span>
-            </button>
-
-            {/* 5. AI Setiausaha */}
-            <button
-              onClick={() => setActiveWorkspace('ai-setiausaha')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                activeWorkspace === 'ai-setiausaha'
-                  ? 'bg-teal-600 text-white shadow-lg shadow-teal-600/30'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
-              }`}
-            >
-              <Bot className="w-3.5 h-3.5 text-teal-400 shrink-0" />
-              <span>AI Setiausaha</span>
-            </button>
-
-            {/* 6. Akademik */}
-            {isGuru && !isAkp && (
+              {/* Utama (Dashboard) */}
               <button
-                onClick={() => setActiveWorkspace('academic')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                  activeWorkspace === 'academic'
-                    ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
+                type="button"
+                data-nav-control="true"
+                onClick={() => setActiveWorkspace('dashboard')}
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeWorkspace === 'dashboard'
+                    ? 'bg-slate-800 text-white border border-slate-700 shadow-sm'
+                    : 'bg-slate-900 text-slate-300 hover:text-white hover:bg-slate-800 border border-slate-800'
                 }`}
               >
-                <BookOpen className="w-3.5 h-3.5 shrink-0" />
-                <span>Akademik</span>
+                <LayoutDashboard className="w-4 h-4 text-slate-300 shrink-0" />
+                <span>Utama</span>
               </button>
-            )}
 
-            {/* 7. HEM */}
-            <button
-              onClick={() => setActiveWorkspace('hem')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                activeWorkspace === 'hem'
-                  ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/30'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
-              }`}
-            >
-              <HeartHandshake className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              <span>HEM</span>
-            </button>
-
-            {/* 8. Kokurikulum */}
-            {isGuru && !isAkp && (
+              {/* 1. Surat Masuk (PO) */}
               <button
-                onClick={() => setActiveWorkspace('kokurikulum')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                  activeWorkspace === 'kokurikulum'
-                    ? 'bg-amber-600 text-white shadow-lg shadow-amber-600/30'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
+                type="button"
+                data-nav-control="true"
+                onClick={() => setActiveWorkspace('surat-masuk')}
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeWorkspace === 'surat-masuk'
+                    ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30'
+                    : isAkp
+                    ? 'bg-blue-950/70 text-blue-300 border border-blue-700/60 hover:bg-blue-900/60 hover:text-white'
+                    : 'bg-slate-900 text-slate-200 hover:text-white hover:bg-slate-800 border border-slate-800'
                 }`}
               >
-                <Trophy className="w-3.5 h-3.5 shrink-0" />
-                <span>Kokurikulum</span>
+                <Mail
+                  className={`w-4 h-4 shrink-0 ${
+                    activeWorkspace === 'surat-masuk' ? 'text-white' : 'text-blue-400'
+                  }`}
+                />
+                <span>Surat Masuk (PO)</span>
               </button>
-            )}
 
-            {/* 9. Kehadiran Staf */}
-            <button
-              onClick={() => setActiveWorkspace('attendance')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                activeWorkspace === 'attendance'
-                  ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
-              }`}
-            >
-              <Clock className="w-3.5 h-3.5 shrink-0" />
-              <span>Kehadiran Staf</span>
-            </button>
-
-            {/* 10. Master Data */}
-            {(isPrincipal || isInspector) && (
+              {/* 2. Makluman (Direct View Below) */}
               <button
-                onClick={() => setActiveWorkspace('master-data')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                  activeWorkspace === 'master-data'
-                    ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
+                type="button"
+                data-nav-control="true"
+                onClick={() => {
+                  if (activeWorkspace === 'surat-masuk') {
+                    scrollToElementOrRoute('surat-makluman-direct-section', 'surat-masuk');
+                  } else {
+                    scrollToElementOrRoute('makluman-direct-section', 'dashboard');
+                  }
+                }}
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeWorkspace === 'makluman'
+                    ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/30'
+                    : 'bg-slate-900 text-slate-200 hover:text-white hover:bg-slate-800 border border-slate-800'
                 }`}
               >
-                <Database className="w-3.5 h-3.5 shrink-0" />
-                <span>Master Data</span>
+                <Bell
+                  className={`w-4 h-4 shrink-0 ${
+                    activeWorkspace === 'makluman' ? 'text-white' : 'text-indigo-400'
+                  }`}
+                />
+                <span>Makluman</span>
               </button>
-            )}
-          </nav>
+
+              <span
+                aria-hidden="true"
+                className="hidden sm:inline-block h-5 w-px bg-slate-800 mx-1"
+              />
+
+              {/* 4 Teras Utama Sekolah: Pentadbiran, Kurikulum, HEM, Kokurikulum */}
+              <button
+                type="button"
+                data-nav-control="true"
+                onClick={() => openWorkspaceHub('pentadbiran')}
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeWorkspace === 'pentadbiran'
+                    ? 'bg-sky-600 text-white shadow-md shadow-sky-600/30'
+                    : 'bg-slate-900 text-slate-200 hover:text-white hover:bg-slate-800 border border-slate-800'
+                }`}
+              >
+                <Building2
+                  className={`w-4 h-4 shrink-0 ${
+                    activeWorkspace === 'pentadbiran' ? 'text-white' : 'text-sky-400'
+                  }`}
+                />
+                <span>Pentadbiran</span>
+              </button>
+
+              {isGuru && !isAkp && (
+                <button
+                  type="button"
+                  data-nav-control="true"
+                  onClick={() => openWorkspaceHub('academic')}
+                  className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeWorkspace === 'academic'
+                      ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30'
+                      : 'bg-slate-900 text-slate-200 hover:text-white hover:bg-slate-800 border border-slate-800'
+                  }`}
+                >
+                  <BookOpen
+                    className={`w-4 h-4 shrink-0 ${
+                      activeWorkspace === 'academic' ? 'text-white' : 'text-blue-400'
+                    }`}
+                  />
+                  <span>Kurikulum</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                data-nav-control="true"
+                title="Hal Ehwal Murid (HEM)"
+                onClick={() => openWorkspaceHub('hem')}
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeWorkspace === 'hem'
+                    ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/30'
+                    : 'bg-slate-900 text-slate-200 hover:text-white hover:bg-slate-800 border border-slate-800'
+                }`}
+              >
+                <HeartHandshake
+                  className={`w-4 h-4 shrink-0 ${
+                    activeWorkspace === 'hem' ? 'text-white' : 'text-emerald-400'
+                  }`}
+                />
+                <span>HEM</span>
+              </button>
+
+              {isGuru && !isAkp && (
+                <button
+                  type="button"
+                  data-nav-control="true"
+                  onClick={() => openWorkspaceHub('kokurikulum')}
+                  className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-[13px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeWorkspace === 'kokurikulum'
+                      ? 'bg-amber-600 text-white shadow-md shadow-amber-600/30'
+                      : 'bg-slate-900 text-slate-200 hover:text-white hover:bg-slate-800 border border-slate-800'
+                  }`}
+                >
+                  <Trophy
+                    className={`w-4 h-4 shrink-0 ${
+                      activeWorkspace === 'kokurikulum' ? 'text-white' : 'text-amber-400'
+                    }`}
+                  />
+                  <span>Kokurikulum</span>
+                </button>
+              )}
+            </nav>
+
+            {/* Search Input Box for Quick Teacher Discovery */}
+            <GlobalModuleSearchBar
+              isGuru={isGuru}
+              isAkp={isAkp}
+              isPrincipalOrInspector={isPrincipal || isInspector}
+              isGuruBesarOrPK={isGuruBesarOrPK}
+              canAccessRotanConfidential={canAccessRotanConfidential}
+              onSelectTarget={handleGlobalSearchSelect}
+            />
+          </div>
         </div>
       </header>
 
@@ -670,565 +863,212 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
         className="flex-1 w-full max-w-none mx-auto p-3 sm:p-5 lg:p-6 print:max-w-none print:p-0"
       >
         
-        {/* ---------------- 1. DASHBOARD WORKSPACE ---------------- */}
+        {/* ---------------- 1. DASHBOARD WORKSPACE (DIRECT MAKLUMAN + MODULAR LAUNCHPAD) ---------------- */}
         {activeWorkspace === 'dashboard' && (
           <div className="space-y-8 animate-fade-in">
-            {/* Hero Welcome Card */}
-            <div className="bg-gradient-to-r from-blue-950/70 via-slate-900 to-indigo-950/60 border border-slate-800 rounded-3xl p-6 sm:p-8 relative overflow-hidden shadow-2xl">
-              <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
+            {/* Compact Hero Header + 5 KPI Strip */}
+            <div className="bg-gradient-to-r from-blue-950/70 via-slate-900 to-indigo-950/60 border border-slate-800 rounded-3xl p-5 sm:p-6 shadow-2xl space-y-5">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div>
-                  <div className="flex items-center gap-2 mb-2">
-                    <span className="px-2.5 py-1 bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 rounded-full text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                      Sesi Akademik 2026 Aktif
-                    </span>
-                    <span className="px-2.5 py-1 bg-blue-500/10 border border-blue-500/30 text-blue-400 rounded-full text-[10px] font-black uppercase tracking-wider">
-                      {isAkp ? 'PORTAL AKP & PEMBANTU OPERASI (PO)' : 'OPEN_TEACHERS Mode'}
+                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-400 mb-1.5">
+                    <span className="text-emerald-400 font-bold">Sesi Akademik 2026 Aktif</span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {isAkp ? 'Portal AKP & Pembantu Operasi (PO)' : 'Portal Bersepadu Warga Sekolah'}
                     </span>
                   </div>
                   <h2 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
                     Selamat Kembali, {currentUser.name}
                   </h2>
-                  <p className="text-xs sm:text-sm text-slate-400 max-w-2xl mt-1">
-                    {isAkp
-                      ? `Portal pengurusan pentadbiran pejabat ${displaySchoolName}. Akses terus modul Daftar Surat Masuk (PO) 4-Hala, Paparan Makluman, AI Setiausaha dan Rekod Kehadiran Staf.`
-                      : `Portal pengurusan teras ${displaySchoolName}. Akses terus modul pentaksiran PBD, UASA, rekod kehadiran staf dan integriti data sekolah.`}
+                  <p className="text-xs sm:text-sm text-slate-400 max-w-3xl mt-1">
+                    {displaySchoolName} ({displaySchoolCode}) — Semak makluman terkini di bawah atau pilih modul kerja utama dan pusat sokongan.
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <button
-                    onClick={() => setActiveWorkspace('kawalan-program')}
-                    className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-700/60 rounded-xl text-xs font-bold uppercase tracking-wider transition flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Target className="w-4 h-4" />
-                    <span>Kawalan Program &amp; PDCA</span>
-                    {!isOppmPdcaOpen && <Lock className="w-3.5 h-3.5 text-amber-400" />}
-                  </button>
-                  <button
+                    type="button"
+                    data-nav-control="true"
                     onClick={() => setActiveWorkspace('surat-masuk')}
-                    className="px-4 py-2.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition shadow-lg shadow-blue-600/30 flex items-center gap-1.5 cursor-pointer"
+                    className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold transition shadow-lg shadow-blue-600/25 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                   >
-                    <Mail className="w-4 h-4" /> Surat Masuk (PO)
+                    <Mail className="w-4 h-4" />
+                    <span>Buka Surat Masuk (PO)</span>
                   </button>
-                  {isGuru && !isAkp && (
-                    <button
-                      onClick={() => { setActiveWorkspace('academic'); setAcademicTab('pbd'); }}
-                      className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition shadow-lg shadow-indigo-600/30 flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <BookOpen className="w-4 h-4" /> Masuk PBD
-                    </button>
-                  )}
                   <button
-                    onClick={() => setActiveWorkspace('attendance')}
-                    className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-bold uppercase tracking-wider transition border border-slate-700 flex items-center gap-1.5 cursor-pointer"
+                    type="button"
+                    data-nav-control="true"
+                    onClick={() => openWorkspaceHub('attendance')}
+                    className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-100 rounded-xl text-xs font-bold transition border border-slate-700 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                   >
-                    <Clock className="w-4 h-4" /> Kehadiran Staf
+                    <Clock className="w-4 h-4 text-emerald-400" />
+                    <span>Rekod Kehadiran</span>
                   </button>
+                </div>
+              </div>
+
+              {/* 5 Clean Tabular KPI Cells */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 pt-4 border-t border-slate-800/80">
+                <div className="bg-slate-950/60 border border-slate-800/90 rounded-2xl px-4 py-3">
+                  <div className="flex items-center justify-between text-slate-400 text-[11px] font-semibold">
+                    <span>Warga Guru &amp; AKP</span>
+                    <Users className="w-3.5 h-3.5 text-blue-400" />
+                  </div>
+                  <div className="text-xl font-black text-white tabular-nums mt-1">
+                    {loadingStats ? '...' : personnelCount}
+                  </div>
+                </div>
+
+                <div className="bg-slate-950/60 border border-slate-800/90 rounded-2xl px-4 py-3">
+                  <div className="flex items-center justify-between text-slate-400 text-[11px] font-semibold">
+                    <span>Akaun Sistem Aktif</span>
+                    <ShieldCheck className="w-3.5 h-3.5 text-cyan-400" />
+                  </div>
+                  <div className="text-xl font-black text-white tabular-nums mt-1">
+                    {loadingStats ? '...' : activeAccountCount}
+                  </div>
+                </div>
+
+                <div className="bg-slate-950/60 border border-slate-800/90 rounded-2xl px-4 py-3">
+                  <div className="flex items-center justify-between text-slate-400 text-[11px] font-semibold">
+                    <span>Murid Berdaftar</span>
+                    <GraduationCap className="w-3.5 h-3.5 text-emerald-400" />
+                  </div>
+                  <div className="text-xl font-black text-white tabular-nums mt-1">
+                    {loadingStats ? '...' : studentCount}
+                  </div>
+                </div>
+
+                <div className="bg-slate-950/60 border border-slate-800/90 rounded-2xl px-4 py-3">
+                  <div className="flex items-center justify-between text-slate-400 text-[11px] font-semibold">
+                    <span>Rekod PBD</span>
+                    <Award className="w-3.5 h-3.5 text-amber-400" />
+                  </div>
+                  <div className="text-xl font-black text-white tabular-nums mt-1">
+                    {loadingStats ? '...' : pbdCount}
+                  </div>
+                </div>
+
+                <div className="bg-slate-950/60 border border-slate-800/90 rounded-2xl px-4 py-3 col-span-2 sm:col-span-1">
+                  <div className="flex items-center justify-between text-slate-400 text-[11px] font-semibold">
+                    <span>Rekod UASA</span>
+                    <BarChart3 className="w-3.5 h-3.5 text-indigo-400" />
+                  </div>
+                  <div className="text-xl font-black text-white tabular-nums mt-1">
+                    {loadingStats ? '...' : uasaCount}
+                  </div>
                 </div>
               </div>
             </div>
 
-            {/* Personal Home Card for Guru / AJK: Tugasan & OPR Belum Selesai (Hidden when OPPM & PDCA is closed) */}
-            {isOppmPdcaOpen && (
-              <div className="bg-slate-900/95 border border-indigo-500/40 rounded-3xl p-6 shadow-xl">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-indigo-500/20 border border-indigo-500/40 flex items-center justify-center text-indigo-400">
-                      <CheckSquare className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <h3 className="text-base font-black text-white flex items-center gap-2">
-                        Tugasan &amp; OPR Belum Selesai ({currentUser.name})
-                        <span className="px-2 py-0.5 rounded-full text-[11px] font-black bg-indigo-600 text-white">
-                          {myPendingPrograms.length}
-                        </span>
-                      </h3>
-                      <p className="text-xs text-slate-400">
-                        Senarai program &amp; aktiviti di bawah tanggungjawab anda (PIC / AJK). Klik kotak untuk tanda selesai atau terus isi Smart OPR.
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    onClick={() => setActiveWorkspace('kawalan-program')}
-                    className="px-3.5 py-2 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/40 text-xs font-bold flex items-center gap-1.5 transition self-start sm:self-auto cursor-pointer"
-                  >
-                    <Target className="w-3.5 h-3.5" />
-                    <span>Buka Pusat Kawalan Program &amp; PDCA</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
+            {/* DIRECT MAKLUMAN SECTION (Rendered Directly Below Top Header/Hero) */}
+            <section id="makluman-direct-section" className="scroll-mt-32 space-y-3">
+              <div className="flex items-center justify-between gap-2 px-1">
+                <div>
+                  <h3 className="text-base sm:text-lg font-black text-white flex items-center gap-2">
+                    <Bell className="w-5 h-5 text-indigo-400 shrink-0" />
+                    <span>Makluman &amp; Tugasan Pintar Sekolah</span>
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Paparan langsung peringatan mesyuarat, surat masuk, tarikh akhir OPR dan pautan WhatsApp.
+                  </p>
                 </div>
+              </div>
+              <PaparanMaklumanView
+                currentTeacher={currentUser}
+                schoolProfile={schoolSettings}
+                isPrincipalOrAdmin={isPrincipal}
+                onOpenKokoOPR={(payload) => {
+                  setKokoOprPrefill(payload);
+                  setKokoInitialTab('opr');
+                  setKokoJumpToken((prev) => prev + 1);
+                  setActiveWorkspace('kokurikulum');
+                }}
+                onOpenSetiausahaDoc={(payload) => {
+                  setSetiausahaPrefill(payload);
+                  setActiveWorkspace('ai-setiausaha');
+                }}
+              />
+            </section>
 
-                {myPendingPrograms.length === 0 ? (
-                  <div className="bg-slate-950/70 border border-slate-800/80 rounded-2xl p-4 flex items-center justify-between">
-                    <div className="flex items-center gap-3">
-                      <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
-                      <span className="text-xs text-slate-300 font-medium">
-                        Tiada tugasan program atau Smart OPR yang tertunggak di bawah nama anda buat masa ini.
-                      </span>
-                    </div>
-                    <button
-                      onClick={() => setActiveWorkspace('kawalan-program')}
-                      className="text-xs font-bold text-blue-400 hover:text-blue-300 underline cursor-pointer"
-                    >
-                      Daftar Program Baharu
-                    </button>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {myPendingPrograms.map((prog) => {
-                      const sla = evaluateProgramSLA(prog);
-                      const domMeta = PROGRAM_DOMAIN_META[prog.domain] || PROGRAM_DOMAIN_META.PENTADBIRAN;
-                      const stageMeta = PDCA_STAGE_META[prog.pdcaStage] || PDCA_STAGE_META.PLAN;
-                      return (
-                        <div
-                          key={prog.id}
-                          className={`rounded-2xl p-4 border flex flex-col justify-between transition ${
-                            sla.isOverdueSLA
-                              ? 'bg-rose-950/30 border-rose-500/60'
-                              : 'bg-slate-950/90 border-slate-800 hover:border-indigo-500/50'
-                          }`}
-                        >
-                          <div>
-                            <div className="flex items-center justify-between gap-2 mb-2">
-                              <span
-                                className={`px-2 py-0.5 rounded-md text-[10px] font-black border ${domMeta.badgeBg} ${domMeta.badgeText} ${domMeta.badgeBorder}`}
-                              >
-                                {domMeta.shortLabel}
-                              </span>
-                              <span
-                                className={`px-2 py-0.5 rounded-md text-[10px] font-black border ${stageMeta.bgClass} ${stageMeta.textClass} ${stageMeta.borderClass}`}
-                              >
-                                {stageMeta.shortLabel}
-                              </span>
-                            </div>
-                            <h4 className="text-sm font-bold text-white line-clamp-1">{prog.title}</h4>
-                            <p className="text-[11px] text-slate-400 mt-0.5">
-                              Tarikh: <span className="text-slate-200 font-semibold">{prog.tarikhMula}</span> · SKAS{' '}
-                              <span className="text-indigo-300 font-mono">{prog.subStandardCode}</span>
-                            </p>
-                            {sla.isOverdueSLA && (
-                              <p className="text-[11px] font-bold text-rose-300 mt-1">
-                                ⚠️ Lewat {sla.workingDaysElapsed} hari bekerja (SLA &gt; 5 hari)
-                              </p>
-                            )}
+            {/* MODUL TERAS SEKOLAH (5 INITIAL CORE MODULES) */}
+            <section className="space-y-4">
+              <div>
+                <h3 className="text-base sm:text-lg font-black text-white tracking-tight">
+                  Modul Teras Sekolah
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Pilih modul utama untuk membuka menu sub-modul berstruktur.
+                </p>
+              </div>
 
-                            <div className="mt-3 space-y-1.5">
-                              {(prog.checklist || []).map((item) => (
-                                <button
-                                  key={item.id}
-                                  type="button"
-                                  onClick={() => handleToggleDashboardChecklist(prog, item.id)}
-                                  className={`w-full flex items-center gap-2 text-left px-2.5 py-1.5 rounded-lg text-xs transition cursor-pointer ${
-                                    item.done
-                                      ? 'bg-emerald-950/40 text-emerald-300 line-through opacity-75'
-                                      : 'bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-800'
-                                  }`}
-                                >
-                                  {item.done ? (
-                                    <CheckSquare className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                                  ) : (
-                                    <Square className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                  )}
-                                  <span className="truncate">{item.title}</span>
-                                </button>
-                              ))}
-                            </div>
-                          </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {/* 1. Kehadiran */}
+                <ModularCard
+                  title="1. Kehadiran"
+                  description="Kad perekodan Punch In/Out GPS berpagar geofence serta pemantauan laporan kehadiran Guru Besar."
+                  icon={Clock}
+                  iconBoxClass="bg-emerald-500/15 border-emerald-500/30 text-emerald-400"
+                  accentTextClass="text-emerald-400"
+                  kickerText={isPrincipal || isInspector ? '2 Sub-Modul' : 'Guru & AKP'}
+                  onClick={() => openWorkspaceHub('attendance')}
+                />
 
-                          <div className="mt-3 pt-2.5 border-t border-slate-800/80 flex items-center justify-between gap-2">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSetiausahaPrefill({
-                                  targetTab: 'OPR',
-                                  taskItem: {
-                                    id: prog.id,
-                                    kawalanProgramId: prog.id,
-                                    title: prog.title,
-                                    tarikh: prog.tarikhMula,
-                                    dueDate: prog.tarikhMula,
-                                    masa: prog.masa || '08:00 Pagi - 12:00 Tengah Hari',
-                                    tempat: prog.tempat || 'SJK (C) Chung Hua Balingian',
-                                    category:
-                                      prog.domain === 'KURIKULUM'
-                                        ? 'KURIKULUM'
-                                        : prog.domain === 'HEM'
-                                        ? 'HEM'
-                                        : prog.domain === 'KOKURIKULUM'
-                                        ? 'KOKO'
-                                        : 'PENTADBIRAN',
-                                    standardGroup: prog.standardGroup,
-                                    subStandardCode: prog.subStandardCode,
-                                    subStandardTitle: prog.subStandardTitle,
-                                    objektif: prog.objektif || prog.pintas?.kpi || '',
-                                    kpi: prog.pintas?.kpi || '',
-                                    sasaran: prog.sasaran || 'Semua Warga Sekolah / Murid Terlibat',
-                                    picName: prog.picName,
-                                    invitedTeachers: prog.ajkMembers || [],
-                                  },
-                                });
-                                setActiveWorkspace('ai-setiausaha');
-                              }}
-                              className="flex-1 px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow transition cursor-pointer"
-                            >
-                              <FileText className="w-3.5 h-3.5" />
-                              <span>Isi Smart OPR</span>
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
+                {/* 2. Pentadbiran */}
+                <ModularCard
+                  title="2. Pentadbiran"
+                  description="Surat Masuk (PO), Makluman, Jadual Ganti, Kawalan Program, AI Setiausaha, Carta Organisasi & Master Data."
+                  icon={Building2}
+                  iconBoxClass="bg-sky-500/15 border-sky-500/30 text-sky-400"
+                  accentTextClass="text-sky-400"
+                  kickerText={isPrincipal || isInspector ? '7 Sub-Modul' : '6 Sub-Modul'}
+                  onClick={() => openWorkspaceHub('pentadbiran')}
+                />
+
+                {/* 3. Kurikulum */}
+                {isGuru && !isAkp && (
+                  <ModularCard
+                    title="3. Kurikulum"
+                    description="Pentaksiran PBD, UASA, Prasekolah, Analisis Prestasi, Jadual Waktu Sekolah, Relief & Laporan OPR PLC."
+                    icon={BookOpen}
+                    iconBoxClass="bg-blue-500/15 border-blue-500/30 text-blue-400"
+                    accentTextClass="text-blue-400"
+                    kickerText="7 Sub-Modul"
+                    onClick={() => openWorkspaceHub('academic')}
+                  />
+                )}
+
+                {/* 4. Hal Ehwal Murid (HEM) */}
+                <ModularCard
+                  title="4. Hal Ehwal Murid (HEM)"
+                  description="Sahsiah Bersepadu SPI 7/2003, Taman Haiwan Kelas, Radar Sahsiah Pentadbir, Skema & Pemulihan MAKP."
+                  icon={HeartHandshake}
+                  iconBoxClass="bg-teal-500/15 border-teal-500/30 text-teal-400"
+                  accentTextClass="text-teal-400"
+                  kickerText={isGuruBesarOrPK ? 'Guru & Pentadbir' : 'Taman Haiwan'}
+                  onClick={() => openWorkspaceHub('hem')}
+                />
+
+                {/* 5. Kokurikulum */}
+                {isGuru && !isAkp && (
+                  <ModularCard
+                    title="5. Kokurikulum"
+                    description="Jawatankuasa Unit & Guru Penasihat Bersama, Kehadiran, Laporan 12 Perjumpaan, Smart OPR & Analisis."
+                    icon={Trophy}
+                    iconBoxClass="bg-amber-500/15 border-amber-500/30 text-amber-400"
+                    accentTextClass="text-amber-400"
+                    kickerText="5 Sub-Modul"
+                    onClick={() => openWorkspaceHub('kokurikulum')}
+                  />
                 )}
               </div>
-            )}
-
-            {/* Quick Metrics Cards */}
-            <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-sm">
-                <div className="flex items-center justify-between text-slate-400 mb-2">
-                  <span className="text-xs font-bold uppercase tracking-wider">Warga Guru & AKP</span>
-                  <Users className="w-4 h-4 text-blue-400" />
-                </div>
-                <div className="text-2xl font-black text-white">
-                  {loadingStats ? '...' : personnelCount}
-                </div>
-                <p className="text-[10px] text-slate-500 mt-1">Profil Master iSEPADU Core</p>
-              </div>
-
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-sm">
-                <div className="flex items-center justify-between text-slate-400 mb-2">
-                  <span className="text-xs font-bold uppercase tracking-wider">Akaun Sistem Aktif</span>
-                  <ShieldCheck className="w-4 h-4 text-cyan-400" />
-                </div>
-                <div className="text-2xl font-black text-white">
-                  {loadingStats ? '...' : activeAccountCount}
-                </div>
-                <p className="text-[10px] text-slate-500 mt-1">Log Masuk Kehadiran Disahkan</p>
-              </div>
-
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-sm">
-                <div className="flex items-center justify-between text-slate-400 mb-2">
-                  <span className="text-xs font-bold uppercase tracking-wider">Murid Berdaftar</span>
-                  <GraduationCap className="w-4 h-4 text-emerald-400" />
-                </div>
-                <div className="text-2xl font-black text-white">
-                  {loadingStats ? '...' : studentCount}
-                </div>
-                <p className="text-[10px] text-slate-500 mt-1">Tahun 1 hingga Tahun 6</p>
-              </div>
-
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-sm">
-                <div className="flex items-center justify-between text-slate-400 mb-2">
-                  <span className="text-xs font-bold uppercase tracking-wider">Rekod PBD</span>
-                  <Award className="w-4 h-4 text-amber-400" />
-                </div>
-                <div className="text-2xl font-black text-white">
-                  {loadingStats ? '...' : pbdCount}
-                </div>
-                <p className="text-[10px] text-slate-500 mt-1">Tahap Penguasaan Disimpan</p>
-              </div>
-
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-sm col-span-2 lg:col-span-1">
-                <div className="flex items-center justify-between text-slate-400 mb-2">
-                  <span className="text-xs font-bold uppercase tracking-wider">Rekod UASA</span>
-                  <BarChart3 className="w-4 h-4 text-indigo-400" />
-                </div>
-                <div className="text-2xl font-black text-white">
-                  {loadingStats ? '...' : uasaCount}
-                </div>
-                <p className="text-[10px] text-slate-500 mt-1">Pentaksiran Sumatif</p>
-              </div>
-            </div>
-
-            {/* Quick Access Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-              {/* Kawalan Program (PInTaS · OPPM · PDCA) Card — Always visible, marked locked when !isOppmPdcaOpen */}
-              <div 
-                onClick={() => setActiveWorkspace('kawalan-program')}
-                className="bg-slate-900/90 border border-amber-500/40 hover:border-amber-400/70 rounded-3xl p-6 transition-all cursor-pointer group shadow-lg flex flex-col justify-between"
-              >
-                <div>
-                  <div className="flex items-center justify-between mb-4">
-                    <div className="w-12 h-12 rounded-2xl bg-blue-600/20 text-blue-400 flex items-center justify-center group-hover:scale-110 transition-transform">
-                      <Target className="w-6 h-6" />
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <span className="px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-blue-500/15 text-blue-300 border border-blue-500/30">
-                        PInTaS · OPPM · PDCA
-                      </span>
-                      {!isOppmPdcaOpen && (
-                        <span className="px-2 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center gap-1">
-                          <Lock className="w-3 h-3" /> Dikunci
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <h3 className="text-lg font-bold text-white group-hover:text-amber-400 transition-colors">
-                    Kawalan Program &amp; PDCA Bersepadu
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-                    Pusat kawalan semua aktiviti sekolah (Mod Strategik PInTaS/OPPM &amp; Mod Pantas 8 SOP), pautan terus Memo/Minit/Smart OPR, radar SLA 5 hari bekerja &amp; cetakan A4 Landscape.
-                  </p>
-                </div>
-                <div className="pt-4 mt-4 border-t border-slate-800/80 flex items-center justify-between text-xs font-bold text-amber-400">
-                  <span className="flex items-center gap-1.5">
-                    {!isOppmPdcaOpen && <Lock className="w-3.5 h-3.5" />}
-                    <span>{isOppmPdcaOpen ? 'Buka Kawalan Program' : 'Ditutup Sementara (Belum Dibuka)'}</span>
-                  </span>
-                  <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
-                </div>
-              </div>
-
-              {/* Surat Masuk (PO / Pembantu Operasi & Pentadbiran Pejabat) Card */}
-              <div 
-                onClick={() => setActiveWorkspace('surat-masuk')}
-                className={`bg-slate-900/90 border ${
-                  isAkp ? 'border-blue-500/70 ring-1 ring-blue-500/30' : 'border-slate-800'
-                } hover:border-blue-500/60 rounded-3xl p-6 transition-all cursor-pointer group shadow-lg flex flex-col justify-between`}
-              >
-                <div>
-                  <div className="flex items-center justify-between mb-4">
-                    <div className="w-12 h-12 rounded-2xl bg-blue-600/20 text-blue-400 flex items-center justify-center group-hover:scale-110 transition-transform">
-                      <Mail className="w-6 h-6" />
-                    </div>
-                    <span className="px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-blue-500/15 text-blue-300 border border-blue-500/30">
-                      MySG HR30 · PO / AKP
-                    </span>
-                  </div>
-                  <h3 className="text-lg font-bold text-white group-hover:text-blue-400 transition-colors">
-                    Daftar Surat Masuk (PO / Pejabat)
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-                    Pendaftaran surat rasmi masuk oleh Pembantu Operasi (PO) / AKP dengan automasi 4-hala: Paparan Makluman Guru, Keberadaan Staf, Jadual Ganti (Relief) &amp; Cetakan Daftar Bulanan Word.
-                  </p>
-                </div>
-                <div className="pt-4 mt-4 border-t border-slate-800/80 flex items-center justify-between text-xs font-bold text-blue-400">
-                  <span>Buka Daftar Surat Masuk (PO)</span>
-                  <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
-                </div>
-              </div>
-
-              {/* PBD Entry Card */}
-              {isGuru && !isAkp ? (
-                <div 
-                  onClick={() => { setActiveWorkspace('academic'); setAcademicTab('pbd'); }}
-                  className="bg-slate-900/90 border border-slate-800 hover:border-blue-500/50 rounded-3xl p-6 transition-all cursor-pointer group shadow-lg flex flex-col justify-between"
-                >
-                  <div>
-                    <div className="w-12 h-12 rounded-2xl bg-blue-600/20 text-blue-400 flex items-center justify-center mb-4 group-hover:scale-110 transition-transform">
-                      <BookOpen className="w-6 h-6" />
-                    </div>
-                    <h3 className="text-lg font-bold text-white group-hover:text-blue-400 transition-colors">
-                      PBD (Pentaksiran Bilik Darjah)
-                    </h3>
-                    <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-                      Pemasukan Tahap Penguasaan TP1–TP6 (atau TP1–TP3 mengikut konfigurasi skala versi). Disimpan secara automatik dengan sokongan penjejakan TOV, OTI, AR, dan ETR.
-                    </p>
-                  </div>
-                  <div className="pt-4 mt-4 border-t border-slate-800/80 flex items-center justify-between text-xs font-bold text-blue-400">
-                    <span>Buka PBD</span>
-                    <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
-                  </div>
-                </div>
-              ) : null}
-
-              {/* UASA Entry Card */}
-              {isGuru && !isAkp ? (
-                <div 
-                  onClick={() => { setActiveWorkspace('academic'); setAcademicTab('uasa'); }}
-                  className="bg-slate-900/90 border border-slate-800 hover:border-blue-500/50 rounded-3xl p-6 transition-all cursor-pointer group shadow-lg flex flex-col justify-between"
-                >
-                  <div>
-                    <div className="w-12 h-12 rounded-2xl bg-amber-600/20 text-amber-400 flex items-center justify-center mb-4 group-hover:scale-110 transition-transform">
-                      <Award className="w-6 h-6" />
-                    </div>
-                    <h3 className="text-lg font-bold text-white group-hover:text-amber-400 transition-colors">
-                      UASA (Pentaksiran Sumatif)
-                    </h3>
-                    <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-                      Pemasukan skor markah & penentuan gred rasmi KPM (A Cemerlang, B Kepujian, C Baik, D Memuaskan, E Tahap Minimum, F Belum Mencapai).
-                    </p>
-                  </div>
-                  <div className="pt-4 mt-4 border-t border-slate-800/80 flex items-center justify-between text-xs font-bold text-amber-400">
-                    <span>Buka UASA</span>
-                    <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
-                  </div>
-                </div>
-              ) : null}
-
-              {/* Prasekolah Inspirasi Card */}
-              {isGuru && !isAkp ? (
-                <div 
-                  onClick={() => { setActiveWorkspace('academic'); setAcademicTab('prasekolah'); }}
-                  className="bg-slate-900/90 border border-slate-800 hover:border-purple-500/50 rounded-3xl p-6 transition-all cursor-pointer group shadow-lg flex flex-col justify-between"
-                >
-                  <div>
-                    <div className="w-12 h-12 rounded-2xl bg-purple-600/20 text-purple-400 flex items-center justify-center mb-4 group-hover:scale-110 transition-transform">
-                      <GraduationCap className="w-6 h-6" />
-                    </div>
-                    <h3 className="text-lg font-bold text-white group-hover:text-purple-400 transition-colors">
-                      Prasekolah Inspirasi (Pentaksiran &amp; Slip A4)
-                    </h3>
-                    <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-                      Rekod Pentaksiran dan Perkembangan Murid Prasekolah (Umur 5 &amp; 6 Tahun): BM, BC, BI, Matematik, Sikap &amp; Nilai, Kedudukan Akademik &amp; Cetakan Slip 1:1.
-                    </p>
-                  </div>
-                  <div className="pt-4 mt-4 border-t border-slate-800/80 flex items-center justify-between text-xs font-bold text-purple-400">
-                    <span>Buka Pentaksiran Prasekolah</span>
-                    <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
-                  </div>
-                </div>
-              ) : null}
-
-              {/* HEM (Hal Ehwal Murid) — Sahsiah Bersepadu & Taman Haiwan Kelas Card */}
-              <div 
-                onClick={() => setActiveWorkspace('hem')}
-                className="bg-slate-900/90 border border-emerald-500/40 hover:border-emerald-400/80 rounded-3xl p-6 transition-all cursor-pointer group shadow-lg flex flex-col justify-between"
-              >
-                <div>
-                  <div className="flex items-center justify-between mb-4">
-                    <div className="w-12 h-12 rounded-2xl bg-emerald-600/20 text-emerald-400 flex items-center justify-center group-hover:scale-110 transition-transform">
-                      <HeartHandshake className="w-6 h-6" />
-                    </div>
-                    <span className="px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                      SKAS 3.3.2.1 · Std 5.3
-                    </span>
-                  </div>
-                  <h3 className="text-lg font-bold text-white group-hover:text-emerald-400 transition-colors">
-                    HEM — Sahsiah Bersepadu &amp; Taman Haiwan Kelas
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-                    Sistem Merit-Demerit SPI Bil. 7/2003 (80 markah asas + Syiling Kasih 0.5x), 45 spesies haiwan 10 tahap evolusi, Segerak TV Kelas &lt;1s &amp; Rekod Sulit Rotan.
-                  </p>
-                </div>
-                <div className="pt-4 mt-4 border-t border-slate-800/80 flex items-center justify-between text-xs font-bold text-emerald-400">
-                  <span>Buka Modul HEM (Sahsiah &amp; Taman Haiwan)</span>
-                  <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
-                </div>
-              </div>
-
-              {/* Kokurikulum Card */}
-              {isGuru && !isAkp ? (
-                <div 
-                  onClick={() => setActiveWorkspace('kokurikulum')}
-                  className="bg-slate-900/90 border border-slate-800 hover:border-amber-500/50 rounded-3xl p-6 transition-all cursor-pointer group shadow-lg flex flex-col justify-between"
-                >
-                  <div>
-                    <div className="w-12 h-12 rounded-2xl bg-amber-600/20 text-amber-400 flex items-center justify-center mb-4 group-hover:scale-110 transition-transform">
-                      <Trophy className="w-6 h-6" />
-                    </div>
-                    <h3 className="text-lg font-bold text-white group-hover:text-amber-400 transition-colors">
-                      Pengurusan Kokurikulum (KPM)
-                    </h3>
-                    <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-                      Jawatankuasa unit beruniform, persatuan, sukan, perekodan 12 siri perjumpaan, Smart OPR dengan pemisahan jurulatih & pengiring, serta analisis interaktif.
-                    </p>
-                  </div>
-                  <div className="pt-4 mt-4 border-t border-slate-800/80 flex items-center justify-between text-xs font-bold text-amber-400">
-                    <span>Buka Kokurikulum</span>
-                    <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
-                  </div>
-                </div>
-              ) : null}
-
-              {/* Makluman & Tugasan WhatsApp Card (Semua Warga Sekolah) */}
-              <div 
-                onClick={() => setActiveWorkspace('makluman')}
-                className="bg-slate-900/90 border border-slate-800 hover:border-indigo-500/50 rounded-3xl p-6 transition-all cursor-pointer group shadow-lg flex flex-col justify-between"
-              >
-                <div>
-                  <div className="w-12 h-12 rounded-2xl bg-indigo-600/20 text-indigo-400 flex items-center justify-center mb-4 group-hover:scale-110 transition-transform">
-                    <Bell className="w-6 h-6" />
-                  </div>
-                  <h3 className="text-lg font-bold text-white group-hover:text-indigo-400 transition-colors">
-                    Makluman & Tugasan Pintar
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-                    Peringatan tarikh akhir, semakan status tugasan, pautan WhatsApp pantas satu-klik, radar pemantauan tertunggak Guru Besar & evidens skor PBPPP.
-                  </p>
-                </div>
-                <div className="pt-4 mt-4 border-t border-slate-800/80 flex items-center justify-between text-xs font-bold text-indigo-400">
-                  <span>Buka Makluman</span>
-                  <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
-                </div>
-              </div>
-
-              {/* AI Setiausaha Hub Card */}
-              <div 
-                onClick={() => setActiveWorkspace('ai-setiausaha')}
-                className="bg-slate-900/90 border border-slate-800 hover:border-teal-500/50 rounded-3xl p-6 transition-all cursor-pointer group shadow-lg flex flex-col justify-between"
-              >
-                <div>
-                  <div className="w-12 h-12 rounded-2xl bg-teal-600/20 text-teal-400 flex items-center justify-center mb-4 group-hover:scale-110 transition-transform">
-                    <Bot className="w-6 h-6" />
-                  </div>
-                  <h3 className="text-lg font-bold text-white group-hover:text-teal-400 transition-colors">
-                    AI Setiausaha (Pusat Penjana Rasmi)
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-                    Penjana OPR Pintar SKPM/SKAS (3 foto bulat), Memo Panggilan Mesyuarat, Minit Mesyuarat PKPA &amp; Borang Maklum Balas, serta Surat Lantikan MySG.
-                  </p>
-                </div>
-                <div className="pt-4 mt-4 border-t border-slate-800/80 flex items-center justify-between text-xs font-bold text-teal-400">
-                  <span>Buka AI Setiausaha</span>
-                  <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
-                </div>
-              </div>
-
-              {/* Kehadiran Staf Card */}
-              <div 
-                onClick={() => setActiveWorkspace('attendance')}
-                className="bg-slate-900/90 border border-slate-800 hover:border-emerald-500/50 rounded-3xl p-6 transition-all cursor-pointer group shadow-lg flex flex-col justify-between"
-              >
-                <div>
-                  <div className="w-12 h-12 rounded-2xl bg-emerald-600/20 text-emerald-400 flex items-center justify-center mb-4 group-hover:scale-110 transition-transform">
-                    <Clock className="w-6 h-6" />
-                  </div>
-                  <h3 className="text-lg font-bold text-white group-hover:text-emerald-400 transition-colors">
-                    Kehadiran Staf (Guru & AKP)
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-                    Sistem punch in/out dengan pengesahan GPS berpagar geofence, rekod dua sesi sehari, dan laporan kehadiran bulanan sekolah.
-                  </p>
-                </div>
-                <div className="pt-4 mt-4 border-t border-slate-800/80 flex items-center justify-between text-xs font-bold text-emerald-400">
-                  <span>Buka Kehadiran</span>
-                  <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
-                </div>
-              </div>
-
-              {/* Master Data Card (Principal Only) */}
-              {isPrincipal && (
-                <div 
-                  onClick={() => setActiveWorkspace('master-data')}
-                  className="bg-slate-900/90 border border-slate-800 hover:border-indigo-500/50 rounded-3xl p-6 transition-all cursor-pointer group shadow-lg flex flex-col justify-between"
-                >
-                  <div>
-                    <div className="w-12 h-12 rounded-2xl bg-indigo-600/20 text-indigo-400 flex items-center justify-center mb-4 group-hover:scale-110 transition-transform">
-                      <FileSpreadsheet className="w-6 h-6" />
-                    </div>
-                    <h3 className="text-lg font-bold text-white group-hover:text-indigo-400 transition-colors">
-                      Master Data & Import Guru
-                    </h3>
-                    <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-                      Import senarai guru rasmi dari Google Sheets sekolah, pengurusan data induk personel, struktur kelas, dan rekod integriti data.
-                    </p>
-                  </div>
-                  <div className="pt-4 mt-4 border-t border-slate-800/80 flex items-center justify-between text-xs font-bold text-indigo-400">
-                    <span>Buka Master Data</span>
-                    <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
-                  </div>
-                </div>
-              )}
-            </div>
+            </section>
 
             {/* Academic Visual Standard Summary Reference */}
             <div className="bg-slate-900/60 border border-slate-800 rounded-3xl p-6">
               <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-4 flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-blue-400" />
-                Standard Visual Pentaksiran & Skala Versi Terkawal (KPM Reference)
+                Standard Visual Pentaksiran &amp; Skala Versi Terkawal (KPM Reference)
               </h4>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
                 <div className="bg-slate-950/80 p-4 rounded-2xl border border-slate-800/60">
@@ -1250,6 +1090,158 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
                 </div>
               </div>
             </div>
+          </div>
+        )}
+
+        {/* ---------------- PENTADBIRAN MODULAR HUB WORKSPACE ---------------- */}
+        {activeWorkspace === 'pentadbiran' && (
+          <div className="space-y-6 animate-fade-in">
+            <ModuleBreadcrumbBar
+              parentLabel={pentadbiranSubView === 'hub' ? undefined : 'Pentadbiran'}
+              currentLabel={
+                pentadbiranSubView === 'hub'
+                  ? 'Pentadbiran Sekolah'
+                  : pentadbiranSubView === 'relief'
+                  ? 'Jadual Ganti (Relief Guru)'
+                  : 'Kawalan Program (PInTaS · OPPM · PDCA)'
+              }
+              onBackToHome={() => setActiveWorkspace('dashboard')}
+              onBackToParent={
+                pentadbiranSubView === 'hub'
+                  ? undefined
+                  : () => setPentadbiranSubView('hub')
+              }
+            />
+
+            {pentadbiranSubView === 'hub' && (
+              <div className="space-y-5">
+                <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-xl">
+                  <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2.5">
+                    <Building2 className="w-6 h-6 text-sky-400 shrink-0" />
+                    <span>Hab Pentadbiran Sekolah</span>
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Pengurusan surat masuk rasmi, makluman warga sekolah, jadual ganti guru, kawalan program, AI Setiausaha, carta organisasi dan Master Data (SSOT).
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <ModularCard
+                    title="1. Surat Masuk (PO / Pejabat)"
+                    description="Pendaftaran surat rasmi masuk dengan penyelarasan terus ke Makluman Guru, Relief & Daftar Word."
+                    icon={Mail}
+                    iconBoxClass="bg-blue-500/15 border-blue-500/30 text-blue-400"
+                    accentTextClass="text-blue-400"
+                    kickerText="PO / AKP"
+                    onClick={() => setActiveWorkspace('surat-masuk')}
+                  />
+
+                  <ModularCard
+                    title="2. Makluman & Tugasan Pintar"
+                    description="Peringatan tarikh akhir, semakan tugasan, WhatsApp satu-klik & pemantauan guru besar."
+                    icon={Bell}
+                    iconBoxClass="bg-indigo-500/15 border-indigo-500/30 text-indigo-400"
+                    accentTextClass="text-indigo-400"
+                    kickerText="Notis Rasmi"
+                    onClick={() => setActiveWorkspace('makluman')}
+                  />
+
+                  <ModularCard
+                    title="3. Jadual Ganti (Relief Guru)"
+                    description="Agihan guru ganti automatik apabila terdapat staf berkursus, cuti atau tugasan rasmi."
+                    icon={Clock}
+                    iconBoxClass="bg-amber-500/15 border-amber-500/30 text-amber-400"
+                    accentTextClass="text-amber-400"
+                    kickerText="Relief"
+                    onClick={() => setPentadbiranSubView('relief')}
+                  />
+
+                  <ModularCard
+                    title="4. Kawalan Program (PInTaS · OPPM · PDCA)"
+                    description="Pusat kawalan perancangan strategik sekolah, pautan Smart OPR & pemantauan SLA 5 hari."
+                    icon={Target}
+                    iconBoxClass="bg-amber-500/15 border-amber-500/30 text-amber-400"
+                    accentTextClass="text-amber-400"
+                    kickerText="PDCA"
+                    locked={!isOppmPdcaOpen}
+                    onClick={() => setPentadbiranSubView('kawalan-program')}
+                  />
+
+                  <ModularCard
+                    title="5. AI Setiausaha"
+                    description="OPR Pintar SKPM, Memo Mesyuarat, Minit PKPA 2/1991, Surat Lantikan MySG dan Penjana Sijil Rasmi."
+                    icon={Bot}
+                    iconBoxClass="bg-teal-500/15 border-teal-500/30 text-teal-400"
+                    accentTextClass="text-teal-400"
+                    kickerText="5 Penjana"
+                    onClick={() => openWorkspaceHub('ai-setiausaha')}
+                  />
+
+                  <ModularCard
+                    title="6. Carta Organisasi"
+                    description="5 paparan carta dinamik segerak MySG (Induk Ringkas, Lengkap, Kurikulum, HEM, Kokurikulum) + PNG/PDF."
+                    icon={Network}
+                    iconBoxClass="bg-sky-500/15 border-sky-500/30 text-sky-400"
+                    accentTextClass="text-sky-400"
+                    kickerText="5 Paparan"
+                    onClick={() => openWorkspaceHub('carta-organisasi')}
+                  />
+
+                  {(isPrincipal || isInspector) && (
+                    <ModularCard
+                      title="7. Master Data (SSOT)"
+                      description="Identiti sekolah, Sesi Akademik, Profil Guru, Jawatankuasa MySG, Kelas, Murid, Import IDS & Log Audit."
+                      icon={Database}
+                      iconBoxClass="bg-indigo-500/15 border-indigo-500/30 text-indigo-400"
+                      accentTextClass="text-indigo-400"
+                      kickerText="11 Sub-Modul"
+                      onClick={() => openWorkspaceHub('master-data')}
+                    />
+                  )}
+                </div>
+              </div>
+            )}
+
+            {pentadbiranSubView === 'relief' && (
+              <ReliefSchedulingView
+                currentUser={currentUser}
+                schoolSettings={schoolSettings}
+                onNavigateToSuratMasuk={() => setActiveWorkspace('surat-masuk')}
+              />
+            )}
+
+            {pentadbiranSubView === 'kawalan-program' &&
+              (isOppmPdcaOpen ? (
+                <KawalanProgramView
+                  currentUser={currentUser}
+                  schoolSettings={schoolSettings}
+                  onOpenSetiausahaDoc={(payload) => {
+                    setSetiausahaPrefill(payload);
+                    setActiveWorkspace('ai-setiausaha');
+                  }}
+                />
+              ) : (
+                <div className="bg-slate-900 border border-amber-500/40 rounded-3xl p-10 sm:p-12 text-center max-w-lg mx-auto my-8 shadow-2xl">
+                  <div className="w-16 h-16 rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-400 flex items-center justify-center mx-auto mb-5">
+                    <Lock className="w-8 h-8" />
+                  </div>
+                  <h3 className="text-xl font-black text-white mb-2">
+                    Kawalan Program (PInTaS · OPPM · PDCA)
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+                    Modul OPPM dan PDCA Bersepadu telah siap dibina dalam sistem tetapi buat masa ini{' '}
+                    <strong className="text-amber-300">tidak dibuka kepada mana-mana pengguna</strong> atas arahan pentadbir.
+                  </p>
+                  <button
+                    type="button"
+                    data-nav-control="true"
+                    onClick={() => setPentadbiranSubView('hub')}
+                    className="mt-6 px-5 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-bold uppercase tracking-wider transition cursor-pointer"
+                  >
+                    Kembali ke Menu Pentadbiran
+                  </button>
+                </div>
+              ))}
           </div>
         )}
 
@@ -1292,13 +1284,21 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
 
         {/* ---------------- MAKLUMAN & TUGASAN WHATSAPP WORKSPACE ---------------- */}
         {activeWorkspace === 'makluman' && (
-          <div className="animate-fade-in">
+          <div className="space-y-6 animate-fade-in">
+            <ModuleBreadcrumbBar
+              parentLabel="Pentadbiran"
+              currentLabel="Makluman & Tugasan Pintar"
+              onBackToHome={() => setActiveWorkspace('dashboard')}
+              onBackToParent={() => openWorkspaceHub('pentadbiran')}
+            />
             <PaparanMaklumanView
               currentTeacher={currentUser}
               schoolProfile={schoolSettings}
               isPrincipalOrAdmin={isPrincipal}
               onOpenKokoOPR={(payload) => {
                 setKokoOprPrefill(payload);
+                setKokoInitialTab('opr');
+                setKokoJumpToken((prev) => prev + 1);
                 setActiveWorkspace('kokurikulum');
               }}
               onOpenSetiausahaDoc={(payload) => {
@@ -1309,18 +1309,65 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
           </div>
         )}
 
-        {/* ---------------- SURAT MASUK (PEMBANTU OPERASI) WORKSPACE ---------------- */}
+        {/* ---------------- SURAT MASUK (PEMBANTU OPERASI) + AUTO MAKLUMAN BELOW ---------------- */}
         {activeWorkspace === 'surat-masuk' && (
-          <div className="animate-fade-in">
+          <div className="space-y-8 animate-fade-in">
+            <ModuleBreadcrumbBar
+              currentLabel="Surat Masuk (PO) & Makluman Sekolah"
+              onBackToHome={() => setActiveWorkspace('dashboard')}
+              rightContent={
+                <button
+                  type="button"
+                  data-nav-control="true"
+                  onClick={() => openWorkspaceHub('pentadbiran')}
+                  className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                >
+                  Menu Pentadbiran
+                </button>
+              }
+            />
+
             <SuratMasukManagerView
               currentUid={currentUser.uid}
               currentUserName={currentUser.name}
               schoolProfile={schoolSettings}
               onNavigateToRelief={() => {
-                setActiveWorkspace('academic');
                 setAcademicTab('relief');
+                setAcademicShowHub(false);
+                setActiveWorkspace('academic');
               }}
             />
+
+            {/* Auto-rendered Makluman directly below Surat Masuk */}
+            <section
+              id="surat-makluman-direct-section"
+              className="scroll-mt-32 pt-6 border-t border-slate-800/90 space-y-3"
+            >
+              <div className="px-1">
+                <h3 className="text-base sm:text-lg font-black text-white flex items-center gap-2">
+                  <Bell className="w-5 h-5 text-indigo-400 shrink-0" />
+                  <span>Makluman &amp; Tugasan Guru (Paparan Langsung)</span>
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Semua surat masuk yang disegerakkan terus muncul di bawah ini untuk tindakan guru dan warga sekolah.
+                </p>
+              </div>
+              <PaparanMaklumanView
+                currentTeacher={currentUser}
+                schoolProfile={schoolSettings}
+                isPrincipalOrAdmin={isPrincipal}
+                onOpenKokoOPR={(payload) => {
+                  setKokoOprPrefill(payload);
+                  setKokoInitialTab('opr');
+                  setKokoJumpToken((prev) => prev + 1);
+                  setActiveWorkspace('kokurikulum');
+                }}
+                onOpenSetiausahaDoc={(payload) => {
+                  setSetiausahaPrefill(payload);
+                  setActiveWorkspace('ai-setiausaha');
+                }}
+              />
+            </section>
           </div>
         )}
 
@@ -1332,211 +1379,372 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
               schoolSettings={schoolSettings}
               externalPrefill={setiausahaPrefill}
               onClearExternalPrefill={() => setSetiausahaPrefill(null)}
+              modularMode
+              initialTab={aiInitialTab}
+              jumpToken={aiJumpToken}
+              onBackToMainDashboard={() => setActiveWorkspace('dashboard')}
+              parentModuleLabel="Pentadbiran"
+              onBackToParentModule={() => openWorkspaceHub('pentadbiran')}
             />
           </div>
         )}
 
-        {/* ---------------- 2. AKADEMIK WORKSPACE ---------------- */}
+        {/* ---------------- 2. KURIKULUM (AKADEMIK) MODULAR WORKSPACE ---------------- */}
         {activeWorkspace === 'academic' && (
           <div className="space-y-6 animate-fade-in">
-            {/* Academic Subtabs Bar */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900 border border-slate-800 rounded-2xl p-3">
-              <div className="flex items-center space-x-2 flex-wrap gap-y-2">
-                <button
-                  onClick={() => setAcademicTab('pbd')}
-                  className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-                    academicTab === 'pbd'
-                      ? 'bg-blue-600 text-white shadow-md'
-                      : 'text-slate-400 hover:text-white hover:bg-slate-800'
-                  }`}
-                >
-                  PBD (Tahap Penguasaan)
-                </button>
-                <button
-                  onClick={() => setAcademicTab('uasa')}
-                  className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-                    academicTab === 'uasa'
-                      ? 'bg-blue-600 text-white shadow-md'
-                      : 'text-slate-400 hover:text-white hover:bg-slate-800'
-                  }`}
-                >
-                  UASA (Sumatif)
-                </button>
-                <button
-                  onClick={() => setAcademicTab('prasekolah')}
-                  className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-                    academicTab === 'prasekolah'
-                      ? 'bg-purple-600 text-white shadow-md'
-                      : 'text-slate-400 hover:text-white hover:bg-slate-800'
-                  }`}
-                >
-                  Pentaksiran Prasekolah
-                </button>
-                <button
-                  onClick={() => {
-                    setAnalysisInitialMode('PBD');
-                    setAcademicTab('analysis');
-                  }}
-                  className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-                    academicTab === 'analysis'
-                      ? 'bg-blue-600 text-white shadow-md'
-                      : 'text-slate-400 hover:text-white hover:bg-slate-800'
-                  }`}
-                >
-                  Analisis Prestasi
-                </button>
-                <button
-                  onClick={() => setAcademicTab('timetable')}
-                  className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-                    academicTab === 'timetable'
-                      ? 'bg-indigo-600 text-white shadow-md'
-                      : 'text-slate-400 hover:text-white hover:bg-slate-800'
-                  }`}
-                >
-                  {academicAccess.isAcademicAdmin
-                    ? 'Jadual Waktu (Matriks Agihan)'
-                    : 'Jadual Waktu Saya & Induk'}
-                </button>
-                <button
-                  onClick={() => setAcademicTab('relief')}
-                  className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
-                    academicTab === 'relief'
-                      ? 'bg-amber-600 text-white shadow-md'
-                      : 'text-slate-400 hover:text-white hover:bg-slate-800'
-                  }`}
-                >
-                  <Clock className="w-3.5 h-3.5" />
-                  <span>
-                    {academicAccess.isAcademicAdmin
-                      ? 'Jadual Ganti (Relief)'
-                      : 'Jadual Ganti Saya (Relief)'}
-                  </span>
-                </button>
-                <button
-                  onClick={() => setAcademicTab('opr')}
-                  className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
-                    academicTab === 'opr'
-                      ? 'bg-blue-600 text-white shadow-md'
-                      : 'text-slate-400 hover:text-white hover:bg-slate-800'
-                  }`}
-                >
-                  <span>Laporan OPR (Aktiviti & PLC)</span>
-                </button>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5">
+            <ModuleBreadcrumbBar
+              parentLabel={academicShowHub ? undefined : 'Kurikulum'}
+              currentLabel={
+                academicShowHub
+                  ? 'Kurikulum & Pentaksiran'
+                  : ({
+                      pbd: 'PBD (Tahap Penguasaan)',
+                      uasa: 'UASA (Sumatif)',
+                      prasekolah: 'Pentaksiran Prasekolah Inspirasi',
+                      analysis: 'Analisis Prestasi Akademik',
+                      timetable: academicAccess.isAcademicAdmin
+                        ? 'Jadual Waktu (Matriks Agihan)'
+                        : 'Jadual Waktu Saya & Induk',
+                      relief: academicAccess.isAcademicAdmin
+                        ? 'Jadual Ganti (Relief)'
+                        : 'Jadual Ganti Saya (Relief)',
+                      opr: 'Laporan OPR (Aktiviti & PLC)',
+                    }[academicTab] || 'Kurikulum')
+              }
+              onBackToHome={() => setActiveWorkspace('dashboard')}
+              onBackToParent={academicShowHub ? undefined : () => setAcademicShowHub(true)}
+              rightContent={
                 <span className="text-[11px] font-mono font-bold text-indigo-300 px-3 py-1 bg-indigo-950/60 border border-indigo-700/60 rounded-lg flex items-center gap-1.5">
                   <ShieldCheck className="w-3.5 h-3.5 text-indigo-400" />
-                  Mode: KAWALAN AKSES PERANAN (RBAC)
+                  <span>{academicAccess.roleBadges[0] || 'RBAC Aktif'}</span>
                 </span>
-                {academicAccess.roleBadges.map((rb, idx) => (
-                  <span
-                    key={idx}
-                    className="text-[10px] font-mono font-bold text-emerald-300 px-2.5 py-1 bg-emerald-950/60 border border-emerald-800/60 rounded-lg"
-                  >
-                    {rb}
-                  </span>
-                ))}
+              }
+            />
+
+            {academicShowHub ? (
+              <div className="space-y-5">
+                <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-xl">
+                  <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2.5">
+                    <BookOpen className="w-6 h-6 text-blue-400 shrink-0" />
+                    <span>Hab Kurikulum &amp; Pentaksiran Akademik</span>
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Pilih sub-modul pentaksiran, analisis prestasi, jadual waktu, jadual ganti atau pelaporan OPR &amp; PLC.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <ModularCard
+                    title="1. PBD (Tahap Penguasaan)"
+                    description="Pemasukan TP1–TP6 (atau TP1–TP3) dan penjejakan perkembangan TOV, OTI, AR serta ETR."
+                    icon={BookOpen}
+                    iconBoxClass="bg-blue-500/15 border-blue-500/30 text-blue-400"
+                    accentTextClass="text-blue-400"
+                    kickerText="Pentaksiran"
+                    onClick={() => {
+                      setAcademicTab('pbd');
+                      setAcademicShowHub(false);
+                    }}
+                  />
+                  <ModularCard
+                    title="2. UASA (Sumatif)"
+                    description="Pemasukan markah ujian sumatif serta penentuan gred rasmi KPM A hingga F."
+                    icon={Award}
+                    iconBoxClass="bg-amber-500/15 border-amber-500/30 text-amber-400"
+                    accentTextClass="text-amber-400"
+                    kickerText="Sumatif"
+                    onClick={() => {
+                      setAcademicTab('uasa');
+                      setAcademicShowHub(false);
+                    }}
+                  />
+                  <ModularCard
+                    title="3. Pentaksiran Prasekolah"
+                    description="Rekod perkembangan murid 5 & 6 tahun (BM, BC, BI, Matematik, Nilai) & cetakan Slip A4."
+                    icon={GraduationCap}
+                    iconBoxClass="bg-purple-500/15 border-purple-500/30 text-purple-400"
+                    accentTextClass="text-purple-400"
+                    kickerText="Prasekolah"
+                    onClick={() => {
+                      setAcademicTab('prasekolah');
+                      setAcademicShowHub(false);
+                    }}
+                  />
+                  <ModularCard
+                    title="4. Analisis Prestasi"
+                    description="Carta dan jadual perbandingan pencapaian PBD, UASA dan Prasekolah secara terperinci."
+                    icon={BarChart3}
+                    iconBoxClass="bg-cyan-500/15 border-cyan-500/30 text-cyan-400"
+                    accentTextClass="text-cyan-400"
+                    kickerText="Graf & KPI"
+                    onClick={() => {
+                      setAnalysisInitialMode('PBD');
+                      setAcademicTab('analysis');
+                      setAcademicShowHub(false);
+                    }}
+                  />
+                  <ModularCard
+                    title={
+                      academicAccess.isAcademicAdmin
+                        ? '5. Jadual Waktu (Matriks Agihan)'
+                        : '5. Jadual Waktu Saya & Induk'
+                    }
+                    description="Semakan jadual kelas, jadual individu guru, jadual induk sekolah dan agihan subjek."
+                    icon={Calendar}
+                    iconBoxClass="bg-indigo-500/15 border-indigo-500/30 text-indigo-400"
+                    accentTextClass="text-indigo-400"
+                    kickerText="Jadual Waktu"
+                    onClick={() => {
+                      setAcademicTab('timetable');
+                      setAcademicShowHub(false);
+                    }}
+                  />
+                  <ModularCard
+                    title={
+                      academicAccess.isAcademicAdmin
+                        ? '6. Jadual Ganti (Relief)'
+                        : '6. Jadual Ganti Saya (Relief)'
+                    }
+                    description="Rekod guru ganti harian dan semakan jadual relief semasa anda."
+                    icon={Clock}
+                    iconBoxClass="bg-amber-500/15 border-amber-500/30 text-amber-400"
+                    accentTextClass="text-amber-400"
+                    kickerText="Relief"
+                    onClick={() => {
+                      setAcademicTab('relief');
+                      setAcademicShowHub(false);
+                    }}
+                  />
+                  <ModularCard
+                    title="7. Laporan OPR (Aktiviti & PLC)"
+                    description="Pelaporan one-page report aktiviti kurikulum, panitia mata pelajaran dan sesi PLC."
+                    icon={FileText}
+                    iconBoxClass="bg-teal-500/15 border-teal-500/30 text-teal-400"
+                    accentTextClass="text-teal-400"
+                    kickerText="Panitia & PLC"
+                    onClick={() => {
+                      setAcademicTab('opr');
+                      setAcademicShowHub(false);
+                    }}
+                  />
+                </div>
               </div>
-            </div>
+            ) : (
+              <>
+                {academicTab === 'pbd' && (
+                  <SubjectTeacherView profile={currentUser} initialAssessmentType="PBD" />
+                )}
 
-            {/* Academic Workspace Content */}
-            {academicTab === 'pbd' && (
-              <SubjectTeacherView profile={currentUser} initialAssessmentType="PBD" />
-            )}
+                {academicTab === 'uasa' && (
+                  <SubjectTeacherView profile={currentUser} initialAssessmentType="UASA" />
+                )}
 
-            {academicTab === 'uasa' && (
-              <SubjectTeacherView profile={currentUser} initialAssessmentType="UASA" />
-            )}
+                {academicTab === 'prasekolah' && (
+                  <PrasekolahAssessmentView
+                    currentUser={currentUser}
+                    schoolSettings={schoolSettings}
+                    onOpenAnalysis={() => {
+                      setAnalysisInitialMode('PRASEKOLAH');
+                      setAcademicTab('analysis');
+                    }}
+                  />
+                )}
 
-            {academicTab === 'prasekolah' && (
-              <PrasekolahAssessmentView
-                currentUser={currentUser}
-                schoolSettings={schoolSettings}
-                onOpenAnalysis={() => {
-                  setAnalysisInitialMode('PRASEKOLAH');
-                  setAcademicTab('analysis');
-                }}
-              />
-            )}
+                {academicTab === 'analysis' && (
+                  <div className="bg-slate-900/60 border border-slate-800 rounded-3xl p-6">
+                    <AcademicAnalysisDashboard
+                      currentUser={currentUser}
+                      schoolCode={displaySchoolCode}
+                      initialMainMode={analysisInitialMode}
+                    />
+                  </div>
+                )}
 
-            {academicTab === 'analysis' && (
-              <div className="bg-slate-900/60 border border-slate-800 rounded-3xl p-6">
-                <AcademicAnalysisDashboard
-                  currentUser={currentUser}
-                  schoolCode={displaySchoolCode}
-                  initialMainMode={analysisInitialMode}
-                />
-              </div>
-            )}
+                {academicTab === 'timetable' && (
+                  <div className="animate-fade-in">
+                    <TimetableSystem 
+                      activeAcademicYear="2027" 
+                      initialTab={academicAccess.isAcademicAdmin ? 'AGIHAN' : 'JG1_50'}
+                      schoolCode={displaySchoolCode}
+                      schoolName={displaySchoolName}
+                      currentUser={currentUser}
+                    />
+                  </div>
+                )}
 
-            {academicTab === 'timetable' && (
-              <div className="animate-fade-in">
-                <TimetableSystem 
-                  activeAcademicYear="2027" 
-                  initialTab={academicAccess.isAcademicAdmin ? 'AGIHAN' : 'JG1_50'}
-                  schoolCode={displaySchoolCode}
-                  schoolName={displaySchoolName}
-                  currentUser={currentUser}
-                />
-              </div>
-            )}
+                {academicTab === 'relief' && (
+                  <div className="animate-fade-in">
+                    <ReliefSchedulingView
+                      currentUser={currentUser}
+                      schoolSettings={schoolSettings}
+                      onNavigateToSuratMasuk={() => setActiveWorkspace('surat-masuk')}
+                    />
+                  </div>
+                )}
 
-            {academicTab === 'relief' && (
-              <div className="animate-fade-in">
-                <ReliefSchedulingView
-                  currentUser={currentUser}
-                  schoolSettings={schoolSettings}
-                  onNavigateToSuratMasuk={() => setActiveWorkspace('surat-masuk')}
-                />
-              </div>
-            )}
-
-            {academicTab === 'opr' && (
-              <div className="animate-fade-in">
-                <AcademicOPRManager 
-                  currentUser={currentUser} 
-                  schoolSettings={schoolSettings} 
-                />
-              </div>
+                {academicTab === 'opr' && (
+                  <div className="animate-fade-in">
+                    <AcademicOPRManager 
+                      currentUser={currentUser} 
+                      schoolSettings={schoolSettings} 
+                    />
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}
 
         {/* ---------------- HEM (HAL EHWAL MURID — SAHSIAH BERSEPADU & TAMAN HAIWAN KELAS) WORKSPACE ---------------- */}
         {activeWorkspace === 'hem' && (
-          <div className="animate-fade-in">
-            <SahsiahTamanHaiwanView
-              schoolCode={displaySchoolCode}
-              currentUserUid={currentUser.uid}
-              currentUserName={currentUser.name}
-              currentUserRole={currentUser.role}
-              isGuruBesarOrPK={isGuruBesarOrPK}
-              canAccessRotanConfidential={canAccessRotanConfidential}
-              taughtClasses={
-                (currentUser as any).class_assigned
-                  ? [String((currentUser as any).class_assigned)]
-                  : []
+          <div className="space-y-6 animate-fade-in">
+            <ModuleBreadcrumbBar
+              parentLabel={hemShowHub ? undefined : 'Hal Ehwal Murid (HEM)'}
+              currentLabel={
+                hemShowHub
+                  ? 'Hal Ehwal Murid (HEM)'
+                  : hemViewMode === 'MOD_GURU'
+                  ? 'Sahsiah & Taman Haiwan (Mod Guru)'
+                  : ({
+                      RADAR: 'Radar Sahsiah (Mod Pentadbir)',
+                      SKEMA_RULES: 'Skema Merit & Demerit SPI 7/2003',
+                      REHAB_MAKP: 'Pemulihan & Anugerah MAKP',
+                      ROTAN_SULIT: 'Rekod Sulit Hukuman Rotan',
+                    }[hemAdminSubTab || 'RADAR'] || 'HEM')
               }
-              onNavigateToAISetiausaha={(prefill) => {
-                setSetiausahaPrefill({
-                  targetTab: prefill.targetTab === 'SURAT' ? 'MEMO' : prefill.targetTab,
-                  taskItem: {
-                    title: prefill.programTitle,
-                    programTitle: prefill.programTitle,
-                    dueDate: prefill.programDate,
-                    programDate: prefill.programDate,
-                    pillar: 'HEM',
-                    standardGroup: 'Std 3.3',
-                    subStandardCode: prefill.skasCode || '3.3.2.1',
-                    recipientName: prefill.recipientName,
-                    recipientRole: prefill.recipientRole,
-                    makpStudents: prefill.makpStudents,
-                  },
-                });
-                setActiveWorkspace('ai-setiausaha');
-              }}
+              onBackToHome={() => setActiveWorkspace('dashboard')}
+              onBackToParent={hemShowHub ? undefined : () => setHemShowHub(true)}
             />
+
+            {hemShowHub ? (
+              <div className="space-y-5">
+                <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-xl">
+                  <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2.5">
+                    <HeartHandshake className="w-6 h-6 text-emerald-400 shrink-0" />
+                    <span>Hab Hal Ehwal Murid (HEM) — Sahsiah &amp; Kebajikan</span>
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Sistem Merit-Demerit SPI Bil. 7/2003, Taman Haiwan Kelas (45 spesies 10 tahap evolusi), TV Bilik Darjah &amp; pengurusan pentadbir.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <ModularCard
+                    title="1. Rekod Sahsiah & Taman Haiwan (Mod Guru)"
+                    description="记分端: Beri markah amalan baik, syiling kasih, evolusi haiwan kelas & paparan TV bilik darjah."
+                    icon={Smartphone}
+                    iconBoxClass="bg-emerald-500/15 border-emerald-500/30 text-emerald-400"
+                    accentTextClass="text-emerald-400"
+                    kickerText="Mod Guru"
+                    onClick={() => {
+                      setHemViewMode('MOD_GURU');
+                      setHemAdminSubTab('RADAR');
+                      setHemJumpToken((prev) => prev + 1);
+                      setHemShowHub(false);
+                    }}
+                  />
+
+                  {isGuruBesarOrPK && (
+                    <>
+                      <ModularCard
+                        title="2. Radar Sahsiah (Mod Pentadbir)"
+                        description="Pemantauan skor sahsiah murid seluruh sekolah, analisis tingkah laku & intervensi awal."
+                        icon={Building2}
+                        iconBoxClass="bg-amber-500/15 border-amber-500/30 text-amber-400"
+                        accentTextClass="text-amber-400"
+                        kickerText="Pentadbir"
+                        onClick={() => {
+                          setHemViewMode('MOD_PENTADBIR');
+                          setHemAdminSubTab('RADAR');
+                          setHemJumpToken((prev) => prev + 1);
+                          setHemShowHub(false);
+                        }}
+                      />
+                      <ModularCard
+                        title="3. Skema Merit & Demerit"
+                        description="Semakan dan penyelarasan kod amalan baik serta kesalahan mengikut SPI Bil. 7/2003."
+                        icon={ClipboardList}
+                        iconBoxClass="bg-teal-500/15 border-teal-500/30 text-teal-400"
+                        accentTextClass="text-teal-400"
+                        kickerText="SPI 7/2003"
+                        onClick={() => {
+                          setHemViewMode('MOD_PENTADBIR');
+                          setHemAdminSubTab('SKEMA_RULES');
+                          setHemJumpToken((prev) => prev + 1);
+                          setHemShowHub(false);
+                        }}
+                      />
+                      <ModularCard
+                        title="4. Pemulihan & Anugerah MAKP"
+                        description="Penentuan calon Anugerah Sahsiah Terpuji MAKP dan pautan terus penjana Sijil."
+                        icon={Award}
+                        iconBoxClass="bg-indigo-500/15 border-indigo-500/30 text-indigo-400"
+                        accentTextClass="text-indigo-400"
+                        kickerText="MAKP"
+                        onClick={() => {
+                          setHemViewMode('MOD_PENTADBIR');
+                          setHemAdminSubTab('REHAB_MAKP');
+                          setHemJumpToken((prev) => prev + 1);
+                          setHemShowHub(false);
+                        }}
+                      />
+                    </>
+                  )}
+
+                  {canAccessRotanConfidential && (
+                    <ModularCard
+                      title="5. Rekod Sulit Hukuman Rotan"
+                      description="Akses terhad Guru Besar & PK HEM mengikut tatacara rasmi SPI Bil. 7/2003."
+                      icon={ShieldAlert}
+                      iconBoxClass="bg-rose-500/15 border-rose-500/30 text-rose-400"
+                      accentTextClass="text-rose-400"
+                      kickerText="Sulit · GB / PK HEM"
+                      onClick={() => {
+                        setHemViewMode('MOD_PENTADBIR');
+                        setHemAdminSubTab('ROTAN_SULIT');
+                        setHemJumpToken((prev) => prev + 1);
+                        setHemShowHub(false);
+                      }}
+                    />
+                  )}
+                </div>
+              </div>
+            ) : (
+              <SahsiahTamanHaiwanView
+                schoolCode={displaySchoolCode}
+                currentUserUid={currentUser.uid}
+                currentUserName={currentUser.name}
+                currentUserRole={currentUser.role}
+                isGuruBesarOrPK={isGuruBesarOrPK}
+                canAccessRotanConfidential={canAccessRotanConfidential}
+                initialViewMode={hemViewMode}
+                initialAdminSubTab={hemAdminSubTab}
+                jumpToken={hemJumpToken}
+                taughtClasses={
+                  (currentUser as any).class_assigned
+                    ? [String((currentUser as any).class_assigned)]
+                    : []
+                }
+                onNavigateToAISetiausaha={(prefill) => {
+                  setSetiausahaPrefill({
+                    targetTab: prefill.targetTab === 'SURAT' ? 'MEMO' : prefill.targetTab,
+                    taskItem: {
+                      title: prefill.programTitle,
+                      programTitle: prefill.programTitle,
+                      dueDate: prefill.programDate,
+                      programDate: prefill.programDate,
+                      pillar: 'HEM',
+                      standardGroup: 'Std 3.3',
+                      subStandardCode: prefill.skasCode || '3.3.2.1',
+                      recipientName: prefill.recipientName,
+                      recipientRole: prefill.recipientRole,
+                      makpStudents: prefill.makpStudents,
+                    },
+                  });
+                  setActiveWorkspace('ai-setiausaha');
+                }}
+              />
+            )}
           </div>
         )}
 
@@ -1549,48 +1757,99 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
               role={isPrincipal ? 'pentadbir' : 'guru'}
               academicYear="2026"
               schoolSettings={schoolSettings}
+              initialTab={kokoInitialTab}
               oprPrefill={kokoOprPrefill}
               onClearOprPrefill={() => setKokoOprPrefill(null)}
+              modularMode
+              jumpToken={kokoJumpToken}
+              onBackToMainDashboard={() => setActiveWorkspace('dashboard')}
             />
           </div>
         )}
 
-        {/* ---------------- 3. KEHADIRAN STAF WORKSPACE ---------------- */}
+        {/* ---------------- CARTA ORGANISASI SEKOLAH WORKSPACE ---------------- */}
+        {activeWorkspace === 'carta-organisasi' && (
+          <div className="animate-fade-in">
+            <CartaOrganisasiCenter
+              schoolCode={displaySchoolCode}
+              schoolName={displaySchoolName}
+              schoolLogo={displayLogo}
+              modularMode
+              initialTab={cartaInitialTab}
+              jumpToken={cartaJumpToken}
+              onBackToMainDashboard={() => setActiveWorkspace('dashboard')}
+              parentModuleLabel="Pentadbiran"
+              onBackToParentModule={() => openWorkspaceHub('pentadbiran')}
+            />
+          </div>
+        )}
+
+        {/* ---------------- 3. KEHADIRAN STAF MODULAR WORKSPACE ---------------- */}
         {activeWorkspace === 'attendance' && (
           <div className="space-y-6 animate-fade-in">
-            {/* Principal view switcher if role is Principal */}
-            {isPrincipal && (
-              <div className="flex items-center justify-between bg-slate-900 border border-slate-800 rounded-2xl p-3">
-                <div className="flex items-center space-x-2">
-                  <button
-                    onClick={() => setPrincipalAttendanceView('punch')}
-                    className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-                      principalAttendanceView === 'punch'
-                        ? 'bg-blue-600 text-white shadow-md'
-                        : 'text-slate-400 hover:text-white hover:bg-slate-800'
-                    }`}
-                  >
-                    Kad Perekodan (Punch In / Out)
-                  </button>
-                  <button
-                    onClick={() => setPrincipalAttendanceView('management')}
-                    className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-                      principalAttendanceView === 'management'
-                        ? 'bg-indigo-600 text-white shadow-md'
-                        : 'text-slate-400 hover:text-white hover:bg-slate-800'
-                    }`}
-                  >
-                    Kawalan & Laporan Guru Besar
-                  </button>
-                </div>
+            <ModuleBreadcrumbBar
+              parentLabel={attendanceShowHub ? undefined : 'Kehadiran'}
+              currentLabel={
+                attendanceShowHub
+                  ? 'Kehadiran Staf (Guru & AKP)'
+                  : (isPrincipal || isInspector) && principalAttendanceView === 'management'
+                  ? 'Kawalan & Laporan Guru Besar'
+                  : 'Kad Perekodan (Punch In / Out)'
+              }
+              onBackToHome={() => setActiveWorkspace('dashboard')}
+              onBackToParent={
+                attendanceShowHub ? undefined : () => setAttendanceShowHub(true)
+              }
+              rightContent={
                 <span className="text-xs text-slate-400 hidden sm:inline">
                   Pengesahan GPS Berpagar (Aktif)
                 </span>
-              </div>
-            )}
+              }
+            />
 
-            {/* Attendance Content: Render StaffPunchIn or Principal Dashboard */}
-            {(isPrincipal || isInspector) && principalAttendanceView === 'management' ? (
+            {attendanceShowHub ? (
+              <div className="space-y-5">
+                <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-xl">
+                  <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2.5">
+                    <Clock className="w-6 h-6 text-emerald-400 shrink-0" />
+                    <span>Hab Kehadiran Staf (Guru &amp; AKP)</span>
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Pilih mod perekodan kehadiran harian berpagar GPS atau pemantauan laporan pentadbir sekolah.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <ModularCard
+                    title="1. Kad Perekodan (Punch In / Out)"
+                    description="Catat kehadiran masuk dan pulang dua sesi harian dengan pengesahan lokasi geofence sekolah."
+                    icon={Clock}
+                    iconBoxClass="bg-emerald-500/15 border-emerald-500/30 text-emerald-400"
+                    accentTextClass="text-emerald-400"
+                    kickerText="Staf Harian"
+                    onClick={() => {
+                      setPrincipalAttendanceView('punch');
+                      setAttendanceShowHub(false);
+                    }}
+                  />
+
+                  {(isPrincipal || isInspector) && (
+                    <ModularCard
+                      title="2. Kawalan & Laporan Guru Besar"
+                      description="Semak status keberadaan staf semasa, rekod lewat, cuti serta eksport laporan kehadiran bulanan."
+                      icon={ShieldCheck}
+                      iconBoxClass="bg-indigo-500/15 border-indigo-500/30 text-indigo-400"
+                      accentTextClass="text-indigo-400"
+                      kickerText="Pentadbir"
+                      onClick={() => {
+                        setPrincipalAttendanceView('management');
+                        setAttendanceShowHub(false);
+                      }}
+                    />
+                  )}
+                </div>
+              </div>
+            ) : (isPrincipal || isInspector) && principalAttendanceView === 'management' ? (
               <PrincipalDashboard
                 currentUser={currentUser}
                 schoolSettings={schoolSettings}
@@ -1602,7 +1861,7 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
           </div>
         )}
 
-        {/* ---------------- 4. MASTER DATA WORKSPACE ---------------- */}
+        {/* ---------------- 4. MASTER DATA MODULAR WORKSPACE ---------------- */}
         {activeWorkspace === 'master-data' && (
           <div className="animate-fade-in">
             {isPrincipal || isInspector ? (
@@ -1611,6 +1870,12 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
                 schoolSettings={schoolSettings}
                 currentUser={currentUser}
                 onUpdateSchoolSettings={onUpdateSchoolSettings}
+                modularMode
+                initialSubTab={masterInitialSubTab}
+                jumpToken={masterJumpToken}
+                onBackToMainDashboard={() => setActiveWorkspace('dashboard')}
+                parentModuleLabel="Pentadbiran"
+                onBackToParentModule={() => openWorkspaceHub('pentadbiran')}
               />
             ) : (
               <div className="bg-slate-900 border border-slate-800 rounded-3xl p-12 text-center max-w-md mx-auto my-12 shadow-2xl">
@@ -1620,6 +1885,8 @@ export const ISEPADUShell: React.FC<ISEPADUShellProps> = ({
                   Ruang kerja Master Data dikhaskan untuk Guru Besar dan Pentadbir Sistem sahaja bagi memelihara integriti rekod induk sekolah.
                 </p>
                 <button
+                  type="button"
+                  data-nav-control="true"
                   onClick={() => setActiveWorkspace('dashboard')}
                   className="mt-6 px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-bold uppercase transition"
                 >

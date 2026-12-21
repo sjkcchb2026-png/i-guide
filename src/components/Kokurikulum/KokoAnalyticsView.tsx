@@ -20,6 +20,18 @@ import { belongsToSchool } from '../../utils/schoolTenant';
 
 interface Props {
   profile: UserProfile;
+  academicYear?: string;
+}
+
+function matchesAnalyticsYear(recordYear?: string, recordDate?: string, activeYear: string = '2026'): boolean {
+  const yr4 = activeYear.slice(0, 4);
+  if (recordYear) {
+    return recordYear === activeYear || recordYear.startsWith(yr4);
+  }
+  if (recordDate && /^\d{4}/.test(recordDate)) {
+    return recordDate.slice(0, 4) === yr4;
+  }
+  return yr4 === '2026';
 }
 
 const SCOPE_LEVELS: KokoScopeLevel[] = [
@@ -57,7 +69,7 @@ interface DrillDownModalData {
   }[];
 }
 
-export default function KokoAnalyticsView({ profile }: Props) {
+export default function KokoAnalyticsView({ profile, academicYear = '2026' }: Props) {
   const { schoolCode: activeSchoolCode } = useSchoolTenant();
   const [activePillar, setActivePillar] = useState<'guru' | 'murid' | 'kehadiran' | 'pencapaian' | 'sumbangan'>('guru');
 
@@ -141,6 +153,22 @@ export default function KokoAnalyticsView({ profile }: Props) {
     return () => unsubs.forEach(u => u());
   }, [activeSchoolCode]);
 
+  const yearActivities = useMemo(
+    () =>
+      activities.filter((act) =>
+        matchesAnalyticsYear(act.academicYear, act.date, academicYear)
+      ),
+    [activities, academicYear]
+  );
+
+  const yearAttendanceSessions = useMemo(
+    () =>
+      attendanceSessions.filter((s) =>
+        matchesAnalyticsYear(s.academicYear, s.date, academicYear)
+      ),
+    [attendanceSessions, academicYear]
+  );
+
   // ================= PILLAR A: PENGLIBATAN GURU COMPUTATIONS =================
   const teacherStatsByLevel = useMemo(() => {
     const map: Record<KokoScopeLevel, { jurulatih: number; pengiring: number; total: number }> = {
@@ -152,7 +180,7 @@ export default function KokoAnalyticsView({ profile }: Props) {
       'Antarabangsa': { jurulatih: 0, pengiring: 0, total: 0 }
     };
 
-    activities.forEach(act => {
+    yearActivities.forEach(act => {
       const lvl = act.level || 'Daerah/Zon';
       if (!map[lvl]) return;
       const jCount = (act.jurulatih || []).length;
@@ -163,13 +191,13 @@ export default function KokoAnalyticsView({ profile }: Props) {
     });
 
     return map;
-  }, [activities]);
+  }, [yearActivities]);
 
   // Teacher Leaderboard Table
   const teacherSummaryList = useMemo(() => {
     const tMap: Record<string, { name: string; jurulatihCount: number; pengiringCount: number; total: number; highestLevel: string; acts: KokoActivity[] }> = {};
 
-    activities.forEach(act => {
+    yearActivities.forEach(act => {
       (act.jurulatih || []).forEach(name => {
         const clean = name.trim().toUpperCase();
         if (!clean) return;
@@ -196,11 +224,11 @@ export default function KokoAnalyticsView({ profile }: Props) {
     });
 
     return Object.values(tMap).sort((a, b) => b.total - a.total);
-  }, [activities]);
+  }, [yearActivities]);
 
   // Click Teacher Row Drill-down
   const handleTeacherDrillDown = (teacherName: string) => {
-    const matching = activities.filter(act => 
+    const matching = yearActivities.filter(act => 
       (act.jurulatih || []).some(j => j.toUpperCase() === teacherName.toUpperCase()) ||
       (act.guruPengiring || []).some(p => p.toUpperCase() === teacherName.toUpperCase())
     );
@@ -228,7 +256,7 @@ export default function KokoAnalyticsView({ profile }: Props) {
 
   // Click Level Drill-down for Guru
   const handleLevelTeacherDrillDown = (level: KokoScopeLevel) => {
-    const matching = activities.filter(act => act.level === level);
+    const matching = yearActivities.filter(act => act.level === level);
     setModalData({
       title: `Penglibatan Guru Peringkat ${level}`,
       subtitle: `${matching.length} program diadakan di peringkat ${level}`,
@@ -256,7 +284,7 @@ export default function KokoAnalyticsView({ profile }: Props) {
       'Antarabangsa': { count: 0, events: 0 }
     };
 
-    activities.forEach(act => {
+    yearActivities.forEach(act => {
       const lvl = act.level || 'Daerah/Zon';
       if (!map[lvl]) return;
       map[lvl].count += (act.participantCount || 0);
@@ -264,10 +292,10 @@ export default function KokoAnalyticsView({ profile }: Props) {
     });
 
     return map;
-  }, [activities]);
+  }, [yearActivities]);
 
   const handleStudentLevelDrillDown = (level: KokoScopeLevel) => {
-    const matching = activities.filter(act => act.level === level && (act.participantCount || 0) > 0);
+    const matching = yearActivities.filter(act => act.level === level && (act.participantCount || 0) > 0);
     setModalData({
       title: `Penyertaan Murid Peringkat ${level}`,
       subtitle: `Senarai program dan bilangan murid yang bertanding/menyertai`,
@@ -289,7 +317,7 @@ export default function KokoAnalyticsView({ profile }: Props) {
   // ================= PILLAR C: KEHADIRAN MURID COMPUTATIONS =================
   const attendance12Stats = useMemo(() => {
     const perjumpaanList = Array.from({ length: 12 }, (_, i) => i + 1).map(num => {
-      const sessions = attendanceSessions.filter(s => Number(s.meetingNumber) === num);
+      const sessions = yearAttendanceSessions.filter(s => Number(s.meetingNumber) === num);
       let totalP = 0;
       let totalT = 0;
 
@@ -316,13 +344,13 @@ export default function KokoAnalyticsView({ profile }: Props) {
     });
 
     return perjumpaanList;
-  }, [attendanceSessions]);
+  }, [yearAttendanceSessions]);
 
   // Unit rankings in attendance
   const unitAttendanceRankings = useMemo(() => {
     const uMap: Record<string, { groupName: string; category: string; present: number; total: number; pct: number }> = {};
 
-    attendanceSessions.forEach(s => {
+    yearAttendanceSessions.forEach(s => {
       const key = s.groupId;
       if (!uMap[key]) {
         const grp = groups.find(g => g.id === key || g.name === key);
@@ -351,7 +379,7 @@ export default function KokoAnalyticsView({ profile }: Props) {
       ...u,
       pct: u.total > 0 ? Math.round((u.present / u.total) * 100) : 0
     })).sort((a, b) => b.pct - a.pct);
-  }, [attendanceSessions, groups]);
+  }, [yearAttendanceSessions, groups]);
 
   // ================= PILLAR D: PENCAPAIAN MURID COMPUTATIONS =================
   const achievementsByTier = useMemo(() => {
@@ -365,7 +393,7 @@ export default function KokoAnalyticsView({ profile }: Props) {
       'Penyertaan': { count: 0, acts: [] }
     };
 
-    activities.filter(a => a.jenis === 'pertandingan').forEach(act => {
+    yearActivities.filter(a => a.jenis === 'pertandingan').forEach(act => {
       const tier = act.pencapaian as KokoPencapaianTier;
       if (map[tier]) {
         map[tier].count += 1;
@@ -374,10 +402,10 @@ export default function KokoAnalyticsView({ profile }: Props) {
     });
 
     return map;
-  }, [activities]);
+  }, [yearActivities]);
 
   const handleAchievementDrillDown = (tier: KokoPencapaianTier) => {
-    const matching = activities.filter(act => act.jenis === 'pertandingan' && act.pencapaian === tier);
+    const matching = yearActivities.filter(act => act.jenis === 'pertandingan' && act.pencapaian === tier);
     setModalData({
       title: `Pencapaian: ${tier}`,
       subtitle: `${matching.length} pertandingan memenangi kedudukan ini`,
@@ -410,7 +438,7 @@ export default function KokoAnalyticsView({ profile }: Props) {
                 Analisis Kokurikulum Interaktif & Drill-Down
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                4 Teras Analisis: Penglibatan Guru, Penyertaan Murid, Kehadiran 12 Perjumpaan & Pencapaian
+                Sesi Persekolahan {academicYear} &bull; 4 Teras Analisis: Penglibatan Guru, Penyertaan Murid, Kehadiran 12 Perjumpaan & Pencapaian
               </p>
             </div>
           </div>
@@ -740,7 +768,7 @@ export default function KokoAnalyticsView({ profile }: Props) {
       {/* ================= PILLAR 5: SUMBANGAN & KEWANGAN PERTANDINGAN ================= */}
       {activePillar === 'sumbangan' && (
         <KokoAnnualSumbanganReport
-          activities={activities}
+          activities={yearActivities}
           preparedByName={profile?.name}
         />
       )}

@@ -29,6 +29,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  onSnapshot,
   setDoc,
   deleteDoc,
 } from 'firebase/firestore';
@@ -41,6 +42,10 @@ import {
   triggerSmartPrint,
   downloadStandalonePrintHtml,
 } from '../../utils/oprPrintHelper';
+import {
+  ModularCard,
+  ModuleBreadcrumbBar,
+} from '../Shell/ModularPortalComponents';
 import {
   syncDocumentToSchoolDrive,
   buildFallbackDriveHtml,
@@ -56,7 +61,14 @@ import {
   MySGPillar,
   MySGAhliItem,
   mergeMySGCatalogWithSaved,
+  computeTeacherWorkloadRadar,
+  normalizeJawatankuasaIndukKey,
 } from '../../utils/mysgJawatankuasaCatalog';
+import { extractKokoUnitNameFromItem } from '../../utils/kokoMysgSync';
+import {
+  downloadAllSuratPelantikanWord,
+  downloadAllSuratPelantikanZip,
+} from '../../utils/suratLantikanExportHelper';
 import {
   AISetiausahaDocument,
   InvitedCommitteeTeacher,
@@ -1484,6 +1496,12 @@ function hydrate79PortfoliosWithSaved(
       assignedTeacherId: matched?.assignedTeacherId || '',
       assignedTeacherName: matched?.assignedTeacherName || '',
       ahliList: cleanAhli,
+      catatan: matched?.catatan ?? def.catatan,
+      kokoUnitName: matched?.kokoUnitName,
+      kokoGroupId: matched?.kokoGroupId,
+      kokoCategory: matched?.kokoCategory,
+      kokoSyncedAhliKeys: matched?.kokoSyncedAhliKeys,
+      kokoPenasihatBersama: matched?.kokoPenasihatBersama,
     };
   });
 
@@ -1536,6 +1554,12 @@ function hydrate79PortfoliosWithSaved(
       assignedTeacherId: it.assignedTeacherId || '',
       assignedTeacherName: it.assignedTeacherName || '',
       ahliList: cleanAhli,
+      catatan: it.catatan,
+      kokoUnitName: it.kokoUnitName,
+      kokoGroupId: it.kokoGroupId,
+      kokoCategory: it.kokoCategory,
+      kokoSyncedAhliKeys: it.kokoSyncedAhliKeys,
+      kokoPenasihatBersama: it.kokoPenasihatBersama,
     });
   });
 
@@ -1997,11 +2021,19 @@ function parseMinitAgendaItemsFromSavedDoc(
   return defaultMinitAgendaItems(portfolio, academicYear);
 }
 
+type AISetiausahaTab = 'OPR' | 'MEMO' | 'MINIT' | 'LANTIKAN' | 'SIJIL';
+
 interface Props {
   currentUser: UserProfile;
   schoolSettings?: SchoolSettings | null;
   externalPrefill?: SetiausahaExternalPrefill | null;
   onClearExternalPrefill?: () => void;
+  modularMode?: boolean;
+  initialTab?: AISetiausahaTab;
+  jumpToken?: number;
+  onBackToMainDashboard?: () => void;
+  parentModuleLabel?: string;
+  onBackToParentModule?: () => void;
 }
 
 export const AISetiausahaHub: React.FC<Props> = ({
@@ -2009,15 +2041,24 @@ export const AISetiausahaHub: React.FC<Props> = ({
   schoolSettings,
   externalPrefill,
   onClearExternalPrefill,
+  modularMode = false,
+  initialTab,
+  jumpToken = 0,
+  onBackToMainDashboard,
+  parentModuleLabel,
+  onBackToParentModule,
 }) => {
-  const { schoolCode: activeSchoolCode, schoolName } = useSchoolTenant();
+  const { schoolCode: activeSchoolCode, schoolName, schoolLogo: tenantSchoolLogo } = useSchoolTenant();
   const effectiveSchoolCode = activeSchoolCode || 'YCC3404';
   const effectiveSchoolName =
     schoolSettings?.schoolName || schoolName || 'SJK (C) CHUNG HUA BALINGIAN';
   const effectiveSchoolLogo =
-    schoolSettings?.schoolLogo || (schoolSettings as any)?.logoUrl || '';
+    schoolSettings?.schoolLogo || (schoolSettings as any)?.logoUrl || tenantSchoolLogo || '';
   // Active sub-module tab
-  const [activeTab, setActiveTab] = useState<'OPR' | 'MEMO' | 'MINIT' | 'LANTIKAN' | 'SIJIL'>('OPR');
+  const [activeTab, setActiveTab] = useState<AISetiausahaTab>(initialTab || 'OPR');
+  const [showModuleHub, setShowModuleHub] = useState<boolean>(
+    Boolean(modularMode && !externalPrefill && !initialTab)
+  );
 
   // Academic Session (2026 / 2027 / 2028+)
   const [selectedAcademicYear, setSelectedAcademicYear] = useState<string>('2026');
@@ -2184,13 +2225,15 @@ export const AISetiausahaHub: React.FC<Props> = ({
 
   // -------------------- TAB 4: SURAT LANTIKAN MYSG STATE --------------------
   const [lantikanMode, setLantikanMode] = useState<
-    'INDIVIDU_BERSEPADU' | 'IKUT_PORTFOLIO' | 'KUASA_MEROTAN_LAMPIRAN_A'
+    'INDIVIDU_BERSEPADU' | 'IKUT_PORTFOLIO' | 'KUASA_MEROTAN_LAMPIRAN_A' | 'PUKAL_SEMUA_GURU'
   >('INDIVIDU_BERSEPADU');
   const [lantikanTeacherKey, setLantikanTeacherKey] = useState<string>('');
   const [lantikanTarikhSurat, setLantikanTarikhSurat] = useState<string>(
     new Date().toISOString().slice(0, 10)
   );
   const [lantikanRujKami, setLantikanRujKami] = useState<string>('YCC3404/500-MYSG/2026(01)');
+  const [lantikanDownloadingWord, setLantikanDownloadingWord] = useState<boolean>(false);
+  const [lantikanZipping, setLantikanZipping] = useState<boolean>(false);
   const [sijilExternalPrefill, setSijilExternalPrefill] = useState<any>(null);
 
   // Use ONLY real teachers loaded from Firestore `personnel` when non-empty
@@ -2447,14 +2490,16 @@ export const AISetiausahaHub: React.FC<Props> = ({
       const aySlug = (selectedAcademicYear || '2026').replace(/\//g, '-');
       const mysgPrimaryId = `${resolvedSchool}_${aySlug}`;
       const catalogDocId = `mysg_catalog_${resolvedSchool}_${aySlug}`;
+      const directGovDocId = `mysg_jawatankuasa_${aySlug}`;
       const govDocId = scopedDocId(resolvedSchool, `mysg_jawatankuasa_${aySlug}`);
 
-      const [yrSnap, pSnap, primarySnap, assignSnap, govSnap, docsSnap, maklumanSnap] =
+      const [yrSnap, pSnap, primarySnap, assignSnap, directGovSnap, govSnap, docsSnap, maklumanSnap] =
         await Promise.all([
           getDocs(collection(db, 'academic_years')).catch(() => null),
           getDocs(collection(db, 'personnel')).catch(() => null),
           getDoc(doc(db, 'mysg_catalog', mysgPrimaryId)).catch(() => null),
           getDoc(doc(db, 'school_config', catalogDocId)).catch(() => null),
+          getDoc(doc(db, 'school_governance', directGovDocId)).catch(() => null),
           getDoc(doc(db, 'school_governance', govDocId)).catch(() => null),
           getDocs(collection(db, 'ai_setiausaha_documents')).catch(() => null),
           getDocs(collection(db, 'makluman_tasks')).catch(() => null),
@@ -2493,6 +2538,12 @@ export const AISetiausahaHub: React.FC<Props> = ({
         assignSnap.data().items.length > 0
       ) {
         setPortfolios(hydrate79PortfoliosWithSaved(assignSnap.data().items));
+      } else if (
+        directGovSnap?.exists() &&
+        Array.isArray(directGovSnap.data()?.items) &&
+        directGovSnap.data().items.length > 0
+      ) {
+        setPortfolios(hydrate79PortfoliosWithSaved(directGovSnap.data().items));
       } else if (
         govSnap?.exists() &&
         Array.isArray(govSnap.data()?.items) &&
@@ -2616,6 +2667,19 @@ export const AISetiausahaHub: React.FC<Props> = ({
 
   useEffect(() => {
     loadHubData();
+    const resolvedSchool = (effectiveSchoolCode || 'YCC3404').trim() || 'YCC3404';
+    const aySlug = (selectedAcademicYear || '2026').replace(/\//g, '-');
+    const mysgPrimaryId = `${resolvedSchool}_${aySlug}`;
+    const unsub = onSnapshot(
+      doc(db, 'mysg_catalog', mysgPrimaryId),
+      (snap) => {
+        if (snap.exists() && Array.isArray(snap.data()?.items) && snap.data().items.length > 0) {
+          setPortfolios(hydrate79PortfoliosWithSaved(snap.data().items));
+        }
+      },
+      () => null
+    );
+    return () => unsub();
   }, [effectiveSchoolCode, selectedAcademicYear]);
 
   // Deterministically classify any document or Makluman meeting into its exact Pillar (PENTADBIRAN / KURIKULUM / HEM / KOKURIKULUM)
@@ -2884,8 +2948,10 @@ export const AISetiausahaHub: React.FC<Props> = ({
 
     if (externalPrefill.targetTab === 'MINIT') {
       handleImportMemoIntoMinit(syntheticMemo);
+      setShowModuleHub(false);
     } else if (externalPrefill.targetTab === 'MEMO') {
       handleLoadSavedMemo(syntheticMemo);
+      setShowModuleHub(false);
     } else if (externalPrefill.targetTab === 'SURAT_LANTIKAN') {
       setLantikanMode('KUASA_MEROTAN_LAMPIRAN_A');
       setLantikanRujKami(`${effectiveSchoolCode}/700-HEM/ROTAN/${resolved.primaryYear}(01)`);
@@ -2893,6 +2959,7 @@ export const AISetiausahaHub: React.FC<Props> = ({
         setLantikanTeacherKey(String(task.recipientName).toUpperCase());
       }
       setActiveTab('LANTIKAN');
+      setShowModuleHub(false);
       setBannerMsg({
         type: 'info',
         text: `Mod Surat Penurunan Kuasa Merotan (Lampiran A — SPI Bil. 7/2003) telah disediakan untuk pengesahan Guru Besar.`,
@@ -2900,6 +2967,7 @@ export const AISetiausahaHub: React.FC<Props> = ({
     } else if (externalPrefill.targetTab === 'SIJIL') {
       setSijilExternalPrefill(task);
       setActiveTab('SIJIL');
+      setShowModuleHub(false);
     } else {
       // Prefill Smart OPR fields from Kawalan Program / Makluman
       const resolvedSkas = resolveSkasSelection(
@@ -2928,6 +2996,7 @@ export const AISetiausahaHub: React.FC<Props> = ({
         setOprPreparedBy(String(task.picName).toUpperCase());
       }
       setActiveTab('OPR');
+      setShowModuleHub(false);
       setBannerMsg({
         type: 'info',
         text: `Mod Smart OPR sedia untuk program "${String(task.title || '').toUpperCase()}" (${resolvedSkas.standardGroup} • ${resolvedSkas.subStandardCode}). Apabila disimpan & diarkib ke Google Drive, status PDCA program akan automatik bergerak ke "Menunggu Semakan (Check)".`,
@@ -2935,6 +3004,16 @@ export const AISetiausahaHub: React.FC<Props> = ({
     }
     if (onClearExternalPrefill) onClearExternalPrefill();
   }, [externalPrefill]);
+
+  useEffect(() => {
+    if (externalPrefill) return;
+    if (initialTab) {
+      setActiveTab(initialTab);
+      setShowModuleHub(false);
+    } else if (modularMode && jumpToken > 0) {
+      setShowModuleHub(true);
+    }
+  }, [initialTab, jumpToken, modularMode, externalPrefill]);
 
   // Set initial teacher for Surat Lantikan
   useEffect(() => {
@@ -4340,13 +4419,104 @@ export const AISetiausahaHub: React.FC<Props> = ({
     };
   }, [portfolios, lantikanTeacherKey]);
 
+  const appointedTeachersForBatch = useMemo(() => {
+    const radar = computeTeacherWorkloadRadar(portfolios, personnel);
+    const withRoles = radar.filter((r) => r.positionCount > 0 || r.ahliCount > 0);
+    const baseList = withRoles.length > 0 ? withRoles : radar;
+    if (userRbacScope.tier === 'GURU' && userRbacScope.userNameUp) {
+      const own = baseList.filter(
+        (r) =>
+          r.teacherName.trim().toUpperCase() === userRbacScope.userNameUp ||
+          (userRbacScope.personIdUp && r.teacherId.trim().toUpperCase() === userRbacScope.personIdUp)
+      );
+      return own.length > 0 ? own : baseList;
+    }
+    return baseList;
+  }, [portfolios, personnel, userRbacScope]);
+
   const isCurrentSession =
     selectedAcademicYear === '2026' || selectedAcademicYear.startsWith('2026');
 
+  const aiSetiausahaCards: Array<{
+    id: AISetiausahaTab;
+    title: string;
+    subtitle: string;
+    icon: typeof FileText;
+    iconBoxClass: string;
+    accentTextClass: string;
+    kickerText: string;
+    accent: string;
+  }> = [
+    {
+      id: 'OPR',
+      title: '1. OPR Pintar SKPM',
+      subtitle: 'Poster A4 One Page Report + 3 Foto Bulat & Radar SKPM',
+      icon: FileText,
+      iconBoxClass: 'bg-teal-500/15 border-teal-500/30 text-teal-400',
+      accentTextClass: 'text-teal-400',
+      kickerText: 'SKPM / SKAS',
+      accent: 'from-teal-600/25 to-emerald-900/20 border-teal-500/70 text-teal-300',
+    },
+    {
+      id: 'MEMO',
+      title: '2. Memo Mesyuarat',
+      subtitle: 'Surat Panggilan Rasmi KPM + Segerak Makluman & WhatsApp',
+      icon: Mail,
+      iconBoxClass: 'bg-indigo-500/15 border-indigo-500/30 text-indigo-400',
+      accentTextClass: 'text-indigo-400',
+      kickerText: 'PKPA & WhatsApp',
+      accent: 'from-indigo-600/25 to-blue-900/20 border-indigo-500/70 text-indigo-300',
+    },
+    {
+      id: 'MINIT',
+      title: '3. Minit PKPA 2/1991',
+      subtitle: 'Import Memo + Formalisasi AI + Borang Maklum Balas',
+      icon: ClipboardCheck,
+      iconBoxClass: 'bg-amber-500/15 border-amber-500/30 text-amber-400',
+      accentTextClass: 'text-amber-400',
+      kickerText: 'Mesyuarat',
+      accent: 'from-amber-600/25 to-orange-900/20 border-amber-500/70 text-amber-300',
+    },
+    {
+      id: 'LANTIKAN',
+      title: '4. Surat Lantikan MySG',
+      subtitle: 'Lantikan Bersepadu Guru + Keratan Akuan Penerimaan',
+      icon: Award,
+      iconBoxClass: 'bg-purple-500/15 border-purple-500/30 text-purple-400',
+      accentTextClass: 'text-purple-400',
+      kickerText: '79 Portfolio',
+      accent: 'from-purple-600/25 to-fuchsia-900/20 border-purple-500/70 text-purple-300',
+    },
+    {
+      id: 'SIJIL',
+      title: '5. Penjana Sijil Rasmi',
+      subtitle: '6 Templat Vektor HD + 4 Jenis Sijil & Cetakan Pukal A4',
+      icon: Sparkles,
+      iconBoxClass: 'bg-rose-500/15 border-rose-500/30 text-rose-400',
+      accentTextClass: 'text-rose-400',
+      kickerText: 'HD Vektor',
+      accent: 'from-rose-600/25 to-amber-900/20 border-amber-500/70 text-amber-300',
+    },
+  ];
+  const activeAiCardMeta =
+    aiSetiausahaCards.find((c) => c.id === activeTab) || aiSetiausahaCards[0];
+
   return (
     <div className="space-y-6">
+      {modularMode && onBackToMainDashboard && (
+        <div className="print:hidden">
+          <ModuleBreadcrumbBar
+            parentLabel={showModuleHub ? parentModuleLabel : 'AI Setiausaha'}
+            currentLabel={showModuleHub ? 'Hab Dokumentasi AI Setiausaha' : activeAiCardMeta.title}
+            onBackToHome={onBackToMainDashboard}
+            onBackToParent={
+              showModuleHub ? onBackToParentModule : () => setShowModuleHub(true)
+            }
+          />
+        </div>
+      )}
       {/* ====================================================================
-          1. TOP HEADER BANNER & 4 SUB-MODULE CARDS
+          1. TOP HEADER BANNER & SUB-MODULE CARDS
          ==================================================================== */}
       <div className="bg-slate-900/95 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-5">
         <div className="flex flex-col xl:flex-row xl:items-start justify-between gap-4">
@@ -4534,6 +4704,7 @@ export const AISetiausahaHub: React.FC<Props> = ({
                         if (d.docKind === 'OPR') handleLoadSavedOPR(d);
                         else if (d.docKind === 'MEMO') handleLoadSavedMemo(d);
                         else if (d.docKind === 'MINIT') handleLoadSavedMinit(d);
+                        setShowModuleHub(false);
                       }}
                       className="p-3 rounded-xl bg-slate-900 border border-slate-800 hover:border-teal-500/60 cursor-pointer flex items-center justify-between gap-2"
                     >
@@ -4605,78 +4776,66 @@ export const AISetiausahaHub: React.FC<Props> = ({
           </div>
         )}
 
-        {/* 5 Module Switcher Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-          {[
-            {
-              id: 'OPR',
-              title: '1. OPR PINTAR SKPM',
-              subtitle: 'Poster A4 One Page Report + 3 Foto Bulat & Radar SKPM',
-              icon: FileText,
-              accent: 'from-teal-600/25 to-emerald-900/20 border-teal-500/70 text-teal-300',
-            },
-            {
-              id: 'MEMO',
-              title: '2. MEMO MESYUARAT',
-              subtitle: 'Surat Panggilan Rasmi KPM + Segerak Makluman & WhatsApp',
-              icon: Mail,
-              accent: 'from-indigo-600/25 to-blue-900/20 border-indigo-500/70 text-indigo-300',
-            },
-            {
-              id: 'MINIT',
-              title: '3. MINIT PKPA 2/1991',
-              subtitle: 'Import Memo + Formalisasi AI + Borang Maklum Balas',
-              icon: ClipboardCheck,
-              accent: 'from-amber-600/25 to-orange-900/20 border-amber-500/70 text-amber-300',
-            },
-            {
-              id: 'LANTIKAN',
-              title: '4. SURAT LANTIKAN MYSG',
-              subtitle: 'Lantikan Bersepadu Guru + Keratan Akuan Penerimaan',
-              icon: Award,
-              accent: 'from-purple-600/25 to-fuchsia-900/20 border-purple-500/70 text-purple-300',
-            },
-            {
-              id: 'SIJIL',
-              title: '5. PENJANA SIJIL RASMI',
-              subtitle: '6 Templat Vektor HD + 4 Jenis Sijil & Cetakan Pukal A4',
-              icon: Sparkles,
-              accent: 'from-rose-600/25 to-amber-900/20 border-amber-500/70 text-amber-300',
-            },
-          ].map((card) => {
-            const Icon = card.icon;
-            const isActive = activeTab === card.id;
-            return (
-              <button
-                key={card.id}
-                type="button"
-                onClick={() => setActiveTab(card.id as any)}
-                className={`text-left p-4 rounded-2xl border transition-all cursor-pointer flex items-start gap-3.5 ${
-                  isActive
-                    ? `bg-gradient-to-br ${card.accent} shadow-lg ring-1 ring-white/15`
-                    : 'bg-slate-950/90 border-slate-800 hover:border-slate-700 text-slate-300'
-                }`}
-              >
-                <div
-                  className={`p-2.5 rounded-xl shrink-0 ${
-                    isActive ? 'bg-white/10 text-white' : 'bg-slate-900 text-slate-400'
+        {/* Legacy 5 Module Switcher Cards when NOT in modularMode */}
+        {!modularMode && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            {aiSetiausahaCards.map((card) => {
+              const Icon = card.icon;
+              const isActive = activeTab === card.id;
+              return (
+                <button
+                  key={card.id}
+                  type="button"
+                  onClick={() => setActiveTab(card.id)}
+                  className={`text-left p-4 rounded-2xl border transition-all cursor-pointer flex items-start gap-3.5 ${
+                    isActive
+                      ? `bg-gradient-to-br ${card.accent} shadow-lg ring-1 ring-white/15`
+                      : 'bg-slate-950/90 border-slate-800 hover:border-slate-700 text-slate-300'
                   }`}
                 >
-                  <Icon className="w-5 h-5" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-xs font-black uppercase tracking-wide text-white">
-                    {card.title}
+                  <div
+                    className={`p-2.5 rounded-xl shrink-0 ${
+                      isActive ? 'bg-white/10 text-white' : 'bg-slate-900 text-slate-400'
+                    }`}
+                  >
+                    <Icon className="w-5 h-5" />
                   </div>
-                  <div className="text-[11px] text-slate-400 mt-0.5 leading-snug">
-                    {card.subtitle}
+                  <div className="min-w-0">
+                    <div className="text-xs font-black uppercase tracking-wide text-white">
+                      {card.title}
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-0.5 leading-snug">
+                      {card.subtitle}
+                    </div>
                   </div>
-                </div>
-              </button>
-            );
-          })}
-        </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
+
+      {/* Modular Hub Grid (Shown when modularMode && showModuleHub) */}
+      {modularMode && showModuleHub && (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 print:hidden">
+          {aiSetiausahaCards.map((card) => (
+            <ModularCard
+              key={card.id}
+              title={card.title}
+              description={card.subtitle}
+              icon={card.icon}
+              iconBoxClass={card.iconBoxClass}
+              accentTextClass={card.accentTextClass}
+              kickerText={card.kickerText}
+              actionLabel="Buka Penjana"
+              onClick={() => {
+                setActiveTab(card.id);
+                setShowModuleHub(false);
+              }}
+            />
+          ))}
+        </div>
+      )}
 
       {/* Status Banner */}
       {bannerMsg && (
@@ -4704,8 +4863,10 @@ export const AISetiausahaHub: React.FC<Props> = ({
       )}
 
       {/* ====================================================================
-          2. SHARED 2-LEVEL STRUCTURED SELECTOR (TERAS MySG -> JAWATANKUASA / UNIT)
+          2. SHARED 2-LEVEL STRUCTURED SELECTOR & ACTIVE MODULE BODY
          ==================================================================== */}
+      {!(modularMode && showModuleHub) && (
+      <div className="space-y-6">
       {activeTab !== 'SIJIL' && (
       <div className="bg-slate-900/95 border border-slate-800 rounded-3xl p-5 shadow-xl space-y-4">
         <div className="flex items-center justify-between flex-wrap gap-2">
@@ -7172,6 +7333,18 @@ export const AISetiausahaHub: React.FC<Props> = ({
                   <ShieldCheck className="w-3.5 h-3.5" />
                   <span>Surat Penurunan Kuasa Merotan (Lampiran A — SPI Bil. 7/2003)</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setLantikanMode('PUKAL_SEMUA_GURU')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 cursor-pointer transition ${
+                    lantikanMode === 'PUKAL_SEMUA_GURU'
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'text-amber-300 hover:text-white'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>Semua Guru (Pukal · {appointedTeachersForBatch.length})</span>
+                </button>
               </div>
 
               {(lantikanMode === 'INDIVIDU_BERSEPADU' ||
@@ -7208,63 +7381,137 @@ export const AISetiausahaHub: React.FC<Props> = ({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={syncingDriveDocId !== null}
+                disabled={lantikanDownloadingWord || appointedTeachersForBatch.length === 0}
                 onClick={async () => {
-                  const lantikanSkas =
-                    lantikanMode === 'IKUT_PORTFOLIO'
-                      ? resolveSkasSelection(
-                          selectedPortfolio.skpmBucket,
-                          selectedPortfolio.skpmCodeDisplay || selectedPortfolio.skpmStandardRef,
-                          selectedPortfolio.pillar
-                        )
-                      : resolveSkasSelection('Std 2', '2.1.1', 'PENGURUSAN_AM');
-                  const lantikanDoc: AISetiausahaDocument = {
-                    id: scopedDocId(
-                      effectiveSchoolCode,
-                      `lantikan_${selectedAcademicYear}_${Date.now()}`
-                    ),
-                    docKind: 'SURAT_LANTIKAN',
-                    schoolCode: effectiveSchoolCode,
-                    academicYear: selectedAcademicYear,
-                    academicYears: [selectedAcademicYear],
-                    pillar:
-                      lantikanMode === 'IKUT_PORTFOLIO'
-                        ? selectedPortfolio.pillar
-                        : 'PENGURUSAN_AM',
-                    kodMySG:
-                      lantikanMode === 'IKUT_PORTFOLIO'
-                        ? selectedPortfolio.kodMySG
-                        : lantikanSkas.subStandardCode,
-                    jawatankuasaInduk:
-                      lantikanMode === 'IKUT_PORTFOLIO'
-                        ? selectedPortfolio.jawatankuasaInduk
-                        : 'Jawatankuasa Pengurusan Sumber Manusia & Watikah Pelantikan MySG',
-                    standardGroup: lantikanSkas.standardGroup,
-                    subStandardCode: lantikanSkas.subStandardCode,
-                    subStandardTitle: lantikanSkas.subStandardTitle,
-                    driveTargetFolderPath: lantikanSkas.driveTargetFolderPath,
-                    skpmBucket: lantikanSkas.standardGroup,
-                    skpmCodeBadge: lantikanRujKami,
-                    programTitle:
-                      lantikanMode === 'IKUT_PORTFOLIO'
-                        ? `SURAT LANTIKAN ${selectedPortfolio.jawatankuasaInduk} (${selectedPortfolio.assignedTeacherName || 'PENYELARAS'})`
-                        : `SURAT LANTIKAN BERSEPADU MYSG (${selectedTeacherLantikanSummary.teacherName})`,
-                    tarikh: lantikanTarikhSurat,
-                  };
-                  await handleSyncSavedDocToDrive(lantikanDoc, 'ai-setiausaha-lantikan-sheet');
+                  setLantikanDownloadingWord(true);
+                  try {
+                    const res = await downloadAllSuratPelantikanWord({
+                      teachers: appointedTeachersForBatch,
+                      items: portfolios,
+                      schoolCode: effectiveSchoolCode,
+                      schoolName: effectiveSchoolName,
+                      schoolLogoUrl: effectiveSchoolLogo,
+                      academicYear: selectedAcademicYear,
+                      tarikhSurat: lantikanTarikhSurat,
+                      principalName,
+                      includeAcceptanceSlip: true,
+                    });
+                    setBannerMsg({ type: res.ok ? 'success' : 'error', text: res.message });
+                  } finally {
+                    setLantikanDownloadingWord(false);
+                  }
                 }}
-                className="px-3.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/50 text-xs font-black flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                title={`Muat turun semua ${appointedTeachersForBatch.length} surat pelantikan guru dalam satu fail Word (.doc)`}
+                className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
+                <FileText className="w-4 h-4" />
                 <span>
-                  {syncingDriveDocId ? '⏳ Menyegerak Drive...' : '☁️ Hantar ke Drive Sekolah'}
+                  {lantikanDownloadingWord
+                    ? 'Menjana Word...'
+                    : `Muat Turun Semua (.doc · ${appointedTeachersForBatch.length})`}
                 </span>
               </button>
+
+              <button
+                type="button"
+                disabled={lantikanZipping || appointedTeachersForBatch.length === 0}
+                onClick={async () => {
+                  setLantikanZipping(true);
+                  try {
+                    const res = await downloadAllSuratPelantikanZip({
+                      teachers: appointedTeachersForBatch,
+                      items: portfolios,
+                      schoolCode: effectiveSchoolCode,
+                      schoolName: effectiveSchoolName,
+                      schoolLogoUrl: effectiveSchoolLogo,
+                      academicYear: selectedAcademicYear,
+                      tarikhSurat: lantikanTarikhSurat,
+                      principalName,
+                      includeAcceptanceSlip: true,
+                    });
+                    setBannerMsg({ type: res.ok ? 'success' : 'error', text: res.message });
+                  } finally {
+                    setLantikanZipping(false);
+                  }
+                }}
+                title={`Muat turun ZIP mengandungi surat individu setiap guru (${appointedTeachersForBatch.length} guru)`}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Archive className="w-4 h-4" />
+                <span>
+                  {lantikanZipping
+                    ? 'Menjana ZIP...'
+                    : `Muat Turun ZIP (${appointedTeachersForBatch.length} Guru)`}
+                </span>
+              </button>
+
+              {lantikanMode !== 'PUKAL_SEMUA_GURU' && (
+                <button
+                  type="button"
+                  disabled={syncingDriveDocId !== null}
+                  onClick={async () => {
+                    const lantikanSkas =
+                      lantikanMode === 'IKUT_PORTFOLIO'
+                        ? resolveSkasSelection(
+                            selectedPortfolio.skpmBucket,
+                            selectedPortfolio.skpmCodeDisplay || selectedPortfolio.skpmStandardRef,
+                            selectedPortfolio.pillar
+                          )
+                        : resolveSkasSelection('Std 2', '2.1.1', 'PENGURUSAN_AM');
+                    const lantikanDoc: AISetiausahaDocument = {
+                      id: scopedDocId(
+                        effectiveSchoolCode,
+                        `lantikan_${selectedAcademicYear}_${Date.now()}`
+                      ),
+                      docKind: 'SURAT_LANTIKAN',
+                      schoolCode: effectiveSchoolCode,
+                      academicYear: selectedAcademicYear,
+                      academicYears: [selectedAcademicYear],
+                      pillar:
+                        lantikanMode === 'IKUT_PORTFOLIO'
+                          ? selectedPortfolio.pillar
+                          : 'PENGURUSAN_AM',
+                      kodMySG:
+                        lantikanMode === 'IKUT_PORTFOLIO'
+                          ? selectedPortfolio.kodMySG
+                          : lantikanSkas.subStandardCode,
+                      jawatankuasaInduk:
+                        lantikanMode === 'IKUT_PORTFOLIO'
+                          ? selectedPortfolio.jawatankuasaInduk
+                          : 'Jawatankuasa Pengurusan Sumber Manusia & Watikah Pelantikan MySG',
+                      standardGroup: lantikanSkas.standardGroup,
+                      subStandardCode: lantikanSkas.subStandardCode,
+                      subStandardTitle: lantikanSkas.subStandardTitle,
+                      driveTargetFolderPath: lantikanSkas.driveTargetFolderPath,
+                      skpmBucket: lantikanSkas.standardGroup,
+                      skpmCodeBadge: lantikanRujKami,
+                      programTitle:
+                        lantikanMode === 'IKUT_PORTFOLIO'
+                          ? `SURAT LANTIKAN ${selectedPortfolio.jawatankuasaInduk} (${selectedPortfolio.assignedTeacherName || 'PENYELARAS'})`
+                          : `SURAT LANTIKAN BERSEPADU MYSG (${selectedTeacherLantikanSummary.teacherName})`,
+                      tarikh: lantikanTarikhSurat,
+                    };
+                    await handleSyncSavedDocToDrive(lantikanDoc, 'ai-setiausaha-lantikan-sheet');
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/50 text-xs font-black flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <span>
+                    {syncingDriveDocId ? '⏳ Menyegerak Drive...' : '☁️ Hantar ke Drive Sekolah'}
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => {
+                  const isBatch = lantikanMode === 'PUKAL_SEMUA_GURU';
                   const res = downloadStandalonePrintHtml({
-                    elementId: 'ai-setiausaha-lantikan-sheet',
-                    title: `Surat_Lantikan_MySG_Sesi_${selectedAcademicYear}`,
+                    elementId: isBatch
+                      ? 'ai-setiausaha-lantikan-batch-sheet'
+                      : 'ai-setiausaha-lantikan-sheet',
+                    title: isBatch
+                      ? `Semua_Surat_Lantikan_MySG_Sesi_${selectedAcademicYear}`
+                      : `Surat_Lantikan_MySG_Sesi_${selectedAcademicYear}`,
                     orientation: 'portrait',
                   });
                   setBannerMsg({ type: 'info', text: res.message });
@@ -7272,14 +7519,24 @@ export const AISetiausahaHub: React.FC<Props> = ({
                 className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-teal-300 border border-teal-700/50 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
               >
                 <Download className="w-4 h-4" />
-                <span>Muat Turun (.html)</span>
+                <span>
+                  {lantikanMode === 'PUKAL_SEMUA_GURU'
+                    ? 'Muat Turun Semua (.html)'
+                    : 'Muat Turun (.html)'}
+                </span>
               </button>
+
               <button
                 type="button"
                 onClick={() => {
+                  const isBatch = lantikanMode === 'PUKAL_SEMUA_GURU';
                   const res = triggerSmartPrint({
-                    elementId: 'ai-setiausaha-lantikan-sheet',
-                    title: `Surat_Lantikan_MySG_Sesi_${selectedAcademicYear}`,
+                    elementId: isBatch
+                      ? 'ai-setiausaha-lantikan-batch-sheet'
+                      : 'ai-setiausaha-lantikan-sheet',
+                    title: isBatch
+                      ? `Semua_Surat_Lantikan_MySG_Sesi_${selectedAcademicYear}`
+                      : `Surat_Lantikan_MySG_Sesi_${selectedAcademicYear}`,
                     orientation: 'portrait',
                     onNotice: (msg) => setBannerMsg({ type: 'info', text: msg }),
                   });
@@ -7290,10 +7547,236 @@ export const AISetiausahaHub: React.FC<Props> = ({
                 className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black uppercase flex items-center gap-1.5 shadow cursor-pointer"
               >
                 <Printer className="w-4 h-4" />
-                <span>CETAK / EKSPORT PDF (A4)</span>
+                <span>
+                  {lantikanMode === 'PUKAL_SEMUA_GURU'
+                    ? `CETAK SEMUA (${appointedTeachersForBatch.length} GURU)`
+                    : 'CETAK / EKSPORT PDF (A4)'}
+                </span>
               </button>
             </div>
           </div>
+
+          {lantikanMode === 'PUKAL_SEMUA_GURU' ? (
+            <div id="ai-setiausaha-lantikan-batch-sheet" className="space-y-8">
+              {appointedTeachersForBatch.map((tr, tIdx) => {
+                const isLast = tIdx === appointedTeachersForBatch.length - 1;
+                const penRoles = tr.positions;
+                const ahliRoles = tr.ahliPositions;
+                const tId = (tr.teacherId || '').trim();
+                const tNameUp = (tr.teacherName || '').trim().toUpperCase();
+                const matchesTeacher = (co: { teacherId?: string; teacherName?: string }) =>
+                  (tId && co.teacherId === tId) ||
+                  (tNameUp && (co.teacherName || '').trim().toUpperCase() === tNameUp);
+                const coUnitsByInduk = new Map<string, string[]>();
+                portfolios.forEach((it) => {
+                  if (!Array.isArray(it.kokoPenasihatBersama) || !it.kokoPenasihatBersama.some(matchesTeacher)) {
+                    return;
+                  }
+                  const indukKey = normalizeJawatankuasaIndukKey(it.jawatankuasaInduk);
+                  const unitName = extractKokoUnitNameFromItem(it) || it.jawatanRasmi;
+                  const list = coUnitsByInduk.get(indukKey) || [];
+                  if (unitName && !list.includes(unitName)) list.push(unitName);
+                  coUnitsByInduk.set(indukKey, list);
+                });
+                const representedIndukKeys = new Set(
+                  ahliRoles.map((p) => normalizeJawatankuasaIndukKey(p.jawatankuasaInduk))
+                );
+                const extraCoOnlyRows = portfolios.filter((it) => {
+                  if (!Array.isArray(it.kokoPenasihatBersama) || !it.kokoPenasihatBersama.some(matchesTeacher)) {
+                    return false;
+                  }
+                  return !representedIndukKeys.has(normalizeJawatankuasaIndukKey(it.jawatankuasaInduk));
+                });
+                return (
+                  <div
+                    key={`hub_batch_${tr.teacherId}_${tIdx}`}
+                    style={{
+                      pageBreakAfter: isLast ? 'auto' : 'always',
+                      breakAfter: isLast ? 'auto' : 'page',
+                    }}
+                    className="bg-white text-black rounded-2xl p-8 sm:p-10 shadow-2xl border border-slate-200 max-w-[794px] mx-auto space-y-4 text-xs leading-relaxed"
+                  >
+                    <div className="border-b-2 border-black pb-3 flex items-center justify-between gap-4">
+                      <div className="flex items-center gap-3.5">
+                        <SchoolLogo
+                          src={effectiveSchoolLogo || undefined}
+                          schoolCode={effectiveSchoolCode}
+                          className="w-16 h-16 bg-white border-slate-300 shrink-0"
+                        />
+                        <div>
+                          <div className="text-base font-black uppercase tracking-wide">
+                            {effectiveSchoolName}
+                          </div>
+                          <div className="text-[11px] font-bold text-slate-700">
+                            KOD SEKOLAH: {effectiveSchoolCode} &bull; KEMENTERIAN PENDIDIKAN MALAYSIA
+                          </div>
+                        </div>
+                      </div>
+                      <div className="border-2 border-black px-3 py-1 text-center shrink-0">
+                        <div className="text-[10px] font-black uppercase">WATIKAH PELANTIKAN MYSG</div>
+                        <div className="text-[10px] font-bold">SESI {selectedAcademicYear}</div>
+                      </div>
+                    </div>
+
+                    <div className="flex justify-between pt-1">
+                      <div>
+                        <strong>Ruj. Kami:</strong> {effectiveSchoolCode}/500-MYSG/{selectedAcademicYear}(
+                        {String(tIdx + 1).padStart(2, '0')})
+                      </div>
+                      <div>
+                        <strong>Tarikh:</strong> {lantikanTarikhSurat}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div>Kepada,</div>
+                      <div className="font-black uppercase text-sm">{tr.teacherName}</div>
+                      <div>Pegawai Perkhidmatan Pendidikan,</div>
+                      <div>{effectiveSchoolName}</div>
+                    </div>
+
+                    <div>Tuan / Puan,</div>
+                    <div className="font-black underline uppercase text-xs">
+                      PELANTIKAN RASMI JAWATANKUASA PENGURUSAN SEKOLAH (MYSG &amp; SKPM KUALITI@SEKOLAH) BAGI SESI PERSEKOLAHAN {selectedAcademicYear}
+                    </div>
+                    <p>Dengan segala hormatnya perkara di atas adalah dirujuk.</p>
+                    <p>
+                      2. Sukacita dimaklumkan bahawa pihak pengurusan <strong>{effectiveSchoolName}</strong> melantik tuan/puan secara rasmi dalam Jawatankuasa Pengurusan Sekolah bagi <strong>Sesi Persekolahan {selectedAcademicYear}</strong> (Jumlah Beban: <strong>{tr.totalMata} Mata MySG</strong>):
+                    </p>
+
+                    <div>
+                      <div className="font-black uppercase bg-slate-100 border border-black px-2.5 py-1 text-[11px]">
+                        A. LANTIKAN PENYELARAS / SETIAUSAHA / KETUA ({tr.jrMata} MATA)
+                      </div>
+                      {penRoles.length > 0 ? (
+                        <table className="w-full border-collapse border border-black text-[11px]">
+                          <thead>
+                            <tr className="bg-slate-50">
+                              <th className="border border-black px-2 py-1 w-8 text-center">Bil</th>
+                              <th className="border border-black px-2 py-1 text-left w-28">Kod MySG</th>
+                              <th className="border border-black px-2 py-1 text-left">Jawatankuasa &amp; Jawatan Rasmi</th>
+                              <th className="border border-black px-2 py-1 text-center w-24">Beban</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {penRoles.map((r, i) => (
+                              <tr key={`${r.kodMySG}_${i}`}>
+                                <td className="border border-black px-2 py-1 text-center">{i + 1}</td>
+                                <td className="border border-black px-2 py-1 font-mono font-bold">{r.kodMySG}</td>
+                                <td className="border border-black px-2 py-1">
+                                  <div className="font-bold">
+                                    {r.jawatanRasmi}
+                                    {extractKokoUnitNameFromItem(r)
+                                      ? ` — Unit: ${extractKokoUnitNameFromItem(r)}`
+                                      : ''}
+                                  </div>
+                                  <div>{r.jawatankuasaInduk}</div>
+                                </td>
+                                <td className="border border-black px-2 py-1 text-center font-bold">
+                                  {r.tahapBeban} ({r.mataBeban}m)
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      ) : (
+                        <div className="border border-black px-3 py-1.5 italic">
+                          Tiada lantikan Penyelaras Utama direkodkan bagi Sesi {selectedAcademicYear}.
+                        </div>
+                      )}
+                    </div>
+
+                    <div>
+                      <div className="font-black uppercase bg-slate-100 border border-black px-2.5 py-1 text-[11px]">
+                        B. LANTIKAN AHLI JAWATANKUASA (AJK) ({ahliRoles.length} JAWATANKUASA &bull; {ahliRoles.length} MATA)
+                      </div>
+                      {ahliRoles.length > 0 || extraCoOnlyRows.length > 0 ? (
+                        <table className="w-full border-collapse border border-black text-[11px]">
+                          <thead>
+                            <tr className="bg-slate-50">
+                              <th className="border border-black px-2 py-1 w-8 text-center">Bil</th>
+                              <th className="border border-black px-2 py-1 text-left w-28">Kod MySG</th>
+                              <th className="border border-black px-2 py-1 text-left">Jawatankuasa Induk</th>
+                              <th className="border border-black px-2 py-1 text-left w-52">Peranan</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {ahliRoles.map((r, i) => {
+                              const unitNames =
+                                coUnitsByInduk.get(normalizeJawatankuasaIndukKey(r.jawatankuasaInduk)) || [];
+                              return (
+                                <tr key={`ajk_${r.kodMySG}_${i}`}>
+                                  <td className="border border-black px-2 py-1 text-center">{i + 1}</td>
+                                  <td className="border border-black px-2 py-1 font-mono font-bold">{r.kodMySG}</td>
+                                  <td className="border border-black px-2 py-1 font-bold">
+                                    {r.jawatankuasaInduk}
+                                    {unitNames.length > 0 && (
+                                      <div className="text-[10px] font-normal mt-0.5">
+                                        Unit: {unitNames.join(', ')}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="border border-black px-2 py-1">
+                                    {unitNames.length > 0
+                                      ? 'Guru Penasihat Bersama (1m)'
+                                      : 'Ahli Jawatankuasa (AJK · 1m)'}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                            {extraCoOnlyRows.map((it, eIdx) => {
+                              const unitName = extractKokoUnitNameFromItem(it);
+                              return (
+                                <tr key={`hub_extra_co_${it.kodMySG}_${eIdx}`}>
+                                  <td className="border border-black px-2 py-1 text-center">
+                                    {ahliRoles.length + eIdx + 1}
+                                  </td>
+                                  <td className="border border-black px-2 py-1 font-mono font-bold">
+                                    {it.kodMySG}
+                                  </td>
+                                  <td className="border border-black px-2 py-1 font-bold">
+                                    {it.jawatankuasaInduk}
+                                    {unitName && (
+                                      <div className="text-[10px] font-normal mt-0.5">
+                                        Unit: {unitName}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="border border-black px-2 py-1">
+                                    Guru Penasihat Bersama (Teras JK sama · 0m)
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      ) : (
+                        <div className="border border-black px-3 py-1.5 italic">
+                          Tiada keahlian AJK tambahan direkodkan bagi Sesi {selectedAcademicYear}.
+                        </div>
+                      )}
+                    </div>
+
+                    <p>
+                      3. Semoga dengan pelantikan ini, tuan/puan dapat melaksanakan amanah dan tanggungjawab secara profesional demi kecemerlangan murid dan sekolah.
+                    </p>
+                    <div className="font-bold">
+                      &ldquo;MALAYSIA MADANI&rdquo;
+                      <br />
+                      &ldquo;BERKHIDMAT UNTUK NEGARA&rdquo;
+                    </div>
+                    <div className="pt-3">
+                      <div>Saya yang menjalankan amanah,</div>
+                      <div className="mt-8 border-b border-black w-52" />
+                      <div className="font-black uppercase mt-1">({principalName})</div>
+                      <div>Guru Besar, {effectiveSchoolName}</div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+          <>
 
           {/* A4 OFFICIAL SURAT LANTIKAN MYSG + KERATAN AKUAN PENERIMAAN */}
           <div
@@ -7304,7 +7787,7 @@ export const AISetiausahaHub: React.FC<Props> = ({
             <div className="border-b-2 border-black pb-3 flex items-center justify-between gap-4">
               <div className="flex items-center gap-3.5">
                 <SchoolLogo
-                  src={effectiveSchoolLogo}
+                  src={effectiveSchoolLogo || undefined}
                   schoolCode={effectiveSchoolCode}
                   className="w-16 h-16 bg-white border-slate-300 shrink-0"
                 />
@@ -7422,7 +7905,12 @@ export const AISetiausahaHub: React.FC<Props> = ({
                                   {r.kodMySG}
                                 </td>
                                 <td className="border border-black px-2 py-1">
-                                  <div className="font-bold">{r.jawatanRasmi}</div>
+                                  <div className="font-bold">
+                                    {r.jawatanRasmi}
+                                    {extractKokoUnitNameFromItem(r)
+                                      ? ` — Unit: ${extractKokoUnitNameFromItem(r)}`
+                                      : ''}
+                                  </div>
                                   <div>{r.jawatankuasaInduk}</div>
                                 </td>
                                 <td className="border border-black px-2 py-1">
@@ -7509,7 +7997,11 @@ export const AISetiausahaHub: React.FC<Props> = ({
                           Jawatan Rasmi
                         </td>
                         <td className="border border-black px-3 py-1.5 font-bold">
-                          {selectedPortfolio.jawatanRasmi} ({selectedPortfolio.tahapBeban} &bull; {selectedPortfolio.mataBeban} Mata)
+                          {selectedPortfolio.jawatanRasmi}
+                          {extractKokoUnitNameFromItem(selectedPortfolio)
+                            ? ` — Unit: ${extractKokoUnitNameFromItem(selectedPortfolio)}`
+                            : ''}{' '}
+                          ({selectedPortfolio.tahapBeban} &bull; {selectedPortfolio.mataBeban} Mata)
                         </td>
                       </tr>
                       <tr>
@@ -7604,7 +8096,11 @@ export const AISetiausahaHub: React.FC<Props> = ({
               </div>
             </div>
           </div>
+          </>
+          )}
         </div>
+      )}
+      </div>
       )}
 
       {/* MODAL PENGHANTARAN PAPARAN MAKLUMAN & WHATSAPP RASMI */}

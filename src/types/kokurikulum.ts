@@ -353,6 +353,9 @@ export interface KokoGroup {
   name: string;
   category: 'uniform' | 'club' | 'sport';
   description?: string;
+  schoolCode?: string;
+  academicYear?: string;
+  createdAt?: string;
 }
 
 export interface KokoMembership {

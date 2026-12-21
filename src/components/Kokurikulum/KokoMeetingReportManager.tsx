@@ -43,8 +43,20 @@ import { belongsToSchool, scopedDocId } from '../../utils/schoolTenant';
 import { resolveSkasSelection } from '../../data/skasStandards';
 import { deepSanitizeFirestore } from '../../utils/sanitizeFirestore';
 import { buildPrintableHtmlDocument } from '../../utils/oprPrintHelper';
+import { filterKokoGroupsForYear, resolveKokoCommitteeRecord } from '../../utils/kokoMysgSync';
 import { syncDocumentToSchoolDrive } from '../../utils/schoolDriveArchive';
 import { awardCrossModuleSahsiahPoints } from '../../utils/sahsiahEngine';
+
+function matchesMeetingYear(recordYear?: string, recordDate?: string, activeYear: string = '2026'): boolean {
+  const yr4 = activeYear.slice(0, 4);
+  if (recordYear) {
+    return recordYear === activeYear || recordYear.startsWith(yr4);
+  }
+  if (recordDate && /^\d{4}/.test(recordDate)) {
+    return recordDate.slice(0, 4) === yr4;
+  }
+  return yr4 === '2026';
+}
 
 const DEFAULT_SCHOOL_TEACHERS = [
   'BONG CHEN',
@@ -113,6 +125,7 @@ function openPrintableHtmlWindow(fullDocHtml: string, docTitle: string = 'Lapora
 interface Props {
   profile: UserProfile;
   role: 'pentadbir' | 'guru' | 'laporan';
+  academicYear?: string;
   schoolSettings?: SchoolSettings | null;
   prefill?: {
     groupId: string;
@@ -491,6 +504,7 @@ function buildSingleMeetingOfficialFormHtml(
 export default function KokoMeetingReportManager({
   profile,
   role,
+  academicYear = '2026',
   schoolSettings,
   prefill,
   onClearPrefill,
@@ -657,7 +671,9 @@ export default function KokoMeetingReportManager({
 
   // Combine Firestore groups with default units so Kelab PAJS, Kelab PALS, TKRS, etc. are always available
   const categoryGroups = useMemo(() => {
-    const dbGroups = groups.filter((g) => g.category === selectedCategory);
+    const dbGroups = filterKokoGroupsForYear(groups, academicYear).filter(
+      (g) => g.category === selectedCategory
+    );
     const seenNames = new Set(dbGroups.map((g) => g.name.toLowerCase().trim()));
     const combined: KokoGroup[] = [...dbGroups];
 
@@ -672,7 +688,7 @@ export default function KokoMeetingReportManager({
       }
     });
     return combined;
-  }, [groups, selectedCategory]);
+  }, [groups, academicYear, selectedCategory]);
 
   useEffect(() => {
     if (categoryGroups.length > 0) {
@@ -706,16 +722,14 @@ export default function KokoMeetingReportManager({
   const currentCommittee = useMemo(() => {
     if (!currentGroup) return null;
     const idKey = currentGroup.id || currentGroup.name;
-    const scopedId = scopedDocId(activeSchoolCode, idKey);
-    const scopedName = scopedDocId(activeSchoolCode, currentGroup.name);
-    return (
-      committees[scopedId] ||
-      committees[idKey] ||
-      committees[scopedName] ||
-      committees[currentGroup.name] ||
-      null
+    return resolveKokoCommitteeRecord(
+      committees,
+      activeSchoolCode,
+      idKey,
+      currentGroup.name,
+      academicYear
     );
-  }, [committees, currentGroup, activeSchoolCode]);
+  }, [committees, currentGroup, activeSchoolCode, academicYear]);
 
   // Students enrolled in the selected unit (exclude Prasekolah students automatically)
   const unitStudents = useMemo(() => {
@@ -781,18 +795,19 @@ export default function KokoMeetingReportManager({
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [currentGroup, memberships, students, showAllSchoolStudentsFallback]);
 
-  // All recorded reports for the current unit
+  // All recorded reports for the current unit & academic year
   const unitReports = useMemo(() => {
     if (!currentGroup) return [];
     const targetId = currentGroup.id || currentGroup.name;
     return reports
       .filter(
         (r) =>
-          r.groupId === targetId ||
-          r.groupName?.toLowerCase().trim() === currentGroup.name.toLowerCase().trim()
+          (r.groupId === targetId ||
+            r.groupName?.toLowerCase().trim() === currentGroup.name.toLowerCase().trim()) &&
+          matchesMeetingYear(r.academicYear, r.date, academicYear)
       )
       .sort((a, b) => Number(a.meetingNumber) - Number(b.meetingNumber));
-  }, [reports, currentGroup]);
+  }, [reports, currentGroup, academicYear]);
 
   // Auto-calculate next meeting number when unit changes (if not prefilled)
   useEffect(() => {
@@ -839,7 +854,8 @@ export default function KokoMeetingReportManager({
       (s) =>
         (s.groupId === targetGroupId ||
           s.groupId?.toLowerCase().trim() === currentGroup.name.toLowerCase().trim()) &&
-        Number(s.meetingNumber) === Number(selectedMeetingNumber)
+        Number(s.meetingNumber) === Number(selectedMeetingNumber) &&
+        matchesMeetingYear(s.academicYear, s.date, academicYear)
     );
 
     if (existing) {
@@ -1130,12 +1146,13 @@ export default function KokoMeetingReportManager({
       skpmStandardTitle: activeSkasMapping.standardFullTitle,
       skpmAspekTitle: `Sub-Standard ${activeSkasMapping.subStandardCode}: ${activeSkasMapping.subStandardTitle}`,
       skpmKualitiStatement: activeSkasMapping.kualitiStatement,
-      academicYear: '2026',
+      academicYear,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
   }, [
     activeSchoolCode,
+    academicYear,
     selectedMeetingNumber,
     tajukAktiviti,
     currentGroup,
@@ -1170,13 +1187,15 @@ export default function KokoMeetingReportManager({
 
     const targetGroupId = currentGroup.id || currentGroup.name;
     const cleanGroupKey = targetGroupId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const aySlug = academicYear.replace(/[^a-zA-Z0-9-]/g, '-');
+    const yearSuffix = academicYear === '2026' ? '' : `_${aySlug}`;
     const reportDocId = scopedDocId(
       activeSchoolCode,
-      `${cleanGroupKey}_p${selectedMeetingNumber}`
+      `${cleanGroupKey}_p${selectedMeetingNumber}${yearSuffix}`
     );
     const attendanceDocId = scopedDocId(
       activeSchoolCode,
-      `att_${cleanGroupKey}_p${selectedMeetingNumber}`
+      `att_${cleanGroupKey}_p${selectedMeetingNumber}${yearSuffix}`
     );
 
     try {
@@ -1190,7 +1209,8 @@ export default function KokoMeetingReportManager({
         (s) =>
           (s.groupId === targetGroupId ||
             s.groupId?.toLowerCase().trim() === currentGroup.name.toLowerCase().trim()) &&
-          Number(s.meetingNumber) === Number(selectedMeetingNumber)
+          Number(s.meetingNumber) === Number(selectedMeetingNumber) &&
+          matchesMeetingYear(s.academicYear, s.date, academicYear)
       );
       const targetAttendanceDocId = matchingExistingSession?.id || attendanceDocId;
 
@@ -1203,7 +1223,7 @@ export default function KokoMeetingReportManager({
           category: currentGroup.category,
           date,
           meetingNumber: Number(selectedMeetingNumber),
-          academicYear: '2026',
+          academicYear,
           attendance: attendanceMap,
           meetingReportId: reportDocId,
           updatedAt: new Date().toISOString(),
@@ -1221,7 +1241,7 @@ export default function KokoMeetingReportManager({
         const clsText = String(st.class || '4');
         await awardCrossModuleSahsiahPoints({
           schoolCode: activeSchoolCode,
-          academicYear: '2026',
+          academicYear,
           studentId: st.student_id,
           studentName: st.name,
           className: clsText.toLowerCase().includes('tahun') ? clsText : `Tahun ${clsText}`,
@@ -1251,7 +1271,7 @@ export default function KokoMeetingReportManager({
       const driveRes = await syncDocumentToSchoolDrive({
         schoolCode: activeSchoolCode,
         schoolName: schoolSettings?.schoolName || tenantSchoolName,
-        academicYear: '2026',
+        academicYear,
         docKind: 'LAPORAN_PERJUMPAAN',
         standardGroup: 'Std 3.2',
         subStandardCode: activeSkasMapping.subStandardCode,
@@ -1322,8 +1342,8 @@ export default function KokoMeetingReportManager({
         sourceModule: 'LAPORAN_PERJUMPAAN_MINGGUAN',
         sourceActivityId: reportDocId,
         schoolCode: activeSchoolCode,
-        academicYear: '2026',
-        academicYears: ['2026'],
+        academicYear,
+        academicYears: [academicYear],
         pillar: 'KOKURIKULUM',
         kodMySG: activeSkasMapping.subStandardCode,
         jawatankuasaInduk: currentGroup.name,

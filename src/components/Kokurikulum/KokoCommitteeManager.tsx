@@ -1,17 +1,16 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { 
   Users, Plus, Trash2, Search, Filter, Check, 
-  Settings, Award, Sparkles, BookOpen, Heart, 
-  ChevronRight, FileSpreadsheet, Download, RefreshCw, X,
-  Shield, UserCheck, Crown, Printer
+  FileSpreadsheet, RefreshCw, X, Calendar, Copy,
+  Shield, UserCheck, Crown, Printer, ScrollText, CheckCircle2, AlertCircle
 } from 'lucide-react';
 import { db } from '../../lib/firebase';
 import { 
-  collection, getDocs, doc, 
-  setDoc, deleteDoc, updateDoc,
+  collection, getDoc, getDocs, doc, 
+  setDoc, updateDoc,
   onSnapshot
 } from 'firebase/firestore';
-import { Student, UserProfile } from '../../types';
+import { PersonnelProfile, SchoolSettings, Student, UserProfile } from '../../types';
 import { 
   KokoGroup, 
   KokoMembership, 
@@ -21,10 +20,24 @@ import {
 import * as XLSX from 'xlsx';
 import { useSchoolTenant } from '../../contexts/SchoolTenantContext';
 import { belongsToSchool, scopedDocId } from '../../utils/schoolTenant';
+import {
+  buildKokoYearClonePlan,
+  filterKokoGroupsForYear,
+  getKokoCommitteeDocId,
+  resolveKokoCommitteeRecord,
+  syncKokoCommitteesToMySGFirestore,
+} from '../../utils/kokoMysgSync';
+import { MySGJawatankuasaItem } from '../../utils/mysgJawatankuasaCatalog';
+import ModuleSuratLantikan, { SuratLantikanMode } from '../AISetiausaha/ModuleSuratLantikan';
 
 interface Props {
   profile: UserProfile;
   role: 'pentadbir' | 'guru' | 'laporan';
+  academicYear?: string;
+  availableYears?: string[];
+  onAcademicYearChange?: (year: string) => void;
+  onAddAcademicYear?: (year: string) => Promise<void> | void;
+  schoolSettings?: SchoolSettings | null;
   canManageCommittee?: boolean;
   kokoRoleLabel?: string;
 }
@@ -33,8 +46,59 @@ const DEFAULT_UNIFORMS = ['TKRS', 'Pengakap Kanak-Kanak', 'Bulan Sabit Merah Mal
 const DEFAULT_CLUBS = ['Kelab STEM & Robotik', 'Kelab Bahasa & Budaya', 'Kelab PALS (Pecinta Alam)', 'Kelab SPBT & Perpustakaan', 'Kelab Seni Kreatif'];
 const DEFAULT_SPORTS = ['Bola Tampar', 'Bola Keranjang', 'Badminton', 'Olahraga & Merentas Desa', 'Catur & Permainan Tradisional', 'Wushu'];
 
-export default function KokoCommitteeManager({ profile, role, canManageCommittee, kokoRoleLabel }: Props) {
-  const { schoolCode: activeSchoolCode } = useSchoolTenant();
+const CATEGORY_TO_MYSG_INDUK: Record<'uniform' | 'club' | 'sport', string> = {
+  uniform: 'JK Unit Badan Beruniform Sekolah',
+  club: 'JK Unit Kelab dan Persatuan Sekolah',
+  sport: 'JK Unit Sukan dan Permainan (1M1S)',
+};
+
+export default function KokoCommitteeManager({
+  profile,
+  role,
+  academicYear: propAcademicYear = '2026',
+  availableYears: propAvailableYears,
+  onAcademicYearChange,
+  onAddAcademicYear,
+  schoolSettings,
+  canManageCommittee,
+  kokoRoleLabel,
+}: Props) {
+  const { schoolCode: activeSchoolCode, schoolName: tenantSchoolName } = useSchoolTenant();
+  const [localYear, setLocalYear] = useState<string>(propAcademicYear || '2026');
+  const [localYears, setLocalYears] = useState<string[]>(['2026', '2027', '2028']);
+  const [showAddYearInput, setShowAddYearInput] = useState<boolean>(false);
+  const [newYearInput, setNewYearInput] = useState<string>('');
+  const academicYear = onAcademicYearChange ? propAcademicYear : localYear;
+  const yearOptions = useMemo(() => {
+    const base = propAvailableYears && propAvailableYears.length > 0 ? propAvailableYears : localYears;
+    return Array.from(new Set([...base, academicYear])).filter(Boolean).sort((a, b) => a.localeCompare(b));
+  }, [propAvailableYears, localYears, academicYear]);
+
+  useEffect(() => {
+    if (propAcademicYear) setLocalYear(propAcademicYear);
+  }, [propAcademicYear]);
+
+  const handleSelectYear = (yr: string) => {
+    if (onAcademicYearChange) {
+      onAcademicYearChange(yr);
+    } else {
+      setLocalYear(yr);
+    }
+  };
+
+  const handleConfirmAddYear = async () => {
+    const clean = newYearInput.trim();
+    if (!clean) return;
+    if (onAddAcademicYear) {
+      await onAddAcademicYear(clean);
+    } else {
+      setLocalYears((prev) => Array.from(new Set([...prev, clean])).sort((a, b) => a.localeCompare(b)));
+      setLocalYear(clean);
+    }
+    setNewYearInput('');
+    setShowAddYearInput(false);
+  };
+
   const [activeTab, setActiveTab] = useState<'committee' | 'members' | 'groups'>('committee');
   const [selectedCategory, setSelectedCategory] = useState<'uniform' | 'club' | 'sport'>('uniform');
   const [selectedGroupId, setSelectedGroupId] = useState<string>('');
@@ -44,14 +108,30 @@ export default function KokoCommitteeManager({ profile, role, canManageCommittee
   const [memberships, setMemberships] = useState<KokoMembership[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [teachers, setTeachers] = useState<{ id: string; name: string }[]>([]);
+  const [personnelProfiles, setPersonnelProfiles] = useState<PersonnelProfile[]>([]);
   const [committees, setCommittees] = useState<Record<string, any>>({});
   const [loading, setLoading] = useState(true);
+
+  // Sync & Surat Lantikan states
+  const [syncingMysg, setSyncingMysg] = useState(false);
+  const [syncBanner, setSyncBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [showSuratModal, setShowSuratModal] = useState(false);
+  const [suratModalMode, setSuratModalMode] = useState<SuratLantikanMode>('COMMITTEE');
+  const [suratTargetTeacherKey, setSuratTargetTeacherKey] = useState<string>('');
+
+  // Cross-year Clone ("Salin dari Sesi 2026") states
+  const [showCloneModal, setShowCloneModal] = useState(false);
+  const [cloneSourceYear, setCloneSourceYear] = useState<string>('2026');
+  const [cloneMode, setCloneMode] = useState<'overwrite' | 'fill-empty'>('overwrite');
+  const [cloningYear, setCloningYear] = useState(false);
+  const [loadingSourceMysg, setLoadingSourceMysg] = useState(false);
+  const [sourceMysgItems, setSourceMysgItems] = useState<MySGJawatankuasaItem[]>([]);
 
   // Modal / Form states
   const [showAddGroupModal, setShowAddGroupModal] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
   const [showAssignTeacherModal, setShowAssignTeacherModal] = useState(false);
-  const [selectedTeacherRole, setSelectedTeacherRole] = useState<TeacherCommitteeRole>('Guru Penasihat');
+  const [selectedTeacherRole, setSelectedTeacherRole] = useState<TeacherCommitteeRole>('Ketua Guru Penasihat');
   const [selectedTeacherName, setSelectedTeacherName] = useState('');
 
   // Student Committee Assignment Modal
@@ -120,9 +200,11 @@ export default function KokoCommitteeManager({ profile, role, canManageCommittee
         const pSnap = await getDocs(collection(db, 'personnel'));
         const scopedP = pSnap.docs.filter(d => belongsToSchool(d.data(), activeSchoolCode));
         if (scopedP.length > 0) {
-          const list = scopedP.map(d => ({
-            id: d.id,
-            name: (d.data().name || d.data().nama || '').toUpperCase()
+          const profiles = scopedP.map(d => ({ ...(d.data() as any), id: d.id } as PersonnelProfile));
+          setPersonnelProfiles(profiles);
+          const list = profiles.map(p => ({
+            id: p.id,
+            name: ((p as any).name || (p as any).nama || '').toUpperCase()
           })).filter(t => t.name.length > 0);
           setTeachers(list);
         } else {
@@ -159,10 +241,14 @@ export default function KokoCommitteeManager({ profile, role, canManageCommittee
     };
   }, [activeSchoolCode]);
 
-  // Filter groups by current category
+  // Filter groups by active academicYear first, then by current category
+  const yearGroups = useMemo(() => {
+    return filterKokoGroupsForYear(groups, academicYear);
+  }, [groups, academicYear]);
+
   const categoryGroups = useMemo(() => {
-    return groups.filter(g => g.category === selectedCategory);
-  }, [groups, selectedCategory]);
+    return yearGroups.filter(g => g.category === selectedCategory);
+  }, [yearGroups, selectedCategory]);
 
   // Set default group if not set
   useEffect(() => {
@@ -177,26 +263,33 @@ export default function KokoCommitteeManager({ profile, role, canManageCommittee
   }, [categoryGroups, selectedGroupId]);
 
   const currentGroup = useMemo(() => {
-    return groups.find(g => g.id === selectedGroupId || g.name === selectedGroupId);
-  }, [groups, selectedGroupId]);
+    return yearGroups.find(g => g.id === selectedGroupId || g.name === selectedGroupId) ||
+           groups.find(g => g.id === selectedGroupId || g.name === selectedGroupId);
+  }, [yearGroups, groups, selectedGroupId]);
 
-  // Current committee record for this group
+  // Current committee record for this group & active academicYear
   const currentCommitteeData = useMemo(() => {
     if (!selectedGroupId) return null;
-    const scopedId = scopedDocId(activeSchoolCode, selectedGroupId);
-    const scopedName = currentGroup?.name ? scopedDocId(activeSchoolCode, currentGroup.name) : '';
-    return committees[scopedId] || committees[selectedGroupId] || (scopedName ? committees[scopedName] : null) || committees[currentGroup?.name || ''] || {
-      ketuaGuruPenasihat: '',
-      guruPenasihat: [],
-      pengerusi: null,
-      naibPengerusi: null,
-      setiausaha: null,
-      penolongSetiausaha: null,
-      bendahari: null,
-      penolongBendahari: null,
-      ajkList: []
-    };
-  }, [committees, selectedGroupId, currentGroup, activeSchoolCode]);
+    return (
+      resolveKokoCommitteeRecord(
+        committees,
+        activeSchoolCode,
+        selectedGroupId,
+        currentGroup?.name,
+        academicYear
+      ) || {
+        ketuaGuruPenasihat: '',
+        guruPenasihat: [],
+        pengerusi: null,
+        naibPengerusi: null,
+        setiausaha: null,
+        penolongSetiausaha: null,
+        bendahari: null,
+        penolongBendahari: null,
+        ajkList: [],
+      }
+    );
+  }, [committees, selectedGroupId, currentGroup, activeSchoolCode, academicYear]);
 
   // Members enrolled in current group
   const groupMembers = useMemo(() => {
@@ -237,11 +330,229 @@ export default function KokoCommitteeManager({ profile, role, canManageCommittee
     return Array.from(set).sort();
   }, [groupMembers]);
 
-  // Teacher committee actions
+  const runMySGSync = async (
+    nextCommitteesMap: Record<string, any>,
+    nextGroupsList?: KokoGroup[]
+  ) => {
+    setSyncingMysg(true);
+    try {
+      const groupsForYear = filterKokoGroupsForYear(nextGroupsList || groups, academicYear);
+      const res = await syncKokoCommitteesToMySGFirestore({
+        schoolCode: activeSchoolCode,
+        academicYear,
+        groups: groupsForYear,
+        committeesByKey: nextCommitteesMap,
+        teachers,
+        updatedBy: profile?.email || profile?.name || 'kokurikulum',
+      });
+      setSyncBanner({
+        type: res.ok ? 'success' : 'error',
+        text: res.message,
+      });
+    } finally {
+      setSyncingMysg(false);
+    }
+  };
+
+  // Clone / Copy all units (Unit Beruniform, Kelab & Persatuan, Sukan & Permainan) + Guru Penasihat across academic years
+  const availableCloneSources = useMemo(() => {
+    return yearOptions.filter((y) => y !== academicYear);
+  }, [yearOptions, academicYear]);
+
+  const targetYearAppointedCount = useMemo(() => {
+    return yearGroups.reduce((acc, g) => {
+      const rec = resolveKokoCommitteeRecord(
+        committees,
+        activeSchoolCode,
+        g.id || g.name,
+        g.name,
+        academicYear
+      );
+      const hasTeachers =
+        Boolean(String(rec?.ketuaGuruPenasihat || '').trim()) ||
+        (Array.isArray(rec?.guruPenasihat) && rec!.guruPenasihat.length > 0);
+      return acc + (hasTeachers ? 1 : 0);
+    }, 0);
+  }, [yearGroups, committees, activeSchoolCode, academicYear]);
+
+  const quick2026ClonePlan = useMemo(() => {
+    if (academicYear === '2026') return null;
+    return buildKokoYearClonePlan({
+      groups,
+      committeesByKey: committees,
+      schoolCode: activeSchoolCode,
+      sourceYear: '2026',
+      targetYear: academicYear,
+      mode: 'overwrite',
+    });
+  }, [groups, committees, activeSchoolCode, academicYear]);
+
+  const activeClonePlan = useMemo(() => {
+    return buildKokoYearClonePlan({
+      groups,
+      committeesByKey: committees,
+      schoolCode: activeSchoolCode,
+      sourceYear: cloneSourceYear,
+      targetYear: academicYear,
+      sourceMysgItems,
+      mode: cloneMode,
+    });
+  }, [groups, committees, activeSchoolCode, cloneSourceYear, academicYear, sourceMysgItems, cloneMode]);
+
+  const loadSourceMysgForYear = async (srcYear: string) => {
+    setLoadingSourceMysg(true);
+    try {
+      const resolvedSchoolCode = (activeSchoolCode || 'YCC3404').trim() || 'YCC3404';
+      const srcSlug = srcYear.trim().replace(/\//g, '-');
+      const primaryId = `${resolvedSchoolCode}_${srcSlug}`;
+      const configId = `mysg_catalog_${resolvedSchoolCode}_${srcSlug}`;
+      const govId = scopedDocId(resolvedSchoolCode, `mysg_jawatankuasa_${srcSlug}`);
+
+      const [primarySnap, configSnap, govSnap] = await Promise.all([
+        getDoc(doc(db, 'mysg_catalog', primaryId)).catch(() => null),
+        getDoc(doc(db, 'school_config', configId)).catch(() => null),
+        getDoc(doc(db, 'school_governance', govId)).catch(() => null),
+      ]);
+
+      const items =
+        primarySnap?.exists() && Array.isArray(primarySnap.data()?.items) && primarySnap.data().items.length > 0
+          ? (primarySnap.data().items as MySGJawatankuasaItem[])
+          : configSnap?.exists() && Array.isArray(configSnap.data()?.items) && configSnap.data().items.length > 0
+          ? (configSnap.data().items as MySGJawatankuasaItem[])
+          : govSnap?.exists() && Array.isArray(govSnap.data()?.items) && govSnap.data().items.length > 0
+          ? (govSnap.data().items as MySGJawatankuasaItem[])
+          : [];
+      setSourceMysgItems(items);
+    } catch {
+      setSourceMysgItems([]);
+    } finally {
+      setLoadingSourceMysg(false);
+    }
+  };
+
+  const handleOpenCloneModal = (preferredSource?: string) => {
+    const src =
+      preferredSource ||
+      (academicYear !== '2026' ? '2026' : availableCloneSources[0] || '2026');
+    setCloneSourceYear(src);
+    setCloneMode(targetYearAppointedCount > 0 ? 'fill-empty' : 'overwrite');
+    setShowCloneModal(true);
+    void loadSourceMysgForYear(src);
+  };
+
+  const handleExecuteCloneFromSourceYear = async () => {
+    if (!canEdit || cloneSourceYear === academicYear) return;
+    setCloningYear(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const updatedGroups: KokoGroup[] = [...groups];
+      const nextCommitteesMap: Record<string, any> = { ...committees };
+
+      let createdGroupsCount = 0;
+      let updatedCommitteesCount = 0;
+
+      for (const unit of activeClonePlan.units) {
+        let targetGroupId = unit.targetGroupId;
+
+        if (unit.needsCreateGroup) {
+          const newGroupRef = doc(collection(db, 'koko_groups'));
+          const newGroupDoc: KokoGroup = {
+            id: newGroupRef.id,
+            name: unit.unitName,
+            category: unit.category,
+            schoolCode: activeSchoolCode,
+            academicYear,
+            createdAt: nowIso,
+          };
+          await setDoc(newGroupRef, {
+            name: newGroupDoc.name,
+            category: newGroupDoc.category,
+            schoolCode: newGroupDoc.schoolCode,
+            academicYear: newGroupDoc.academicYear,
+            createdAt: newGroupDoc.createdAt,
+          });
+          updatedGroups.push(newGroupDoc);
+          targetGroupId = newGroupRef.id;
+          createdGroupsCount += 1;
+        }
+
+        if (
+          targetGroupId &&
+          (unit.willUpdateCommittee ||
+            (unit.needsCreateGroup && (unit.mergedKetua || unit.mergedCoAdvisors.length > 0)))
+        ) {
+          const docId = getKokoCommitteeDocId(activeSchoolCode, targetGroupId, academicYear);
+          const existingTarget =
+            resolveKokoCommitteeRecord(
+              nextCommitteesMap,
+              activeSchoolCode,
+              targetGroupId,
+              unit.unitName,
+              academicYear
+            ) || {};
+
+          const payload = {
+            pengerusi: null,
+            naibPengerusi: null,
+            setiausaha: null,
+            penolongSetiausaha: null,
+            bendahari: null,
+            penolongBendahari: null,
+            ajkList: [],
+            ...existingTarget,
+            schoolCode: activeSchoolCode,
+            academicYear,
+            groupId: targetGroupId,
+            groupName: unit.unitName,
+            category: unit.category,
+            ketuaGuruPenasihat: unit.mergedKetua,
+            guruPenasihat: unit.mergedCoAdvisors,
+            updatedAt: nowIso,
+          };
+
+          await setDoc(doc(db, 'koko_committees', docId), payload, { merge: true });
+          nextCommitteesMap[docId] = payload;
+          updatedCommitteesCount += 1;
+        }
+      }
+
+      setShowCloneModal(false);
+
+      const syncRes = await syncKokoCommitteesToMySGFirestore({
+        schoolCode: activeSchoolCode,
+        academicYear,
+        groups: filterKokoGroupsForYear(updatedGroups, academicYear),
+        committeesByKey: nextCommitteesMap,
+        teachers,
+        updatedBy: profile?.email || profile?.name || 'kokurikulum_clone',
+      });
+
+      const ubCount = activeClonePlan.countsByCategory.uniform.totalUnits;
+      const kpCount = activeClonePlan.countsByCategory.club.totalUnits;
+      const spCount = activeClonePlan.countsByCategory.sport.totalUnits;
+
+      setSyncBanner({
+        type: syncRes.ok ? 'success' : 'error',
+        text: syncRes.ok
+          ? `Berjaya menyalin dari Sesi ${cloneSourceYear} ke Sesi ${academicYear}: ${ubCount} Unit Beruniform, ${kpCount} Kelab & Persatuan, ${spCount} Sukan & Permainan (${createdGroupsCount} unit baharu didaftarkan, ${updatedCommitteesCount} jawatankuasa guru penasihat dikemas kini) dan disegerak ke MySG & Surat Lantikan.`
+          : `Unit & guru penasihat disalin (${updatedCommitteesCount} unit), namun segerak MySG tergendala: ${syncRes.message}`,
+      });
+    } catch (err: any) {
+      console.error('Error cloning Kokurikulum year:', err);
+      setSyncBanner({
+        type: 'error',
+        text: `Gagal menyalin data Kokurikulum dari Sesi ${cloneSourceYear}: ${err?.message || 'Ralat tidak diketahui'}`,
+      });
+    } finally {
+      setCloningYear(false);
+    }
+  };
+
+  // Teacher committee actions (year-scoped + auto-sync to Master Data MySG & Surat Lantikan)
   const handleAssignTeacher = async () => {
     if (!currentGroup || !selectedTeacherName) return;
     const rawGroupId = currentGroup.id || currentGroup.name;
-    const docId = scopedDocId(activeSchoolCode, rawGroupId);
+    const docId = getKokoCommitteeDocId(activeSchoolCode, rawGroupId, academicYear);
     const data = { ...currentCommitteeData };
 
     if (selectedTeacherRole === 'Ketua Guru Penasihat') {
@@ -253,25 +564,32 @@ export default function KokoCommitteeManager({ profile, role, canManageCommittee
       }
     }
 
+    const updatedRecord = {
+      ...data,
+      schoolCode: activeSchoolCode,
+      academicYear,
+      groupId: rawGroupId,
+      groupName: currentGroup.name,
+      category: currentGroup.category,
+      updatedAt: new Date().toISOString()
+    };
+
     try {
-      await setDoc(doc(db, 'koko_committees', docId), {
-        ...data,
-        schoolCode: activeSchoolCode,
-        groupId: rawGroupId,
-        groupName: currentGroup.name,
-        category: currentGroup.category,
-        updatedAt: new Date().toISOString()
-      }, { merge: true });
+      await setDoc(doc(db, 'koko_committees', docId), updatedRecord, { merge: true });
+      setSuratTargetTeacherKey(selectedTeacherName);
       setShowAssignTeacherModal(false);
       setSelectedTeacherName('');
+      await runMySGSync({ ...committees, [docId]: updatedRecord });
     } catch (err) {
       console.error('Error saving teacher committee:', err);
+      setSyncBanner({ type: 'error', text: 'Gagal menyimpan lantikan guru penasihat.' });
     }
   };
 
   const handleRemoveTeacher = async (name: string, roleType: 'ketua' | 'penasihat') => {
     if (!currentGroup) return;
-    const docId = scopedDocId(activeSchoolCode, currentGroup.id || currentGroup.name);
+    const rawGroupId = currentGroup.id || currentGroup.name;
+    const docId = getKokoCommitteeDocId(activeSchoolCode, rawGroupId, academicYear);
     const data = { ...currentCommitteeData };
 
     if (roleType === 'ketua') {
@@ -280,14 +598,22 @@ export default function KokoCommitteeManager({ profile, role, canManageCommittee
       data.guruPenasihat = (data.guruPenasihat || []).filter((n: string) => n !== name);
     }
 
+    const updatedRecord = {
+      ...data,
+      schoolCode: activeSchoolCode,
+      academicYear,
+      groupId: rawGroupId,
+      groupName: currentGroup.name,
+      category: currentGroup.category,
+      updatedAt: new Date().toISOString()
+    };
+
     try {
-      await setDoc(doc(db, 'koko_committees', docId), {
-        ...data,
-        schoolCode: activeSchoolCode,
-        updatedAt: new Date().toISOString()
-      }, { merge: true });
+      await setDoc(doc(db, 'koko_committees', docId), updatedRecord, { merge: true });
+      await runMySGSync({ ...committees, [docId]: updatedRecord });
     } catch (err) {
       console.error('Error removing teacher:', err);
+      setSyncBanner({ type: 'error', text: 'Gagal mengemas kini lantikan guru penasihat.' });
     }
   };
 
@@ -295,7 +621,7 @@ export default function KokoCommitteeManager({ profile, role, canManageCommittee
   const handleAssignStudentRole = async () => {
     if (!currentGroup || !assignStudentId) return;
     const rawGroupId = currentGroup.id || currentGroup.name;
-    const docId = scopedDocId(activeSchoolCode, rawGroupId);
+    const docId = getKokoCommitteeDocId(activeSchoolCode, rawGroupId, academicYear);
     const member = groupMembers.find(m => m.student_id === assignStudentId);
     if (!member) return;
 
@@ -326,6 +652,7 @@ export default function KokoCommitteeManager({ profile, role, canManageCommittee
       await setDoc(doc(db, 'koko_committees', docId), {
         ...data,
         schoolCode: activeSchoolCode,
+        academicYear,
         groupId: rawGroupId,
         groupName: currentGroup.name,
         category: currentGroup.category,
@@ -349,7 +676,8 @@ export default function KokoCommitteeManager({ profile, role, canManageCommittee
 
   const handleRemoveStudentRole = async (roleKey: string, studentId?: string) => {
     if (!currentGroup) return;
-    const docId = scopedDocId(activeSchoolCode, currentGroup.id || currentGroup.name);
+    const rawGroupId = currentGroup.id || currentGroup.name;
+    const docId = getKokoCommitteeDocId(activeSchoolCode, rawGroupId, academicYear);
     const data = { ...currentCommitteeData };
 
     if (roleKey === 'ajk' && studentId) {
@@ -362,6 +690,10 @@ export default function KokoCommitteeManager({ profile, role, canManageCommittee
       await setDoc(doc(db, 'koko_committees', docId), {
         ...data,
         schoolCode: activeSchoolCode,
+        academicYear,
+        groupId: rawGroupId,
+        groupName: currentGroup.name,
+        category: currentGroup.category,
         updatedAt: new Date().toISOString()
       }, { merge: true });
     } catch (err) {
@@ -369,14 +701,30 @@ export default function KokoCommitteeManager({ profile, role, canManageCommittee
     }
   };
 
-  // Add new group
+  // Add new group (year-scoped so additions in new sessions do not pollute past years)
   const handleCreateGroup = async () => {
-    if (!newGroupName.trim()) return;
+    const cleanName = newGroupName.trim();
+    if (!cleanName) return;
+    const alreadyExists = yearGroups.some(
+      (g) =>
+        g.category === selectedCategory &&
+        g.name.trim().toUpperCase() === cleanName.toUpperCase()
+    );
+    if (alreadyExists) {
+      setSyncBanner({
+        type: 'error',
+        text: `Unit "${cleanName}" sudah wujud dalam kategori ini bagi Sesi ${academicYear}.`,
+      });
+      setShowAddGroupModal(false);
+      setNewGroupName('');
+      return;
+    }
     try {
       await setDoc(doc(collection(db, 'koko_groups')), {
-        name: newGroupName.trim(),
+        name: cleanName,
         category: selectedCategory,
         schoolCode: activeSchoolCode,
+        academicYear,
         createdAt: new Date().toISOString()
       });
       setNewGroupName('');
@@ -403,7 +751,8 @@ export default function KokoCommitteeManager({ profile, role, canManageCommittee
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, currentGroup.name.slice(0, 30));
-    XLSX.writeFile(wb, `Senarai_Ahli_${currentGroup.name.replace(/\s+/g, '_')}_2026.xlsx`);
+    const aySlug = (academicYear || '2026').replace(/\//g, '-');
+    XLSX.writeFile(wb, `Senarai_Ahli_${currentGroup.name.replace(/\s+/g, '_')}_${aySlug}.xlsx`);
   };
 
   return (
@@ -439,40 +788,153 @@ export default function KokoCommitteeManager({ profile, role, canManageCommittee
           </div>
         </div>
 
-        {/* Category Tabs */}
-        <div className="flex bg-slate-950 p-1.5 rounded-2xl border border-slate-800 shrink-0">
-          <button
-            onClick={() => setSelectedCategory('uniform')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-              selectedCategory === 'uniform'
-                ? 'bg-blue-600 text-white shadow-md'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            Unit Beruniform
-          </button>
-          <button
-            onClick={() => setSelectedCategory('club')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-              selectedCategory === 'club'
-                ? 'bg-emerald-600 text-white shadow-md'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            Kelab & Persatuan
-          </button>
-          <button
-            onClick={() => setSelectedCategory('sport')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-              selectedCategory === 'sport'
-                ? 'bg-amber-600 text-white shadow-md'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            Sukan & Permainan
-          </button>
+        {/* Year Selector + Category Tabs */}
+        <div className="flex flex-wrap items-center justify-end gap-2.5 shrink-0">
+          <div className="flex items-center gap-1.5 bg-slate-950 border border-amber-500/40 px-3 py-2 rounded-2xl text-xs font-black text-white whitespace-nowrap shrink-0">
+            <Calendar className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span className="text-slate-400 text-[11px]">Tahun:</span>
+            <select
+              value={academicYear}
+              onChange={(e) => {
+                if (e.target.value === '__ADD_YEAR__') {
+                  setShowAddYearInput(true);
+                  return;
+                }
+                handleSelectYear(e.target.value);
+              }}
+              aria-label="Pilih Tahun Jawatankuasa Kokurikulum"
+              className="bg-slate-900 text-amber-300 border border-slate-700 rounded-lg px-2 py-0.5 text-xs font-black outline-none cursor-pointer"
+            >
+              {yearOptions.map((yr) => (
+                <option key={yr} value={yr}>
+                  Sesi {yr}
+                </option>
+              ))}
+              <option value="__ADD_YEAR__">+ Tambah Tahun...</option>
+            </select>
+          </div>
+
+          {showAddYearInput && (
+            <div className="flex items-center gap-1 bg-slate-950 border border-slate-700 rounded-2xl p-1.5 shrink-0">
+              <input
+                type="text"
+                value={newYearInput}
+                onChange={(e) => setNewYearInput(e.target.value)}
+                placeholder="cth: 2029"
+                className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white font-bold w-20 outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleConfirmAddYear}
+                disabled={!newYearInput.trim()}
+                className="p-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white cursor-pointer"
+                title="Simpan Tahun"
+              >
+                <Check className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAddYearInput(false);
+                  setNewYearInput('');
+                }}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                title="Batal"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {canEdit && availableCloneSources.length > 0 && (
+            <button
+              type="button"
+              onClick={() => handleOpenCloneModal()}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-2xl text-xs font-black transition cursor-pointer whitespace-nowrap shrink-0 border ${
+                academicYear !== '2026'
+                  ? 'bg-indigo-600 hover:bg-indigo-500 text-white border-indigo-400/50 shadow-lg shadow-indigo-600/20'
+                  : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+              }`}
+              title={`Salin semua Unit Beruniform, Kelab & Persatuan, Sukan & Permainan serta Guru Penasihat dari Sesi ${academicYear !== '2026' ? '2026' : availableCloneSources[0]} ke Sesi ${academicYear}`}
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>
+                {academicYear !== '2026'
+                  ? 'Salin dari Sesi 2026'
+                  : `Salin dari Sesi ${availableCloneSources[0]}`}
+              </span>
+            </button>
+          )}
+
+          {/* Category Tabs */}
+          <div className="flex bg-slate-950 p-1.5 rounded-2xl border border-slate-800 shrink-0">
+            <button
+              onClick={() => setSelectedCategory('uniform')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                selectedCategory === 'uniform'
+                  ? 'bg-blue-600 text-white shadow-md'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Unit Beruniform
+            </button>
+            <button
+              onClick={() => setSelectedCategory('club')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                selectedCategory === 'club'
+                  ? 'bg-emerald-600 text-white shadow-md'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Kelab & Persatuan
+            </button>
+            <button
+              onClick={() => setSelectedCategory('sport')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                selectedCategory === 'sport'
+                  ? 'bg-amber-600 text-white shadow-md'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Sukan & Permainan
+            </button>
+          </div>
         </div>
       </div>
+
+      {/* Actionable Prompt when a new Academic Year has no appointed Guru Penasihat yet */}
+      {canEdit &&
+        academicYear !== '2026' &&
+        quick2026ClonePlan &&
+        quick2026ClonePlan.totalUnits > 0 &&
+        targetYearAppointedCount === 0 && (
+          <div className="bg-indigo-950/60 border border-indigo-500/40 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-indigo-500/20 text-indigo-300 shrink-0">
+                <Copy className="w-4 h-4" />
+              </div>
+              <div>
+                <p className="text-xs font-black text-white">
+                  Sesi {academicYear} belum mempunyai lantikan Guru Penasihat Kokurikulum.
+                </p>
+                <p className="text-[11px] text-indigo-200/80 mt-0.5">
+                  Salin kesemua {quick2026ClonePlan.totalUnits} unit (
+                  {quick2026ClonePlan.countsByCategory.uniform.totalUnits} Unit Beruniform,{' '}
+                  {quick2026ClonePlan.countsByCategory.club.totalUnits} Kelab &amp; Persatuan,{' '}
+                  {quick2026ClonePlan.countsByCategory.sport.totalUnits} Sukan &amp; Permainan) serta semua Ketua &amp; Guru Penasihat Bersama dari Sesi 2026 dalam satu klik.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleOpenCloneModal('2026')}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black transition cursor-pointer whitespace-nowrap shrink-0 shadow-lg shadow-indigo-600/25"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>Salin Semua dari Sesi 2026</span>
+            </button>
+          </div>
+        )}
 
       {/* Unit Selection Pills */}
       <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
@@ -548,13 +1010,24 @@ export default function KokoCommitteeManager({ profile, role, canManageCommittee
                 <span className="text-blue-400">{currentGroup.name}</span>
               </h3>
               <p className="text-xs text-slate-400">
-                Sesi Persekolahan 2026 · Mengikut Garis Panduan Kokurikulum KPM
+                Sesi Persekolahan {academicYear} · Mengikut Garis Panduan Kokurikulum KPM &amp; MySG
               </p>
             </div>
             <div className="flex items-center gap-2">
               <button
+                type="button"
+                onClick={() => {
+                  setSuratModalMode('COMMITTEE');
+                  setShowSuratModal(true);
+                }}
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 rounded-xl text-xs font-bold transition cursor-pointer"
+              >
+                <ScrollText className="w-4 h-4" />
+                <span>Surat Lantikan (Sesi {academicYear})</span>
+              </button>
+              <button
                 onClick={() => window.print()}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-bold transition"
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-bold transition cursor-pointer"
               >
                 <Printer className="w-4 h-4" />
                 <span>Cetak Carta</span>
@@ -562,9 +1035,49 @@ export default function KokoCommitteeManager({ profile, role, canManageCommittee
             </div>
           </div>
 
+          {syncBanner && (
+            <div
+              className={`rounded-2xl p-3.5 border flex flex-wrap items-center justify-between gap-3 text-xs font-bold ${
+                syncBanner.type === 'success'
+                  ? 'bg-emerald-950/60 border-emerald-700/70 text-emerald-200'
+                  : 'bg-rose-950/60 border-rose-700/70 text-rose-200'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                {syncBanner.type === 'success' ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                )}
+                <span>{syncBanner.text}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                {syncBanner.type === 'success' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSuratModalMode(suratTargetTeacherKey ? 'TEACHER' : 'COMMITTEE');
+                      setShowSuratModal(true);
+                    }}
+                    className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-black cursor-pointer"
+                  >
+                    Buka Surat Lantikan
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSyncBanner(null)}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Section 1: Guru Penasihat */}
           <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-md">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-4 mb-6">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4 mb-6">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 bg-indigo-600/20 text-indigo-400 rounded-xl">
                   <Shield className="w-5 h-5" />
@@ -574,19 +1087,49 @@ export default function KokoCommitteeManager({ profile, role, canManageCommittee
                     Jawatankuasa Guru Penasihat
                   </h4>
                   <p className="text-[11px] text-slate-400">
-                    Bimbingan dan penyeliaan rasmi unit oleh guru sekolah
+                    Disegerak terus ke Master Data (Jawatankuasa &amp; Beban MySG) dan Surat Lantikan Sesi {academicYear}
                   </p>
                 </div>
               </div>
 
               {canEdit && (
-                <button
-                  onClick={() => setShowAssignTeacherModal(true)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>Lantik Guru Penasihat</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {academicYear !== '2026' && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenCloneModal('2026')}
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-950/70 hover:bg-indigo-900/70 text-indigo-200 border border-indigo-600/50 rounded-xl text-xs font-bold transition cursor-pointer"
+                      title="Salin semua Unit Beruniform, Kelab & Persatuan, Sukan & Permainan serta Guru Penasihat dari Sesi 2026"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Salin dari 2026</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={syncingMysg}
+                    onClick={() => runMySGSync(committees)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-emerald-300 border border-emerald-700/50 rounded-xl text-xs font-bold transition cursor-pointer"
+                    title="Segerakkan semua lantikan guru Kokurikulum sesi ini ke Master Data MySG & Surat Lantikan"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${syncingMysg ? 'animate-spin' : ''}`} />
+                    <span>{syncingMysg ? 'Menyegerak...' : 'Segerak ke MySG'}</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      setSelectedTeacherRole(
+                        currentCommitteeData?.ketuaGuruPenasihat
+                          ? 'Guru Penasihat'
+                          : 'Ketua Guru Penasihat'
+                      );
+                      setShowAssignTeacherModal(true);
+                    }}
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Lantik Guru Penasihat</span>
+                  </button>
+                </div>
               )}
             </div>
 
@@ -1155,6 +1698,243 @@ export default function KokoCommitteeManager({ profile, role, canManageCommittee
               >
                 Tambah
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= MODAL: SURAT LANTIKAN KOKURIKULUM & MYSG ================= */}
+      {showSuratModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-slate-50 rounded-3xl border border-slate-300 shadow-2xl max-w-6xl w-full max-h-[94vh] flex flex-col overflow-hidden">
+            <div className="bg-slate-900 text-white px-5 py-4 flex items-center justify-between gap-3 shrink-0 print:hidden">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-2xl bg-amber-400/20 border border-amber-400/40 flex items-center justify-center text-amber-300">
+                  <ScrollText className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="text-[10px] font-black uppercase tracking-widest text-amber-400">
+                    Surat Lantikan Kokurikulum &amp; MySG · Sesi {academicYear}
+                  </div>
+                  <h4 className="text-sm sm:text-base font-black">
+                    {schoolSettings?.schoolName || tenantSchoolName} ({activeSchoolCode || 'YCC3404'})
+                  </h4>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSuratModal(false)}
+                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-rose-600 text-slate-200 hover:text-white text-xs font-black flex items-center gap-1 cursor-pointer transition"
+              >
+                <X className="w-4 h-4" />
+                <span>Tutup</span>
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-6 overflow-y-auto flex-1">
+              <ModuleSuratLantikan
+                schoolSettings={schoolSettings}
+                personnel={personnelProfiles}
+                academicYear={academicYear}
+                schoolCode={activeSchoolCode || 'YCC3404'}
+                schoolName={schoolSettings?.schoolName || tenantSchoolName}
+                initialViewMode={suratModalMode}
+                initialTeacherKey={suratTargetTeacherKey || currentCommitteeData?.ketuaGuruPenasihat || ''}
+                initialCommitteeKey={CATEGORY_TO_MYSG_INDUK[currentGroup?.category || selectedCategory]}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= MODAL: SALIN UNIT & GURU PENASIHAT DARI SESI LAIN ================= */}
+      {showCloneModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-slate-900 border border-slate-700 rounded-3xl p-6 max-w-3xl w-full shadow-2xl space-y-5 max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-4 shrink-0">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 rounded-2xl bg-indigo-600/20 text-indigo-300 border border-indigo-500/30">
+                  <Copy className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-white">
+                    Salin Semua Unit &amp; Guru Penasihat ke Sesi {academicYear}
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Menyalin kesemua Unit Beruniform, Kelab &amp; Persatuan, Sukan &amp; Permainan serta Ketua &amp; Guru Penasihat Bersama dan menyegerakkan terus ke MySG &amp; Carta Organisasi.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCloneModal(false)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Source year + Mode controls */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 shrink-0">
+              <div className="bg-slate-950/70 border border-slate-800 rounded-2xl p-3">
+                <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1.5">
+                  Sumber Sesi (Salin Dari)
+                </label>
+                <select
+                  value={cloneSourceYear}
+                  onChange={(e) => {
+                    const nextSrc = e.target.value;
+                    setCloneSourceYear(nextSrc);
+                    void loadSourceMysgForYear(nextSrc);
+                  }}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-amber-300 outline-none"
+                >
+                  {availableCloneSources.map((yr) => (
+                    <option key={yr} value={yr}>
+                      Sesi {yr}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="bg-slate-950/70 border border-slate-800 rounded-2xl p-3">
+                <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1.5">
+                  Mod Penyalinan Guru Penasihat
+                </label>
+                <select
+                  value={cloneMode}
+                  onChange={(e) => setCloneMode(e.target.value as 'overwrite' | 'fill-empty')}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-white outline-none"
+                >
+                  <option value="overwrite">Salin &amp; gantikan semua lantikan guru</option>
+                  <option value="fill-empty">Lengkapkan unit yang masih kosong sahaja</option>
+                </select>
+              </div>
+            </div>
+
+            {/* 3-Category Summary Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 shrink-0">
+              {(
+                [
+                  { key: 'uniform', label: 'Unit Beruniform', color: 'border-blue-500/40 bg-blue-950/30 text-blue-300' },
+                  { key: 'club', label: 'Kelab & Persatuan', color: 'border-emerald-500/40 bg-emerald-950/30 text-emerald-300' },
+                  { key: 'sport', label: 'Sukan & Permainan', color: 'border-amber-500/40 bg-amber-950/30 text-amber-300' },
+                ] as const
+              ).map((cat) => {
+                const stat = activeClonePlan.countsByCategory[cat.key];
+                return (
+                  <div key={cat.key} className={`rounded-2xl border p-3 ${cat.color}`}>
+                    <div className="text-[11px] font-black uppercase tracking-wider">{cat.label}</div>
+                    <div className="text-lg font-black text-white mt-1">{stat.totalUnits} Unit</div>
+                    <div className="text-[11px] text-slate-300 mt-0.5">
+                      {stat.ketuaCount} Ketua · {stat.coAdvisorCount} Penasihat Bersama
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Unit-by-unit Preview List */}
+            <div className="flex-1 overflow-y-auto bg-slate-950/60 border border-slate-800 rounded-2xl p-3 space-y-2 min-h-[160px]">
+              {loadingSourceMysg ? (
+                <div className="py-8 text-center text-xs text-slate-400">
+                  Memuatkan rekod Sesi {cloneSourceYear}...
+                </div>
+              ) : activeClonePlan.units.length === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-500 italic">
+                  Tiada unit atau rekod Guru Penasihat ditemui dalam Sesi {cloneSourceYear}.
+                </div>
+              ) : (
+                activeClonePlan.units.map((u) => {
+                  const catBadge =
+                    u.category === 'uniform'
+                      ? { label: 'Unit Beruniform', cls: 'bg-blue-950 text-blue-300 border-blue-700/60' }
+                      : u.category === 'club'
+                      ? { label: 'Kelab & Persatuan', cls: 'bg-emerald-950 text-emerald-300 border-emerald-700/60' }
+                      : { label: 'Sukan & Permainan', cls: 'bg-amber-950 text-amber-300 border-amber-700/60' };
+                  return (
+                    <div
+                      key={`${u.category}:${u.unitName}`}
+                      className="bg-slate-900/90 border border-slate-800 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                    >
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className={`text-[9px] font-black uppercase px-2 py-0.5 rounded border ${catBadge.cls}`}>
+                            {catBadge.label}
+                          </span>
+                          <span className="text-xs font-black text-white">{u.unitName}</span>
+                          {u.needsCreateGroup && (
+                            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-indigo-950 text-indigo-300 border border-indigo-700/50">
+                              + Daftar Unit ke {academicYear}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-300 mt-1 space-y-0.5">
+                          <div>
+                            <span className="text-slate-500 font-bold">Ketua: </span>
+                            {u.mergedKetua ? (
+                              <span className="font-bold text-indigo-300">{u.mergedKetua}</span>
+                            ) : (
+                              <span className="italic text-slate-500">Tiada dalam Sesi {cloneSourceYear}</span>
+                            )}
+                          </div>
+                          {u.mergedCoAdvisors.length > 0 && (
+                            <div>
+                              <span className="text-slate-500 font-bold">Penasihat Bersama: </span>
+                              <span className="text-slate-200">{u.mergedCoAdvisors.join(', ')}</span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="shrink-0">
+                        {u.willUpdateCommittee || u.needsCreateGroup ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-950/70 border border-emerald-700/60 text-emerald-300 text-[10px] font-black">
+                            <Check className="w-3 h-3" />
+                            <span>Akan Disalin</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-800 text-slate-400 text-[10px] font-bold">
+                            {u.sourceKetua || u.sourceCoAdvisors.length > 0
+                              ? 'Sudah Sedia Ada'
+                              : 'Tiada Lantikan'}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800 shrink-0">
+              <div className="text-[11px] text-slate-400">
+                Jumlah disalin: <strong className="text-white">{activeClonePlan.totalUnits} unit</strong> ·{' '}
+                <strong className="text-indigo-300">{activeClonePlan.totalUpdatesNeeded} kemas kini</strong>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCloneModal(false)}
+                  disabled={cloningYear}
+                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold rounded-xl cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExecuteCloneFromSourceYear}
+                  disabled={cloningYear || loadingSourceMysg || activeClonePlan.totalUnits === 0}
+                  className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-black rounded-xl cursor-pointer shadow-lg shadow-indigo-600/30"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>
+                    {cloningYear
+                      ? 'Menyalin & Menyegerak...'
+                      : `Salin Semua (${activeClonePlan.totalUnits} Unit) & Segerak MySG`}
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

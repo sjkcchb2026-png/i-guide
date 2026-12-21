@@ -20,6 +20,8 @@
     "express": "^4.21.2",
     "firebase": "^11.4.0",
     "firebase-admin": "^13.1.0",
+    "html-to-image": "^1.11.13",
+    "jszip": "^3.10.2",
     "lucide-react": "^0.475.0",
     "motion": "^12.4.7",
     "react": "^19.0.0",

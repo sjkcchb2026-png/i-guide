@@ -94,9 +94,21 @@ export interface MaklumanOPRPrefill {
 interface Props {
   profile: UserProfile;
   role: 'pentadbir' | 'guru' | 'laporan';
+  academicYear?: string;
   schoolSettings?: SchoolSettings | null;
   prefill?: MaklumanOPRPrefill | null;
   onClearPrefill?: () => void;
+}
+
+function matchesOprYear(recordYear?: string, recordDate?: string, activeYear: string = '2026'): boolean {
+  const yr4 = activeYear.slice(0, 4);
+  if (recordYear) {
+    return recordYear === activeYear || recordYear.startsWith(yr4);
+  }
+  if (recordDate && /^\d{4}/.test(recordDate)) {
+    return recordDate.slice(0, 4) === yr4;
+  }
+  return yr4 === '2026';
 }
 
 const SCOPE_LEVELS: KokoScopeLevel[] = [
@@ -161,6 +173,7 @@ function formatMalayDate(dateStr?: string): string {
 export default function KokoSmartOPRManager({
   profile,
   role,
+  academicYear = '2026',
   schoolSettings,
   prefill,
   onClearPrefill,
@@ -878,6 +891,14 @@ export default function KokoSmartOPRManager({
     [kategoriSumbangan, kategoriSumbanganList, jumlahSumbanganRM, totalPerbelanjaanRM]
   );
 
+  const yearScopedActivities = useMemo(
+    () =>
+      activities.filter((act) =>
+        matchesOprYear(act.academicYear, act.date, academicYear)
+      ),
+    [activities, academicYear]
+  );
+
   // Financial Summary Totals for List View Bar
   const financialTotals = useMemo(() => {
     let lps = 0;
@@ -888,7 +909,7 @@ export default function KokoSmartOPRManager({
     let totalSumbangan = 0;
     let drafCount = 0;
 
-    activities.forEach((act) => {
+    yearScopedActivities.forEach((act) => {
       if (act.status === 'DRAF_PRA_PERTANDINGAN') drafCount++;
       const exp =
         act.jumlahPerbelanjaanRM !== undefined
@@ -936,11 +957,11 @@ export default function KokoSmartOPRManager({
       totalSumbangan,
       drafCount,
     };
-  }, [activities]);
+  }, [yearScopedActivities]);
 
   // Filtered Activities
   const filteredActivities = useMemo(() => {
-    return activities
+    return yearScopedActivities
       .filter((act) => {
         const resolved = autoResolveKokoSKPM({
           category: act.category,
@@ -982,7 +1003,7 @@ export default function KokoSmartOPRManager({
         }
         return b.date.localeCompare(a.date);
       });
-  }, [activities, searchQuery, filterLevel, filterJenis, filterSkpm, filterStatus]);
+  }, [yearScopedActivities, searchQuery, filterLevel, filterJenis, filterSkpm, filterStatus]);
 
   // Open Form for Create
   const handleOpenCreate = () => {
@@ -994,7 +1015,9 @@ export default function KokoSmartOPRManager({
     setJenis('pertandingan');
     setProgramName('');
     setOrganizer(isLegacySchool ? 'PPD Mukah / JPN Sarawak / KPM' : 'PPD / JPN / KPM');
-    setDate(new Date().toISOString().split('T')[0]);
+    const todayIso = new Date().toISOString().split('T')[0];
+    const targetYr4 = academicYear.slice(0, 4);
+    setDate(todayIso.startsWith(targetYr4) ? todayIso : `${targetYr4}-01-15`);
     setEndDate('');
     setMasa('08:00 pagi – 12:30 tengah hari');
     setVenue(`Dewan / Padang ${effectiveSchoolName}`);
@@ -1202,7 +1225,8 @@ export default function KokoSmartOPRManager({
     const selectedStudentNames = selectedStudentsObjs.map((s) => s.name);
 
     const skpm = resolvedSkpmSpec;
-    const yearStr = date ? date.slice(0, 4) : '2026';
+    const yearStr = date ? date.slice(0, 4) : academicYear.slice(0, 4);
+    const resolvedAcademicYear = yearStr === academicYear.slice(0, 4) ? academicYear : yearStr || academicYear;
     const nowIso = new Date().toISOString();
 
     const safeKategoriList =
@@ -1317,7 +1341,7 @@ export default function KokoSmartOPRManager({
       tindakanSusulan,
       images,
       createdBy: profile.name,
-      academicYear: yearStr || '2026',
+      academicYear: resolvedAcademicYear,
       createdAt: nowIso,
       updatedAt: nowIso,
       ...(jenis === 'pertandingan'

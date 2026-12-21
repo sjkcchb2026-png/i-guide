@@ -102,8 +102,10 @@ import {
   FileText,
   History,
   Layers,
-  Key
+  Key,
+  Network
 } from 'lucide-react';
+import { CartaOrganisasiCenter } from '../CartaOrganisasi/CartaOrganisasiCenter';
 
 enum OperationType {
   CREATE = 'create',
@@ -161,13 +163,24 @@ async function parseResponseSafely(res: Response, defaultError: string): Promise
   return { text: cleanText };
 }
 
-type MDSubTab = 'config' | 'academic_years' | 'personnel' | 'mysg_jawatankuasa' | 'classes' | 'subject_allocations' | 'students' | 'import' | 'history' | 'audit';
+import {
+  ModularCard,
+  ModuleBreadcrumbBar,
+} from '../Shell/ModularPortalComponents';
+
+export type MDSubTab = 'config' | 'academic_years' | 'personnel' | 'mysg_jawatankuasa' | 'carta_organisasi' | 'classes' | 'subject_allocations' | 'students' | 'import' | 'history' | 'audit';
 
 interface MasterDataDashboardProps {
   schoolCode?: string;
   schoolSettings?: SchoolSettings | null;
   currentUser?: UserProfile | null;
   onUpdateSchoolSettings?: (updated: SchoolSettings) => void;
+  modularMode?: boolean;
+  initialSubTab?: MDSubTab;
+  jumpToken?: number;
+  onBackToMainDashboard?: () => void;
+  parentModuleLabel?: string;
+  onBackToParentModule?: () => void;
 }
 
 export default function MasterDataDashboard({
@@ -175,6 +188,12 @@ export default function MasterDataDashboard({
   schoolSettings,
   currentUser,
   onUpdateSchoolSettings,
+  modularMode = false,
+  initialSubTab,
+  jumpToken = 0,
+  onBackToMainDashboard,
+  parentModuleLabel,
+  onBackToParentModule,
 }: MasterDataDashboardProps = {}) {
   const tenant = useSchoolTenant();
   const activeSchoolCode = normalizeActiveSchoolCode(propSchoolCode || schoolSettings?.schoolCode || tenant.schoolCode);
@@ -188,8 +207,20 @@ export default function MasterDataDashboard({
       roleUpper === 'SYSTEM_ADMIN' ||
       currentUser?.category === 'PRINCIPAL') &&
     roleUpper !== 'INSPECTOR';
-  const [activeSubTab, setActiveSubTab] = useState<MDSubTab>('config');
+  const [activeSubTab, setActiveSubTab] = useState<MDSubTab>(initialSubTab || 'config');
+  const [showSubHub, setShowSubHub] = useState<boolean>(
+    Boolean(modularMode && !initialSubTab)
+  );
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (initialSubTab) {
+      setActiveSubTab(initialSubTab);
+      setShowSubHub(false);
+    } else if (modularMode && jumpToken > 0) {
+      setShowSubHub(true);
+    }
+  }, [initialSubTab, jumpToken, modularMode]);
 
   // Core Data States
   const [schoolConfig, setSchoolConfig] = useState<SchoolConfig | null>(null);
@@ -430,11 +461,13 @@ export default function MasterDataDashboard({
       const aySlug = (ay || '2026').replace(/\//g, '-');
       const mysgPrimaryId = `${resolvedSchoolCode}_${aySlug}`;
       const catalogDocId = `mysg_catalog_${resolvedSchoolCode}_${aySlug}`;
+      const directGovDocId = `mysg_jawatankuasa_${aySlug}`;
       const govDocId = scopedDocId(resolvedSchoolCode, `mysg_jawatankuasa_${aySlug}`);
 
-      const [primarySnap, configSnap, govSnap] = await Promise.all([
+      const [primarySnap, configSnap, directGovSnap, govSnap] = await Promise.all([
         getDoc(doc(db, 'mysg_catalog', mysgPrimaryId)).catch(() => null),
         getDoc(doc(db, 'school_config', catalogDocId)).catch(() => null),
+        getDoc(doc(db, 'school_governance', directGovDocId)).catch(() => null),
         getDoc(doc(db, 'school_governance', govDocId)).catch(() => null),
       ]);
 
@@ -442,6 +475,8 @@ export default function MasterDataDashboard({
         setMysgItems(mergeMySGCatalogWithSaved(primarySnap.data().items as MySGJawatankuasaItem[]));
       } else if (configSnap?.exists() && Array.isArray(configSnap.data()?.items) && configSnap.data().items.length > 0) {
         setMysgItems(mergeMySGCatalogWithSaved(configSnap.data().items as MySGJawatankuasaItem[]));
+      } else if (directGovSnap?.exists() && Array.isArray(directGovSnap.data()?.items) && directGovSnap.data().items.length > 0) {
+        setMysgItems(mergeMySGCatalogWithSaved(directGovSnap.data().items as MySGJawatankuasaItem[]));
       } else if (govSnap?.exists() && Array.isArray(govSnap.data()?.items) && govSnap.data().items.length > 0) {
         setMysgItems(mergeMySGCatalogWithSaved(govSnap.data().items as MySGJawatankuasaItem[]));
       } else {
@@ -2605,23 +2640,208 @@ export default function MasterDataDashboard({
           </div>
         </div>
 
-        {/* Horizontal Navigation Sub-Tabs */}
-        <div className="flex flex-wrap gap-2 mt-6 border-t border-slate-100 pt-4">
-          <SubTabBtn active={activeSubTab === 'config'} onClick={() => setActiveSubTab('config')} icon={<Settings size={16} />} label="Profil Sekolah" />
-          <SubTabBtn active={activeSubTab === 'academic_years'} onClick={() => setActiveSubTab('academic_years')} icon={<Calendar size={16} />} label="Sesi Akademik" />
-          <SubTabBtn active={activeSubTab === 'personnel'} onClick={() => setActiveSubTab('personnel')} icon={<UserSquare size={16} />} label="Profil Guru & Portfolio" />
-          <SubTabBtn active={activeSubTab === 'mysg_jawatankuasa'} onClick={() => setActiveSubTab('mysg_jawatankuasa')} icon={<Layers size={16} />} label="Jawatankuasa & Beban MySG" />
-          <SubTabBtn active={activeSubTab === 'classes'} onClick={() => setActiveSubTab('classes')} icon={<Building2 size={16} />} label="Kelas & Guru Kelas" />
-          <SubTabBtn active={activeSubTab === 'subject_allocations'} onClick={() => setActiveSubTab('subject_allocations')} icon={<BookOpen size={16} />} label="Agihan Mengajar (Jadual)" />
-          <SubTabBtn active={activeSubTab === 'students'} onClick={() => setActiveSubTab('students')} icon={<Users2 size={16} />} label="Profil Murid & Promosi" />
-          <SubTabBtn active={activeSubTab === 'import'} onClick={() => setActiveSubTab('import')} icon={<UploadCloud size={16} />} label="Import Pintar (IDS)" />
-          <SubTabBtn active={activeSubTab === 'history'} onClick={() => setActiveSubTab('history')} icon={<FolderOpen size={16} />} label="Sejarah Import & Rollback" />
-          <SubTabBtn active={activeSubTab === 'audit'} onClick={() => setActiveSubTab('audit')} icon={<ShieldCheck size={16} />} label="Log Audit SSOT" />
-        </div>
+        {/* Horizontal Navigation Sub-Tabs (Legacy mode only) */}
+        {!modularMode && (
+          <div className="flex flex-wrap gap-2 mt-6 border-t border-slate-100 pt-4">
+            <SubTabBtn active={activeSubTab === 'config'} onClick={() => setActiveSubTab('config')} icon={<Settings size={16} />} label="Profil Sekolah" />
+            <SubTabBtn active={activeSubTab === 'academic_years'} onClick={() => setActiveSubTab('academic_years')} icon={<Calendar size={16} />} label="Sesi Akademik" />
+            <SubTabBtn active={activeSubTab === 'personnel'} onClick={() => setActiveSubTab('personnel')} icon={<UserSquare size={16} />} label="Profil Guru & Portfolio" />
+            <SubTabBtn active={activeSubTab === 'mysg_jawatankuasa'} onClick={() => setActiveSubTab('mysg_jawatankuasa')} icon={<Layers size={16} />} label="Jawatankuasa & Beban MySG" />
+            <SubTabBtn active={activeSubTab === 'carta_organisasi'} onClick={() => setActiveSubTab('carta_organisasi')} icon={<Network size={16} />} label="Carta Organisasi" />
+            <SubTabBtn active={activeSubTab === 'classes'} onClick={() => setActiveSubTab('classes')} icon={<Building2 size={16} />} label="Kelas & Guru Kelas" />
+            <SubTabBtn active={activeSubTab === 'subject_allocations'} onClick={() => setActiveSubTab('subject_allocations')} icon={<BookOpen size={16} />} label="Agihan Mengajar (Jadual)" />
+            <SubTabBtn active={activeSubTab === 'students'} onClick={() => setActiveSubTab('students')} icon={<Users2 size={16} />} label="Profil Murid & Promosi" />
+            <SubTabBtn active={activeSubTab === 'import'} onClick={() => setActiveSubTab('import')} icon={<UploadCloud size={16} />} label="Import Pintar (IDS)" />
+            <SubTabBtn active={activeSubTab === 'history'} onClick={() => setActiveSubTab('history')} icon={<FolderOpen size={16} />} label="Sejarah Import & Rollback" />
+            <SubTabBtn active={activeSubTab === 'audit'} onClick={() => setActiveSubTab('audit')} icon={<ShieldCheck size={16} />} label="Log Audit SSOT" />
+          </div>
+        )}
       </div>
 
-      <div className="p-8">
+      <div className="p-6 sm:p-8 space-y-6">
+        {modularMode && onBackToMainDashboard && (
+          <ModuleBreadcrumbBar
+            lightSurface
+            parentLabel={showSubHub ? parentModuleLabel : 'Master Data'}
+            currentLabel={
+              showSubHub
+                ? 'Pusat Master Data (SSOT)'
+                : ({
+                    config: 'Profil Sekolah',
+                    academic_years: 'Sesi Akademik',
+                    personnel: 'Profil Guru & Portfolio',
+                    mysg_jawatankuasa: 'Jawatankuasa & Beban MySG',
+                    carta_organisasi: 'Carta Organisasi',
+                    classes: 'Kelas & Guru Kelas',
+                    subject_allocations: 'Agihan Mengajar (Jadual)',
+                    students: 'Profil Murid & Promosi',
+                    import: 'Import Pintar (IDS)',
+                    history: 'Sejarah Import & Rollback',
+                    audit: 'Log Audit SSOT',
+                  }[activeSubTab] || 'Master Data')
+            }
+            onBackToHome={onBackToMainDashboard}
+            onBackToParent={showSubHub ? onBackToParentModule : () => setShowSubHub(true)}
+          />
+        )}
 
+        {modularMode && showSubHub ? (
+          <div className="space-y-8">
+            {[
+              {
+                heading: '1. Identiti & Sesi Sekolah',
+                subtitle: 'Konfigurasi asas profil sekolah, pas pelawat & tahun persekolahan.',
+                cards: [
+                  {
+                    id: 'config' as MDSubTab,
+                    title: 'Profil & Identiti Sekolah',
+                    description: 'Tetapan nama, kod sekolah, slogan, logo, pentadbir & Pas Pelawat.',
+                    icon: Settings,
+                    iconBoxClass: 'bg-blue-50 border-blue-200 text-blue-600',
+                    accentTextClass: 'text-blue-600',
+                    kickerText: activeSchoolCode,
+                  },
+                  {
+                    id: 'academic_years' as MDSubTab,
+                    title: 'Sesi Akademik Sekolah',
+                    description: 'Pengurusan tahun aktif, sesi sejarah dan mod perancangan tahun baharu.',
+                    icon: Calendar,
+                    iconBoxClass: 'bg-amber-50 border-amber-200 text-amber-600',
+                    accentTextClass: 'text-amber-600',
+                    kickerText: `Sesi ${selectedAcademicYear}`,
+                  },
+                ],
+              },
+              {
+                heading: '2. Personel, Jawatankuasa MySG & Carta',
+                subtitle: 'Pengurusan tenaga pengajar, AKP, beban tugas MySG & organisasi rasmi.',
+                cards: [
+                  {
+                    id: 'personnel' as MDSubTab,
+                    title: 'Profil Guru & Portfolio',
+                    description: 'Senarai staf Guru & AKP, jawatan hakiki, e-mel serta portfolio sekolah.',
+                    icon: UserSquare,
+                    iconBoxClass: 'bg-emerald-50 border-emerald-200 text-emerald-600',
+                    accentTextClass: 'text-emerald-600',
+                    kickerText: `${personnel.length} Staf`,
+                  },
+                  {
+                    id: 'mysg_jawatankuasa' as MDSubTab,
+                    title: 'Jawatankuasa & Beban MySG',
+                    description: 'Penyelarasan 79 jawatankuasa MySG, Ketua Panitia dan agihan beban guru.',
+                    icon: Layers,
+                    iconBoxClass: 'bg-indigo-50 border-indigo-200 text-indigo-600',
+                    accentTextClass: 'text-indigo-600',
+                    kickerText: `${mysgItems.length} Portfolio`,
+                  },
+                  {
+                    id: 'carta_organisasi' as MDSubTab,
+                    title: 'Carta Organisasi Sekolah',
+                    description: 'Semakan terus 5 carta organisasi rasmi segerak bersama data MySG.',
+                    icon: Network,
+                    iconBoxClass: 'bg-sky-50 border-sky-200 text-sky-600',
+                    accentTextClass: 'text-sky-600',
+                    kickerText: '5 Carta',
+                  },
+                ],
+              },
+              {
+                heading: '3. Kelas, Agihan Mengajar & Murid',
+                subtitle: 'Struktur kelas Tahun 1–6 & Prasekolah, agihan waktu jadual dan data murid.',
+                cards: [
+                  {
+                    id: 'classes' as MDSubTab,
+                    title: 'Kelas & Guru Kelas',
+                    description: 'Penetapan senarai kelas aktif serta lantikan Guru Kelas mengikut sesi.',
+                    icon: Building2,
+                    iconBoxClass: 'bg-cyan-50 border-cyan-200 text-cyan-600',
+                    accentTextClass: 'text-cyan-600',
+                    kickerText: `${classes.length} Kelas`,
+                  },
+                  {
+                    id: 'subject_allocations' as MDSubTab,
+                    title: 'Agihan Mengajar (Jadual)',
+                    description: 'Pemetaan guru mata pelajaran dan bilangan waktu mengajar mingguan.',
+                    icon: BookOpen,
+                    iconBoxClass: 'bg-blue-50 border-blue-200 text-blue-600',
+                    accentTextClass: 'text-blue-600',
+                    kickerText: `${allocations.length} Agihan`,
+                  },
+                  {
+                    id: 'students' as MDSubTab,
+                    title: 'Profil Murid & Promosi',
+                    description: 'Senarai murid aktif APDM, kemaskini kelas dan promosi tahunan murid.',
+                    icon: Users2,
+                    iconBoxClass: 'bg-purple-50 border-purple-200 text-purple-600',
+                    accentTextClass: 'text-purple-600',
+                    kickerText: `${activeEnrollments.length} Murid`,
+                  },
+                ],
+              },
+              {
+                heading: '4. Import Pintar, Sejarah & Audit',
+                subtitle: 'Import berpusat Google Sheets / APDM serta jejak keselamatan rekod.',
+                cards: [
+                  {
+                    id: 'import' as MDSubTab,
+                    title: 'Import Pintar (IDS)',
+                    description: 'Muat naik Google Sheets guru dan fail Excel/CSV APDM murid secara automatik.',
+                    icon: UploadCloud,
+                    iconBoxClass: 'bg-teal-50 border-teal-200 text-teal-600',
+                    accentTextClass: 'text-teal-600',
+                    kickerText: 'Sheets / XLSX',
+                  },
+                  {
+                    id: 'history' as MDSubTab,
+                    title: 'Sejarah Import & Rollback',
+                    description: 'Semak sesi import terdahulu dan kembalikan rekod asal jika perlu.',
+                    icon: FolderOpen,
+                    iconBoxClass: 'bg-amber-50 border-amber-200 text-amber-600',
+                    accentTextClass: 'text-amber-600',
+                    kickerText: `${importSessions.length} Sesi`,
+                  },
+                  {
+                    id: 'audit' as MDSubTab,
+                    title: 'Log Audit SSOT',
+                    description: 'Pemantauan telus setiap perubahan konfigurasi, lantikan dan data induk.',
+                    icon: ShieldCheck,
+                    iconBoxClass: 'bg-slate-100 border-slate-200 text-slate-700',
+                    accentTextClass: 'text-slate-700',
+                    kickerText: `${auditTrail.length} Log`,
+                  },
+                ],
+              },
+            ].map((group) => (
+              <div key={group.heading} className="space-y-3">
+                <div>
+                  <h3 className="text-sm font-black uppercase tracking-wide text-slate-800">
+                    {group.heading}
+                  </h3>
+                  <p className="text-xs text-slate-500">{group.subtitle}</p>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {group.cards.map((card) => (
+                    <ModularCard
+                      key={card.id}
+                      lightSurface
+                      title={card.title}
+                      description={card.description}
+                      icon={card.icon}
+                      iconBoxClass={card.iconBoxClass}
+                      accentTextClass={card.accentTextClass}
+                      kickerText={card.kickerText}
+                      onClick={() => {
+                        setActiveSubTab(card.id);
+                        setShowSubHub(false);
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+        <>
         {loading && (
           <div className="flex items-center justify-center py-20 bg-white rounded-3xl border border-slate-100 shadow-sm mb-6">
             <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
@@ -3287,6 +3507,28 @@ export default function MasterDataDashboard({
                   await fetchPersonnel();
                 }}
                 logAuditTrail={logAuditTrail}
+              />
+            )}
+
+            {/* ======================================================== */}
+            {/* SUB-TAB 3C: CARTA ORGANISASI SEKOLAH (5 PAPARAN DINAMIK) */}
+            {/* ======================================================== */}
+            {activeSubTab === 'carta_organisasi' && (
+              <CartaOrganisasiCenter
+                schoolCode={activeSchoolCode}
+                schoolName={displaySchoolName}
+                schoolLogo={
+                  schoolConfig?.schoolLogo ||
+                  schoolSettings?.schoolLogo ||
+                  schoolSettings?.logoUrl ||
+                  ''
+                }
+                academicYear={selectedAcademicYear}
+                availableYears={academicYears.map((y) => y.year)}
+                onAcademicYearChange={setSelectedAcademicYear}
+                personnel={personnel}
+                mysgItems={mysgItems}
+                classes={classes}
               />
             )}
 
@@ -4867,6 +5109,8 @@ export default function MasterDataDashboard({
               </div>
             )}
           </div>
+        )}
+        </>
         )}
       </div>
 

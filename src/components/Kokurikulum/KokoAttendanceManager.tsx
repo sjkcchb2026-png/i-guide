@@ -12,10 +12,12 @@ import { Student, UserProfile } from '../../types';
 import { KokoGroup, KokoMembership, KokoAttendanceSession } from '../../types/kokurikulum';
 import { useSchoolTenant } from '../../contexts/SchoolTenantContext';
 import { belongsToSchool } from '../../utils/schoolTenant';
+import { filterKokoGroupsForYear } from '../../utils/kokoMysgSync';
 
 interface Props {
   profile: UserProfile;
   role: 'pentadbir' | 'guru' | 'laporan';
+  academicYear?: string;
   onNavigateToReport?: (prefill: {
     groupId: string;
     groupName: string;
@@ -29,7 +31,18 @@ interface Props {
   }) => void;
 }
 
-export default function KokoAttendanceManager({ profile, role, onNavigateToReport }: Props) {
+function matchesAttendanceYear(recordYear?: string, recordDate?: string, activeYear: string = '2026'): boolean {
+  const yr4 = activeYear.slice(0, 4);
+  if (recordYear) {
+    return recordYear === activeYear || recordYear.startsWith(yr4);
+  }
+  if (recordDate && /^\d{4}/.test(recordDate)) {
+    return recordDate.slice(0, 4) === yr4;
+  }
+  return yr4 === '2026';
+}
+
+export default function KokoAttendanceManager({ profile, role, academicYear = '2026', onNavigateToReport }: Props) {
   const { schoolCode: activeSchoolCode } = useSchoolTenant();
   const [loading, setLoading] = useState(true);
   const [selectedCategory, setSelectedCategory] = useState<'uniform' | 'club' | 'sport'>('uniform');
@@ -96,8 +109,10 @@ export default function KokoAttendanceManager({ profile, role, onNavigateToRepor
   }, [activeSchoolCode]);
 
   const categoryGroups = useMemo(() => {
-    return groups.filter(g => g.category === selectedCategory);
-  }, [groups, selectedCategory]);
+    return filterKokoGroupsForYear(groups, academicYear).filter(
+      (g) => g.category === selectedCategory
+    );
+  }, [groups, academicYear, selectedCategory]);
 
   useEffect(() => {
     if (categoryGroups.length > 0) {
@@ -141,19 +156,23 @@ export default function KokoAttendanceManager({ profile, role, onNavigateToRepor
     }).sort((a, b) => a.name.localeCompare(b.name));
   }, [memberships, currentGroup, students]);
 
-  // Attendance sessions for current group, sorted by meeting number or date
+  // Attendance sessions for current group & academic year, sorted by meeting number or date
   const currentGroupSessions = useMemo(() => {
     if (!currentGroup) return [];
     const idKey = currentGroup.id || currentGroup.name;
     return sessions
-      .filter(s => s.groupId === idKey || s.groupId === currentGroup.name)
+      .filter(
+        (s) =>
+          (s.groupId === idKey || s.groupId === currentGroup.name) &&
+          matchesAttendanceYear(s.academicYear, s.date, academicYear)
+      )
       .sort((a, b) => {
         const numA = a.meetingNumber || 0;
         const numB = b.meetingNumber || 0;
         if (numA !== numB) return numA - numB;
         return a.date.localeCompare(b.date);
       });
-  }, [sessions, currentGroup]);
+  }, [sessions, currentGroup, academicYear]);
 
   // Next meeting number suggestion
   useEffect(() => {
@@ -182,7 +201,7 @@ export default function KokoAttendanceManager({ profile, role, onNavigateToRepor
         category: currentGroup.category,
         date: newSessionDate,
         meetingNumber: Number(newMeetingNumber),
-        academicYear: '2026',
+        academicYear,
         attendance: defaultAttendance,
         schoolCode: activeSchoolCode,
         createdBy: profile.name,
@@ -196,7 +215,7 @@ export default function KokoAttendanceManager({ profile, role, onNavigateToRepor
         category: currentGroup.category,
         date: newSessionDate,
         meetingNumber: Number(newMeetingNumber),
-        academicYear: '2026',
+        academicYear,
         attendance: defaultAttendance
       });
     } catch (err) {
@@ -311,7 +330,7 @@ export default function KokoAttendanceManager({ profile, role, onNavigateToRepor
                 Kehadiran Kokurikulum (12 Perjumpaan KPM)
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Perekodan kehadiran mingguan dan penghubung automatik ke Laporan Perjumpaan
+                Sesi Persekolahan {academicYear} &bull; Perekodan kehadiran mingguan dan penghubung automatik ke Laporan Perjumpaan
               </p>
             </div>
           </div>

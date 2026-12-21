@@ -5567,18 +5567,35 @@ ${JSON.stringify(
 
   const httpServer = http.createServer(app);
 
-  // Mount Vite middleware for SPA in development
+  // Mount Vite middleware for SPA in development without blocking initial port 3000 bind
   if (process.env.NODE_ENV !== 'production') {
     const hmrDisabled = process.env.DISABLE_HMR === 'true';
-    const vite = await createViteServer({
+    let resolvedViteMiddlewares: any = null;
+    const viteReadyPromise = createViteServer({
       server: {
         middlewareMode: true,
         hmr: hmrDisabled ? false : { server: httpServer },
         ...(hmrDisabled ? { ws: false as const, watch: null } : {}),
       },
       appType: 'spa',
+    }).then((vite) => {
+      resolvedViteMiddlewares = vite.middlewares;
+      return vite.middlewares;
     });
-    app.use(vite.middlewares);
+
+    viteReadyPromise.catch((err) => {
+      console.error('Failed to initialize Vite dev middleware:', err);
+      process.exit(1);
+    });
+
+    app.use((req, res, next) => {
+      if (resolvedViteMiddlewares) {
+        return resolvedViteMiddlewares(req, res, next);
+      }
+      viteReadyPromise
+        .then((middlewares) => middlewares(req, res, next))
+        .catch(next);
+    });
   } else {
     app.use(express.static('dist'));
     app.get('*', (req, res) => {
