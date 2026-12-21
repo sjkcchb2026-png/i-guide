@@ -5,6 +5,7 @@ import {
   ScheduleGrid,
   TimetableCell,
   getGradeDaySlots,
+  normalizeTasmikTimeForDisplay,
 } from '../components/Timetable/types';
 
 export interface TeacherDirectoryEntry {
@@ -29,6 +30,7 @@ export interface OptionAColumnDef {
   isRecess: boolean;
   isMorningFixed?: boolean;
   isPKARColumn?: boolean;
+  isTasmikColumn?: boolean;
 }
 
 export const OPTION_A_COLUMNS: OptionAColumnDef[] = [
@@ -163,6 +165,17 @@ export const OPTION_A_COLUMNS: OptionAColumnDef[] = [
     displayTime: '12:45 - 13:15',
     isPreRecess: false,
     isRecess: false,
+  },
+  {
+    colIndex: 13,
+    slotId: 'TASMIK',
+    headerLabel: 'TASMIK',
+    periodLabel: 'TAS',
+    t2To6Time: '14:30-15:30',
+    displayTime: 'Isn-Sel 14:30-15:30\nRab-Kha 14:15-15:15',
+    isPreRecess: false,
+    isRecess: false,
+    isTasmikColumn: true,
   },
 ];
 
@@ -941,7 +954,7 @@ export function buildTeacherOptionAMatrix(
         // Handle Tasmik (Mon–Tue 14:30–15:30, Wed–Thu 14:15–15:15 post-school slot = 60 mins / 2 waktu by default)
         if (gs.slotId === 'TASMIK' || subjCode === 'TASMIK') {
           const tasmikLen = resolveEffectiveTasmikLength(cell, gs);
-          const slotTime = cell.customTime || `${gs.startTime}-${gs.endTime}`;
+          const slotTime = normalizeTasmikTimeForDisplay(cell.customTime, day);
           const tasmikKey = `${day}_${gs.startMinutes}_${subjCode}`;
           if (!extraTasmikRecordedToday.has(tasmikKey)) {
             extraTasmikRecordedToday.add(tasmikKey);
@@ -956,18 +969,28 @@ export function buildTeacherOptionAMatrix(
             periodLength: tasmikLen,
           });
 
-          const matchedCol = OPTION_A_COLUMNS.find(
-            (c) => !c.isRecess && c.t2To6Time === `${gs.startTime}-${gs.endTime}`
-          );
-          if (matchedCol && !grid[day][matchedCol.slotId]) {
-            grid[day][matchedCol.slotId] = {
+          const existingTasmik = grid[day]['TASMIK'];
+          if (!existingTasmik) {
+            grid[day]['TASMIK'] = {
               grade,
+              gradeLabel: `T.${grade}`,
               subjectCode: 'TASMIK',
               subjectName: 'PROGRAM TASMIK',
               time: slotTime,
               periodLength: tasmikLen,
               isTasmik: true,
             };
+          } else {
+            const labels = new Set(
+              String(existingTasmik.gradeLabel || `T.${existingTasmik.grade}`)
+                .split(',')
+                .map((s) => s.trim())
+                .filter(Boolean)
+            );
+            labels.add(`T.${grade}`);
+            existingTasmik.gradeLabel = Array.from(labels).sort().join(', ');
+            if (!existingTasmik.time) existingTasmik.time = slotTime;
+            existingTasmik.periodLength = Math.max(existingTasmik.periodLength || 0, tasmikLen);
           }
           return;
         }

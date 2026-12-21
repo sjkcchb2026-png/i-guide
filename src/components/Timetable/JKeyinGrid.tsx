@@ -13,6 +13,7 @@ import {
   getTasmikTimeLabelForDay,
   getTasmikTimePresetsForDay,
   getTasmikDurationInfo,
+  normalizeTasmikTimeForDisplay,
 } from './types';
 import { SubjectAllocationRow } from './SchoolTimetableMatrix';
 import {
@@ -457,7 +458,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
             : '')
       );
       setEditTeacherCode(getCanonicalCellDisplayTeacherCode(current));
-      setEditCustomTime(current?.customTime || getTasmikDefaultTimeForDay(day));
+      setEditCustomTime(normalizeTasmikTimeForDisplay(current?.customTime, day));
       setEditMembacaTeachers(['', '', '']);
     }
   };
@@ -2083,7 +2084,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                                         )}
                                         {(targetSlotId === 'TASMIK' || cell.subjectCode?.toUpperCase() === 'TASMIK') && cell.teacherCode?.trim() && (
                                           <div className="text-[8px] font-bold text-emerald-300 leading-tight">
-                                            {cell.customTime || getTasmikDefaultTimeForDay(day)} ({getTasmikDurationInfo(cell.customTime, day).label})
+                                            {normalizeTasmikTimeForDisplay(cell.customTime, day)} ({getTasmikDurationInfo(cell.customTime, day).label})
                                           </div>
                                         )}
                                       </div>
@@ -2390,7 +2391,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                                   )}
                                   {(slot.slotId === 'TASMIK' || cell.subjectCode?.toUpperCase() === 'TASMIK') && cell.teacherCode?.trim() && (
                                     <div className="text-[8px] font-bold text-emerald-300 leading-tight">
-                                      {cell.customTime || getTasmikDefaultTimeForDay(day)} ({getTasmikDurationInfo(cell.customTime, day).label})
+                                      {normalizeTasmikTimeForDisplay(cell.customTime, day)} ({getTasmikDurationInfo(cell.customTime, day).label})
                                     </div>
                                   )}
                                 </div>

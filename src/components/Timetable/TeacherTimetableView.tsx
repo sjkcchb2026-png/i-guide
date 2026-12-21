@@ -242,7 +242,9 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
               <th className="py-1.5 px-1 w-20 font-black text-black text-[10px] uppercase">
                 HARI / WAKTU
               </th>
-              {OPTION_A_COLUMNS.map((col) => {
+              {OPTION_A_COLUMNS.filter(
+                (col) => !col.isTasmikColumn || (bundle.tasmikSessions?.length || 0) > 0
+              ).map((col) => {
                 if (col.isRecess) {
                   return (
                     <th
@@ -259,12 +261,18 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
                 return (
                   <th
                     key={col.slotId}
-                    className="py-1 px-0.5 align-middle"
-                    style={col.isMorningFixed ? { backgroundColor: '#E0E7FF' } : undefined}
+                    className={`py-1 px-0.5 align-middle ${col.isTasmikColumn ? 'w-24' : ''}`}
+                    style={
+                      col.isMorningFixed
+                        ? { backgroundColor: '#E0E7FF' }
+                        : col.isTasmikColumn
+                        ? { backgroundColor: '#DCFCE7' }
+                        : undefined
+                    }
                   >
                     <div className="leading-tight space-y-0.5 text-black">
                       <div className="font-black text-[9px]">{col.headerLabel}</div>
-                      <div className="font-bold text-[8px]">{col.displayTime}</div>
+                      <div className="font-bold text-[7.5px] whitespace-pre-line">{col.displayTime}</div>
                     </div>
                   </th>
                 );
@@ -282,7 +290,9 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
                   {day}
                 </td>
 
-                {OPTION_A_COLUMNS.map((col) => {
+                {OPTION_A_COLUMNS.filter(
+                  (col) => !col.isTasmikColumn || (bundle.tasmikSessions?.length || 0) > 0
+                ).map((col) => {
                   if (col.isRecess) {
                     return (
                       <td
@@ -296,7 +306,7 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
                   }
 
                   const isOffHours =
-                    day === 'JUMAAT' && ['W9', 'W10', 'W11'].includes(col.slotId);
+                    day === 'JUMAAT' && ['W9', 'W10', 'W11', 'TASMIK'].includes(col.slotId);
 
                   const entry = bundle.grid[day]?.[col.slotId];
 
@@ -360,6 +370,27 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
                           {entry.periodLength && entry.periodLength < 1
                             ? '09:30-09:45 (PKAR · 0.5 Waktu)'
                             : '09:15-09:45 (Klinik + PKAR · 1 Waktu)'}
+                        </div>
+                      </td>
+                    );
+                  }
+
+                  // TASMIK Post-school Session -> Soft Green (#DCFCE7)
+                  if (entry.isTasmik) {
+                    return (
+                      <td
+                        key={col.slotId}
+                        className="p-0.5 align-middle"
+                        style={{ backgroundColor: '#DCFCE7' }}
+                      >
+                        <div className="font-black text-[10px] text-emerald-950 leading-tight">
+                          TASMIK
+                        </div>
+                        <div className="font-bold text-[8.5px] text-black leading-tight mt-0.5">
+                          {entry.gradeLabel || `T.${entry.grade}`}
+                        </div>
+                        <div className="text-[7px] font-bold text-emerald-800 leading-tight mt-0.5">
+                          {entry.time} ({entry.periodLength}w)
                         </div>
                       </td>
                     );

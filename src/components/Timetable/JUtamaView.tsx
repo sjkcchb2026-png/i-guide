@@ -3,6 +3,7 @@ import {
   DAYS_OF_WEEK,
   ScheduleGrid,
   getTasmikDefaultTimeForDay,
+  normalizeTasmikTimeForDisplay,
 } from './types';
 import { SubjectAllocationRow } from './SchoolTimetableMatrix';
 import {
@@ -337,7 +338,7 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
                                     </div>
                                     {targetSlotId === 'TASMIK' && (
                                       <div className="text-[7px] font-bold text-emerald-700 leading-tight">
-                                        {cell.customTime || getTasmikDefaultTimeForDay(day)}
+                                        {normalizeTasmikTimeForDisplay(cell.customTime, day) || getTasmikDefaultTimeForDay(day)}
                                       </div>
                                     )}
                                     {cell.subjectCode !== 'PN' && (() => {

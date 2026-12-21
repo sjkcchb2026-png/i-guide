@@ -235,12 +235,20 @@ export function getTasmikTimePresetsForDay(day?: DayOfWeek | string) {
   return isTasmikWedThu(day) ? TASMIK_WED_THU_TIME_PRESETS : TASMIK_TIME_PRESETS;
 }
 
+export function normalizeTasmikTimeForDisplay(customTime?: string, day?: DayOfWeek | string): string {
+  const raw = (customTime || '').trim();
+  if (!raw || raw === '14:00-15:00' || raw === '14:00 - 15:00') {
+    return getTasmikDefaultTimeForDay(day);
+  }
+  return raw;
+}
+
 export function getTasmikDurationInfo(customTime?: string, day?: DayOfWeek | string): {
   minutes: number;
   periodLength: number;
   label: string;
 } {
-  const raw = (customTime || getTasmikDefaultTimeForDay(day)).trim();
+  const raw = normalizeTasmikTimeForDisplay(customTime, day);
   const m = raw.match(/^(\d{1,2}):(\d{2})\s*[-–]\s*(\d{1,2}):(\d{2})$/);
   if (m) {
     const startM = Number(m[1]) * 60 + Number(m[2]);

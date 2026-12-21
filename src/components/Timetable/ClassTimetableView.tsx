@@ -5,6 +5,7 @@ import {
   getGradeDaySlots,
   getTasmikDefaultTimeForDay,
   getTasmikDurationInfo,
+  normalizeTasmikTimeForDisplay,
 } from './types';
 import { SubjectAllocationRow } from './SchoolTimetableMatrix';
 import {
@@ -167,8 +168,10 @@ export const LampiranAPrintableSheet: React.FC<LampiranAPrintableSheetProps> = (
                     style={s.isRecess ? { backgroundColor: '#B8CCE4' } : undefined}
                   >
                     <div className="text-[9px] font-black">{headerLabel}</div>
-                    <div className="text-[8px] font-bold leading-tight">
-                      {s.startTime}-{s.endTime}
+                    <div className="text-[7.5px] font-bold leading-tight whitespace-pre-line">
+                      {s.slotId === 'TASMIK'
+                        ? 'Isn-Sel 14:30-15:30\nRab-Kha 14:15-15:15'
+                        : `${s.startTime}-${s.endTime}`}
                     </div>
                   </th>
                 );
@@ -191,7 +194,9 @@ export const LampiranAPrintableSheet: React.FC<LampiranAPrintableSheetProps> = (
                     // Align all post-recess columns (>= 10:15 / 615 min) strictly by exact clock interval
                     // so TASMIK lands seamlessly right after the final academic period across JT1-JT6
                     const slot =
-                      headerSlot.startMinutes >= 615
+                      headerSlot.slotId === 'TASMIK'
+                        ? daySlots.find((s) => s.slotId === 'TASMIK')
+                        : headerSlot.startMinutes >= 615
                         ? daySlots.find(
                             (s) =>
                               !s.isRecess &&
@@ -282,7 +287,7 @@ export const LampiranAPrintableSheet: React.FC<LampiranAPrintableSheetProps> = (
                                 </div>
                                 {(slot.slotId === 'TASMIK' || cell.subjectCode?.toUpperCase() === 'TASMIK') && (
                                   <div className="text-[7px] font-bold text-emerald-700 leading-tight">
-                                    {cell.customTime || getTasmikDefaultTimeForDay(day)} ({getTasmikDurationInfo(cell.customTime, day).label})
+                                    {normalizeTasmikTimeForDisplay(cell.customTime, day) || getTasmikDefaultTimeForDay(day)} ({getTasmikDurationInfo(cell.customTime, day).label})
                                   </div>
                                 )}
                                 {cell.subjectCode !== 'PN' && (() => {

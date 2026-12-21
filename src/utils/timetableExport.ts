@@ -7,6 +7,7 @@ import {
   getGradeDaySlots,
   getTasmikDefaultTimeForDay,
   getTasmikTimeLabelForDay,
+  normalizeTasmikTimeForDisplay,
 } from '../components/Timetable/types';
 import {
   OPTION_A_COLUMNS,
@@ -368,8 +369,18 @@ export function buildLampiranBTeacherSheet(
   } = params;
 
   const guruPemulihanCode = getDesignatedPemulihanTeacherCode(teacherMapping.list);
-  const bundle = buildTeacherOptionAMatrix(schedule, teacher.code, academicYear, guruPemulihanCode);
-  const totalCols = 14; // Day col + 13 Option A columns (MEMBACA + W1..W5 + REHAT + W6..W11)
+  const bundle = buildTeacherOptionAMatrix(
+    schedule,
+    teacher.code,
+    academicYear,
+    guruPemulihanCode,
+    teacher
+  );
+  const showTasmikCol = (bundle.tasmikSessions?.length || 0) > 0;
+  const activeOptionACols = OPTION_A_COLUMNS.filter(
+    (col) => !col.isTasmikColumn || showTasmikCol
+  );
+  const totalCols = 1 + activeOptionACols.length; // Day col + Option A columns (+ TASMIK if applicable)
 
   ws.columns = [
     { width: 13 }, // Hari
@@ -386,6 +397,7 @@ export function buildLampiranBTeacherSheet(
     { width: 13 }, // W9
     { width: 13 }, // W10
     { width: 13 }, // W11
+    ...(showTasmikCol ? [{ width: 16.5 }] : []), // TASMIK
   ];
 
   // Row 1: Kemaskini (Left) & Lampiran B (Right Bold Blue)
@@ -434,7 +446,7 @@ export function buildLampiranBTeacherSheet(
   dayHdr.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFCCFFCC' } };
   dayHdr.alignment = { horizontal: 'center', vertical: 'middle' };
 
-  OPTION_A_COLUMNS.forEach((col, idx) => {
+  activeOptionACols.forEach((col, idx) => {
     const excelCol = idx + 2;
     const cell = ws.getCell(headerRow, excelCol);
     cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
@@ -447,6 +459,10 @@ export function buildLampiranBTeacherSheet(
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE0E7FF' } };
       cell.value = `${col.headerLabel}\n${col.displayTime}`;
       cell.font = { bold: true, size: 8.5, color: { argb: 'FF1E1B4B' } };
+    } else if (col.isTasmikColumn) {
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
+      cell.value = `${col.headerLabel}\n${col.displayTime}`;
+      cell.font = { bold: true, size: 7.5, color: { argb: 'FF065F46' } };
     } else {
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFCCFFCC' } };
       cell.value = `${col.headerLabel}\n${col.displayTime}`;
@@ -466,7 +482,7 @@ export function buildLampiranBTeacherSheet(
     dCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
     dCell.alignment = { horizontal: 'center', vertical: 'middle' };
 
-    OPTION_A_COLUMNS.forEach((col, cIdx) => {
+    activeOptionACols.forEach((col, cIdx) => {
       const excelCol = cIdx + 2;
       const cell = ws.getCell(rIdx, excelCol);
       cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
@@ -478,9 +494,9 @@ export function buildLampiranBTeacherSheet(
         return;
       }
 
-      // Disabled tail columns on Friday (W8 active for T2-6 + Klinik)
+      // Disabled tail columns on Friday (W8 active for T2-6 + Klinik; no TASMIK on Friday)
       const isOffHours =
-        day === 'JUMAAT' && ['W9', 'W10', 'W11'].includes(col.slotId);
+        day === 'JUMAAT' && ['W9', 'W10', 'W11', 'TASMIK'].includes(col.slotId);
 
       const entry = bundle.grid[day]?.[col.slotId];
 
@@ -534,6 +550,28 @@ export function buildLampiranBTeacherSheet(
             {
               text: pkarTimeSub,
               font: { bold: true, size: 7.5, color: { argb: 'FF15803D' } },
+            },
+          ],
+        };
+        return;
+      }
+
+      // 2b. TASMIK post-school session: soft green #DCFCE7
+      if (entry.isTasmik) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
+        cell.value = {
+          richText: [
+            {
+              text: 'TASMIK\n',
+              font: { bold: true, size: 9, color: { argb: 'FF065F46' } },
+            },
+            {
+              text: `${entry.gradeLabel || `T.${entry.grade}`}\n`,
+              font: { bold: true, size: 9, color: { argb: 'FF000000' } },
+            },
+            {
+              text: `${entry.time} (${entry.periodLength}w)`,
+              font: { bold: true, size: 7.5, color: { argb: 'FF065F46' } },
             },
           ],
         };
@@ -763,12 +801,22 @@ export function buildLampiranAClassSheet(
         if (codes.length === 1) headerLabel = codes[0];
         else headerLabel = 'MEMBACA / KEROHANIAN';
       }
-      cell.value = `${headerLabel}\n${s.startTime}-${s.endTime}`;
-      cell.font = { bold: true, size: 9, color: { argb: 'FF000000' } };
+      cell.value =
+        s.slotId === 'TASMIK'
+          ? 'TASMIK\nIsn-Sel 14:30-15:30\nRab-Kha 14:15-15:15'
+          : `${headerLabel}\n${s.startTime}-${s.endTime}`;
+      cell.font = { bold: true, size: s.slotId === 'TASMIK' ? 7.5 : 9, color: { argb: 'FF000000' } };
       cell.fill = {
         type: 'pattern',
         pattern: 'solid',
-        fgColor: { argb: s.slotId === 'MEMBACA' ? 'FFE0E7FF' : 'FFCCFFCC' },
+        fgColor: {
+          argb:
+            s.slotId === 'MEMBACA'
+              ? 'FFE0E7FF'
+              : s.slotId === 'TASMIK'
+              ? 'FFDCFCE7'
+              : 'FFCCFFCC',
+        },
       };
     }
   });
@@ -793,7 +841,9 @@ export function buildLampiranAClassSheet(
       cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
 
       const matchedSlot =
-        hs.startMinutes >= 615
+        hs.slotId === 'TASMIK'
+          ? daySlots.find((ds) => ds.slotId === 'TASMIK')
+          : hs.startMinutes >= 615
           ? daySlots.find(
               (ds) =>
                 !ds.isRecess &&
@@ -844,7 +894,7 @@ export function buildLampiranAClassSheet(
       cell.value =
         t1FriTimePrefix +
         (tDisplay ? `${entry.subjectCode}\n${tDisplay}` : entry.subjectCode) +
-        (matchedSlot.slotId === 'TASMIK' ? `\n${entry.customTime || getTasmikDefaultTimeForDay(day)}` : '') +
+        (matchedSlot.slotId === 'TASMIK' ? `\n${normalizeTasmikTimeForDisplay(entry.customTime, day) || getTasmikDefaultTimeForDay(day)}` : '') +
         pemTag +
         friPkarSuffix;
       cell.font = { bold: true, size: 9, color: { argb: 'FF000000' } };
