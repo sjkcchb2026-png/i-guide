@@ -8,7 +8,7 @@ import dotenv from 'dotenv';
 dotenv.config();
 import * as XLSX from 'xlsx';
 import crypto from 'crypto';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
 
 import { initializeApp, getApps } from 'firebase-admin/app';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
@@ -5199,81 +5199,100 @@ async function startServer() {
           notes = '',
           programTitle = '',
           committeeName = '',
+          jawatanRasmi = '',
           pillar = 'KURIKULUM',
+          academicYear = '',
+          tarikh = '',
+          masa = '',
+          tempat = '',
+          sasaran = '',
+          standardGroup = '',
+          subStandardCode = '',
+          subStandardTitle = '',
           skpmStandard = '',
           skpmAspek = '',
           skpmStandardKualiti = '',
-          sasaran = '',
+          suggestedEvidens = [],
+          sokonganStandards = [],
         } = payload || {};
 
         if (!ai) {
-          return res.json({
-            source: 'template',
-            draft: {
-              objektif: [
-                `Meningkatkan kualiti pelaksanaan program di bawah ${committeeName || pillar} selaras dengan ketetapan ${skpmAspek || 'SKPM Kualiti@Sekolah'}.`,
-                `Memberi pendedahan dan bimbingan berfokus kepada ${sasaran || 'murid serta warga sekolah sasaran'} agar mencapai tahap penguasaan optimum.`,
-                `Memperkukuh budaya kerja kolaboratif dan perekodan evidens berkualiti ke arah pematuhan Skor 4 SKPM.`,
-              ],
-              pengisianAktiviti: [
-                `Taklimat pelaksanaan ${programTitle || 'program'} serta pembahagian tugasan jawatankuasa pelaksana.`,
-                notes
-                  ? `Pelaksanaan aktiviti utama berfokus: ${String(notes).trim()}.`
-                  : `Pelaksanaan aktiviti teras melibatkan penglibatan aktif peserta secara berstruktur.`,
-                `Pemantauan dan bimbingan berterusan oleh guru penyelaras sepanjang program berlangsung.`,
-                `Sesi penilaian impak, rumusan dapatan dan pengumpulan evidens bergambar.`,
-              ],
-              impak: [
-                `Mencapai penglibatan aktif dan maklum balas positif daripada ${sasaran || 'kumpulan sasaran'}.`,
-                `Meningkatkan kecekapan pelaksanaan tugasan jawatankuasa selaras dengan Standard Kualiti ${skpmStandard || 'SKPM'}.`,
-                `Menghasilkan dokumentasi rasmi (One Page Report) sebagai evidens pengurusan berkualiti tinggi.`,
-              ],
-              refleksiDanTindakanSusulan: [
-                `Kekuatan: Kerjasama erat barisan pentadbir, penyelaras dan peserta memastikan objektif program tercapai dengan cemerlang.`,
-                `Tindakan Susulan (Skor 4 SKPM): Melaksanakan pemantauan pasca-program dan menambah baik modul bimbingan untuk fasa pelaksanaan seterusnya.`,
-              ],
-            },
+          return res.status(503).json({
+            error:
+              'Perkhidmatan Gemini AI belum dikonfigurasi (GEMINI_API_KEY tiada). Sila tetapkan kunci API di Settings > Secrets.',
           });
         }
 
-        const prompt = `Anda ialah Setiausaha Sekolah Kerajaan Malaysia (KPM) yang mahir menulis laporan One Page Report (OPR) dalam Bahasa Melayu rasmi yang gramatis, tepat dan menepati rubrik Skor 4 SKPM Kualiti@Sekolah (SKAS).
+        const sokonganSummary =
+          Array.isArray(sokonganStandards) && sokonganStandards.length > 0
+            ? sokonganStandards
+                .map(
+                  (s: any) =>
+                    `${s.standardGroup || ''} • ${s.subStandardCode || ''} — ${s.subStandardTitle || ''}`
+                )
+                .join('; ')
+            : 'Tiada';
 
-Konteks Program:
+        const evidensSummary =
+          Array.isArray(suggestedEvidens) && suggestedEvidens.length > 0
+            ? suggestedEvidens.map((e: any) => `- ${String(e)}`).join('\n')
+            : '- Tiada senarai semak tambahan.';
+
+        const systemInstruction =
+          'Anda ialah Setiausaha Sekolah Kerajaan Malaysia (KPM) yang sangat mahir menyediakan laporan One Page Report (OPR) dalam Bahasa Melayu rasmi KPM yang gramatis, padat, faktual dan menepati rubrik Skor 4 SKPM Kualiti@Sekolah (SKAS). Anda memahami kata kunci input dalam Bahasa Cina, Bahasa Melayu ringkas atau Bahasa Inggeris. Jangan reka fakta yang bercanggah dengan input pengguna; kekalkan semua nama individu, jawatan, lokasi, tarikh, bilangan atau isu sebenar yang disebut pengguna.';
+
+        const prompt = `Sila jana 4 bahagian laporan One Page Report (OPR) dalam Bahasa Melayu rasmi berdasarkan Standard, Sub-Standard SKPM/SKAS yang dipilih serta kata kunci pengguna.
+
+Maklumat Program & Standard:
 - Teras MySG: ${pillar}
-- Jawatankuasa / Unit: ${committeeName}
-- Tajuk Program: ${programTitle}
-- Standard & Aspek SKPM: ${skpmStandard} | ${skpmAspek}
-- Standard Kualiti: ${skpmStandardKualiti}
-- Sasaran Peserta: ${sasaran || 'Murid dan Guru'}
-- Catatan / Kata Kunci Pengguna (mungkin dalam Bahasa Cina atau Bahasa Melayu ringkas): ${notes || '(Tiada nota tambahan, jana berdasarkan tajuk program dan standard SKPM)'}
+- Jawatankuasa / Unit: ${committeeName || '-'}
+- Jawatan Penyelaras: ${jawatanRasmi || '-'}
+- Tajuk Program: ${programTitle || '(Tiada tajuk khusus)'}
+- Sesi Akademik: ${academicYear || '-'}
+- Tarikh / Masa / Tempat: ${tarikh || '-'} | ${masa || '-'} | ${tempat || '-'}
+- Sasaran / Pihak Terlibat: ${sasaran || 'Murid dan Guru'}
+- Standard SKAS Utama: ${standardGroup || '-'} | ${skpmStandard || '-'}
+- Sub-Standard SKAS Utama: ${subStandardCode || '-'} — ${subStandardTitle || skpmAspek || '-'}
+- Pernyataan Standard Kualiti: ${skpmStandardKualiti || '-'}
+- Standard Sokongan (jika ada): ${sokonganSummary}
+- Cadangan Evidens Sub-Standard:
+${evidensSummary}
 
-Tugas Anda:
-Terjemahkan dan kembangkan catatan pengguna menjadi poin-poin Bahasa Melayu rasmi KPM yang padu, profesional dan menepati kriteria Skor 4 SKPM:
-1. "objektif": tepat 3 poin objektif yang jelas dan boleh diukur.
-2. "pengisianAktiviti": 3 hingga 4 poin kronologi pengisian aktiviti yang konkrit.
-3. "impak": tepat 3 poin impak yang menggambarkan kemenjadian murid atau keberkesanan organisasi.
-4. "refleksiDanTindakanSusulan": tepat 2 poin (poin 1 menyatakan kekuatan/cabaran pelaksanaan secara objektif; poin 2 menyatakan tindakan susulan konkrit untuk penambahbaikan berterusan bagi memenuhi rubrik Skor 4 SKPM).`;
+Catatan / Kata Kunci Pengguna (可能含中文或马来文关键词):
+${notes || '(Tiada nota tambahan — jana berdasarkan tajuk program, sasaran serta Standard & Sub-Standard yang dipilih.)'}
 
-        const response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: prompt,
-          config: {
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
+Keperluan Format Output (Bahasa Melayu rasmi KPM, ringkas dan tepat supaya muat dalam poster A4 1 muka surat):
+1. "objektif": 2 hingga 3 poin objektif yang jelas, spesifik, boleh diukur dan berkait rapat dengan Sub-Standard (${subStandardCode || standardGroup}) serta kata kunci pengguna.
+2. "pengisianAktiviti": 3 hingga 4 poin kronologi pelaksanaan aktiviti yang konkrit. Pastikan nama pihak terlibat, tempat dan butiran kata kunci pengguna dimasukkan dengan tepat.
+3. "impak": 2 hingga 3 poin impak & kemenjadian yang mencerminkan hasil nyata aktiviti dan pematuhan kriteria Skor 4 bagi Sub-Standard tersebut.
+4. "refleksiDanTindakanSusulan": 3 hingga 4 poin yang menggabungkan dapatan refleksi/kekuatan/isu sebenar (jika ada dalam kata kunci) dan tindakan susulan konkrit penambahbaikan berterusan (mulakan poin refleksi dengan "Refleksi: ..." atau "Kekuatan: ..." dan poin penambahbaikan dengan "Tindakan Susulan: ...").
+
+Jangan sertakan simbol bullet (•, -, *) di awal setiap elemen array.`;
+
+        const interaction = await ai.interactions.create({
+          model: 'gemini-helium',
+          system_instruction: systemInstruction,
+          input: prompt,
+          store: false,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
               properties: {
-                objektif: { type: Type.ARRAY, items: { type: Type.STRING } },
-                pengisianAktiviti: { type: Type.ARRAY, items: { type: Type.STRING } },
-                impak: { type: Type.ARRAY, items: { type: Type.STRING } },
-                refleksiDanTindakanSusulan: { type: Type.ARRAY, items: { type: Type.STRING } },
+                objektif: { type: 'array', items: { type: 'string' } },
+                pengisianAktiviti: { type: 'array', items: { type: 'string' } },
+                impak: { type: 'array', items: { type: 'string' } },
+                refleksiDanTindakanSusulan: { type: 'array', items: { type: 'string' } },
               },
               required: ['objektif', 'pengisianAktiviti', 'impak', 'refleksiDanTindakanSusulan'],
             },
           },
         });
 
-        const parsed = JSON.parse(response.text || '{}');
-        return res.json({ source: 'gemini', draft: parsed });
+        const rawJson = interaction.output_text?.trim() || '{}';
+        const parsed = JSON.parse(rawJson);
+        return res.json({ source: 'gemini', model: 'gemini-helium', draft: parsed });
       }
 
       if (action === 'MEMO_AGENDA') {
@@ -5287,14 +5306,9 @@ Terjemahkan dan kembangkan catatan pengguna menjadi poin-poin Bahasa Melayu rasm
         } = payload || {};
 
         if (!ai) {
-          return res.json({
-            source: 'template',
-            agendas: [
-              `Pembentangan Perancangan Strategik, Takwim & Sasaran Kerja ${committeeName || 'Jawatankuasa'} (${bilangan}).`,
-              `Semakan Pengagihan Tugas Rasmi MySG dan Pematuhan Garis Panduan KPM / SKPM Terkini.`,
-              `Analisis Data Pencapaian Terkini, Isu Berbangkit serta Pelan Intervensi Berfokus.`,
-              `Penyelarasan Dokumentasi Evidens OPR, Pengurusan Rekod & Tarikh Akhir Pelaporan.`,
-            ],
+          return res.status(503).json({
+            error:
+              'Perkhidmatan Gemini AI belum dikonfigurasi (GEMINI_API_KEY tiada). Sila tetapkan kunci API di Settings > Secrets.',
           });
         }
 
@@ -5308,24 +5322,26 @@ Maklumat Mesyuarat:
 - Tarikh Mesyuarat: ${tarikhMesyuarat || 'Bulan semasa'}
 - Konteks Tambahan / Nota (jika ada, mungkin dwibahasa): ${contextNotes || '-'}
 
-Pastikan setiap agenda ditulis dalam Bahasa Melayu surat rasmi KPM yang ringkas, padat dan khusus kepada tugas jawatankuasa tersebut (contohnya melibatkan PBD/UASA/PitS/PLaN/Panitia untuk Kurikulum, MOEIS/RMT/SPBT/3K/SSDM untuk HEM, PAJSK/1M1S/Koakademik untuk Kokurikulum, atau SKPM/EMIS/eSPKWS untuk Pentadbiran).`;
+Pastikan setiap agenda ditulis dalam Bahasa Melayu surat rasmi KPM yang ringkas, padat dan khusus kepada tugas jawatankuasa tersebut.`;
 
-        const response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: prompt,
-          config: {
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
+        const interaction = await ai.interactions.create({
+          model: 'gemini-helium',
+          input: prompt,
+          store: false,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
               properties: {
-                agendas: { type: Type.ARRAY, items: { type: Type.STRING } },
+                agendas: { type: 'array', items: { type: 'string' } },
               },
               required: ['agendas'],
             },
           },
         });
 
-        const parsed = JSON.parse(response.text || '{}');
+        const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
         return res.json({ source: 'gemini', agendas: parsed.agendas || [] });
       }
 
@@ -5336,13 +5352,10 @@ Pastikan setiap agenda ditulis dalam Bahasa Melayu surat rasmi KPM yang ringkas,
         }
 
         if (!ai) {
-          const transformed = sections.map((sec: any) => ({
-            id: sec.id,
-            formalText: sec.rawNotes?.trim()
-              ? `Mesyuarat mengambil maklum dan membincangkan perkara berhubung ${sec.agendaTitle}: ${sec.rawNotes.trim()}. Ahli mesyuarat bersetuju agar tindakan susulan dilaksanakan mengikut ketetapan yang dipersetujui.`
-              : `Pengerusi membentangkan perkara ${sec.agendaTitle} dan ahli mesyuarat mengambil maklum untuk tindakan bersama.`,
-          }));
-          return res.json({ source: 'template', entries: transformed });
+          return res.status(503).json({
+            error:
+              'Perkhidmatan Gemini AI belum dikonfigurasi (GEMINI_API_KEY tiada). Sila tetapkan kunci API di Settings > Secrets.',
+          });
         }
 
         const prompt = `Anda ialah Setiausaha Mesyuarat Sekolah Kerajaan Malaysia (KPM) yang pakar menulis Minit Mesyuarat Rasmi mengikut format PKPA Bil. 2/1991.
@@ -5366,21 +5379,23 @@ ${JSON.stringify(
   2
 )}`;
 
-        const response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: prompt,
-          config: {
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
+        const interaction = await ai.interactions.create({
+          model: 'gemini-helium',
+          input: prompt,
+          store: false,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
               properties: {
                 entries: {
-                  type: Type.ARRAY,
+                  type: 'array',
                   items: {
-                    type: Type.OBJECT,
+                    type: 'object',
                     properties: {
-                      id: { type: Type.STRING },
-                      formalText: { type: Type.STRING },
+                      id: { type: 'string' },
+                      formalText: { type: 'string' },
                     },
                     required: ['id', 'formalText'],
                   },
@@ -5391,16 +5406,34 @@ ${JSON.stringify(
           },
         });
 
-        const parsed = JSON.parse(response.text || '{}');
+        const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
         return res.json({ source: 'gemini', entries: parsed.entries || [] });
       }
 
       return res.status(400).json({ error: `Tindakan AI tidak dikenali: ${action}` });
     } catch (err: any) {
-      console.error('AI Setiausaha error:', err);
-      return res.status(500).json({
-        error: err?.message || 'Ralat penjanaan AI Setiausaha. Sila cuba sebentar lagi.',
-      });
+      const rawStatus = Number(err?.status ?? err?.statusCode);
+      const statusCode =
+        rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500;
+      const rawMessage = String(err?.message || '');
+      const lowerMessage = rawMessage.toLowerCase();
+      const isBillingRequired =
+        lowerMessage.includes('free tier is not available') ||
+        lowerMessage.includes('set up billing') ||
+        lowerMessage.includes('project-unavailable');
+      if (isBillingRequired) {
+        console.warn('AI Setiausaha unavailable (billing required for Gemini API project).');
+      } else {
+        console.error('AI Setiausaha error:', err);
+      }
+      const msg = isBillingRequired
+        ? 'Akses percuma (free tier) Gemini API tidak tersedia untuk projek ini. Sila aktifkan pengebilan (billing) atau pilih kunci API berbayar di Settings > Secrets.'
+        : statusCode === 403 || rawMessage.includes('API_KEY_INVALID')
+        ? 'Kunci API Gemini tidak sah atau tiada kebenaran. Sila semak Settings > Secrets.'
+        : statusCode === 429 || rawMessage.includes('RESOURCE_EXHAUSTED')
+        ? 'Had kuota API Gemini telah dicapai buat masa ini. Sila cuba sebentar lagi atau semak Settings > Secrets.'
+        : rawMessage || 'Ralat penjanaan AI Setiausaha. Sila cuba sebentar lagi.';
+      return res.status(statusCode).json({ error: msg, code: isBillingRequired ? 'BILLING_REQUIRED' : undefined });
     }
   });
 

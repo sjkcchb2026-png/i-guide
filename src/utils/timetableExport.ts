@@ -176,7 +176,7 @@ export function buildJadualIndukSheet(
     if (h === 'W11') {
       return day === 'ISNIN' || day === 'SELASA' ? 'W11\n12:45 - 13:15\n(T2-3 Klinik)' : 'W11\n12:45 - 13:15';
     }
-    if (h === 'TASMIK') return 'TASMIK\n14:00 - 15:00';
+    if (h === 'TASMIK') return 'TASMIK\n14:30 - 15:30';
     return h;
   };
 
@@ -230,10 +230,10 @@ export function buildJadualIndukSheet(
     const dayBanner = ws.getCell(rowCursor, 1);
     dayBanner.value =
       day === 'RABU' || day === 'KHAMIS'
-        ? `HARI : ${day}  (07:00-07:15 MEMBACA | W1–W10 TAMAT 12:45 | TASMIK 14:00–15:00)`
+        ? `HARI : ${day}  (07:00-07:15 MEMBACA | W1–W10 TAMAT 12:45 | TASMIK 14:30–15:30)`
         : day === 'JUMAAT'
         ? `HARI : ${day}  (T1: 07:00-09:30 W1-W5 + PKAR 09:30-09:45 | T2-T6: 07:00 KEROHANIAN | T1-T6 W8 TAMAT 11:45)`
-        : `HARI : ${day}  (07:00-07:15 MEMBACA | W1–W11 TAMAT 13:15 (W11 KLINIK) | TASMIK 14:00–15:00)`;
+        : `HARI : ${day}  (07:00-07:15 MEMBACA | W1–W11 TAMAT 13:15 (W11 KLINIK) | TASMIK 14:30–15:30)`;
     dayBanner.font = { bold: true, size: 11, color: { argb: 'FF800020' } };
     dayBanner.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFF99' } };
     dayBanner.alignment = { horizontal: 'left', vertical: 'middle' };
@@ -562,7 +562,7 @@ export function buildLampiranBTeacherSheet(
   if ((bundle.tasmikSessions?.length || 0) > 0) {
     ws.mergeCells(curRow, 1, curRow, totalCols);
     const tasmikNote = ws.getCell(curRow, 1);
-    tasmikNote.value = `SLOT KHAS TASMIK (ISNIN–KHAMIS 14:00–15:00): ${bundle.tasmikSessions
+    tasmikNote.value = `SLOT KHAS TASMIK (ISNIN–KHAMIS 14:30–15:30): ${bundle.tasmikSessions
       .map((ts) => `${ts.day} (${ts.time}) Tahun ${ts.grade} [${ts.periodLength}w · ${Math.round(ts.periodLength * 30)}m]`)
       .join(' | ')}`;
     tasmikNote.font = { bold: true, size: 9, color: { argb: 'FF065F46' } };
@@ -842,7 +842,7 @@ export function buildLampiranAClassSheet(
       cell.value =
         t1FriTimePrefix +
         (tDisplay ? `${entry.subjectCode}\n${tDisplay}` : entry.subjectCode) +
-        (matchedSlot.slotId === 'TASMIK' ? `\n${entry.customTime || '14:00-15:00'}` : '') +
+        (matchedSlot.slotId === 'TASMIK' ? `\n${entry.customTime || '14:30-15:30'}` : '') +
         pemTag +
         friPkarSuffix;
       cell.font = { bold: true, size: 9, color: { argb: 'FF000000' } };

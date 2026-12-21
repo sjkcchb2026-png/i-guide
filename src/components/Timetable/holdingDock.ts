@@ -440,7 +440,7 @@ export function evaluateSlotDropRadar(
     };
   }
 
-  // Strictly reserve TASMIK slot (Isnin–Khamis 14:00–15:00) for TASMIK only
+  // Strictly reserve TASMIK slot (Isnin–Khamis 14:30–15:30) for TASMIK only
   if (
     targetSlotId === 'TASMIK' &&
     candidate.subjectCode.toUpperCase() !== 'TASMIK'
@@ -450,7 +450,7 @@ export function evaluateSlotDropRadar(
       locked: true,
       hasTeacherClash: false,
       workloadExceeded: false,
-      reason: 'Slot TASMIK (Isnin–Khamis, 14:00–15:00) dikhaskan untuk TASMIK sahaja',
+      reason: 'Slot TASMIK (Isnin–Khamis, 14:30–15:30) dikhaskan untuk TASMIK sahaja',
     };
   }
 
@@ -518,8 +518,8 @@ export function evaluateSlotDropRadar(
     movedCell = srcCell
       ? {
           ...srcCell,
-          ...(isTasmikTarget && !srcCell.customTime ? { customTime: '14:00-15:00' } : {}),
-          ...(isTasmikTarget && (!srcCell.customTime || srcCell.customTime === '14:00-15:00') && (!srcCell.periodLength || srcCell.periodLength < 2)
+          ...(isTasmikTarget && !srcCell.customTime ? { customTime: '14:30-15:30' } : {}),
+          ...(isTasmikTarget && (!srcCell.customTime || srcCell.customTime === '14:30-15:30' || srcCell.customTime === '14:00-15:00') && (!srcCell.periodLength || srcCell.periodLength < 2)
             ? { periodLength: 2 }
             : {}),
         }
@@ -531,7 +531,7 @@ export function evaluateSlotDropRadar(
           secondaryTeacherCode: candidate.secondaryTeacherCode,
           isCoTeaching: candidate.isCoTeaching,
           periodLength: targetSlotId === 'MEMBACA' ? 0 : isTasmikTarget ? 2 : 1,
-          ...(isTasmikTarget ? { customTime: '14:00-15:00' } : {}),
+          ...(isTasmikTarget ? { customTime: '14:30-15:30' } : {}),
         };
     simGrid[candidate.fromSlot.grade][candidate.fromSlot.day][candidate.fromSlot.slotId] =
       existingTargetCell;
@@ -544,7 +544,7 @@ export function evaluateSlotDropRadar(
       secondaryTeacherCode: candidate.secondaryTeacherCode,
       isCoTeaching: candidate.isCoTeaching,
       periodLength: targetSlotId === 'MEMBACA' ? 0 : isTasmikTarget ? 2 : 1,
-      ...(isTasmikTarget ? { customTime: '14:00-15:00' } : {}),
+      ...(isTasmikTarget ? { customTime: '14:30-15:30' } : {}),
       isManualSlot:
         targetSlotId === 'TASMIK' ||
         targetSlotId === 'MEMBACA' ||

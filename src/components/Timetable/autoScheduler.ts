@@ -739,7 +739,7 @@ export function createEmptyScheduleGrid(academicYear: string = '2027'): Schedule
             teacherCode: '',
             teacherName: 'Klik untuk pilih Ustaz/Ustazah',
             periodLength: 2,
-            customTime: '14:00-15:00',
+            customTime: '14:30-15:30',
             isLocked: false,
             isManualSlot: true,
           };
@@ -16518,9 +16518,9 @@ export function smartAutoRepairSchedule(params: {
                   if (!genGrid[grade]) genGrid[grade] = {} as any;
                   if (!genGrid[grade][day]) genGrid[grade][day] = {};
                   const clonedTasmik: TimetableCell = JSON.parse(JSON.stringify(prevCell));
-                  if (!clonedTasmik.customTime) clonedTasmik.customTime = '14:00-15:00';
+                  if (!clonedTasmik.customTime) clonedTasmik.customTime = '14:30-15:30';
                   if (
-                    clonedTasmik.customTime === '14:00-15:00' &&
+                    (clonedTasmik.customTime === '14:30-15:30' || clonedTasmik.customTime === '14:00-15:00') &&
                     (!clonedTasmik.periodLength || clonedTasmik.periodLength < 2)
                   ) {
                     clonedTasmik.periodLength = 2;

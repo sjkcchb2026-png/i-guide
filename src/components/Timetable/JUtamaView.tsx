@@ -140,7 +140,7 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
       case 'TASMIK':
         return {
           title: 'TASMIK',
-          time: '14:00 - 15:00',
+          time: '14:30 - 15:30',
           t1Time: '',
         };
       default:
@@ -175,7 +175,7 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
           JADUAL WAKTU INDUK PERSEKOLAHAN — {formatPenggalSesi(academicYear)}
         </h2>
         <p className="text-[10px] text-slate-700 font-semibold">
-          Program Pagi: 07:00-07:15 (Jum T1 mula tepat 07:00) · Isnin &amp; Selasa (11w tamat 13:15), Rabu &amp; Khamis (10w tamat 12:45), Jumaat (T1–T6 seragam 8w tamat 11:45; T1 PKAR 09:30–09:45) · Klinik: Isnin/Selasa W11 &amp; Jumaat W8 · TASMIK: Isnin–Khamis 14:00–15:00
+          Program Pagi: 07:00-07:15 (Jum T1 mula tepat 07:00) · Isnin &amp; Selasa (11w tamat 13:15), Rabu &amp; Khamis (10w tamat 12:45), Jumaat (T1–T6 seragam 8w tamat 11:45; T1 PKAR 09:30–09:45) · Klinik: Isnin/Selasa W11 &amp; Jumaat W8 · TASMIK: Isnin–Khamis 14:30–15:30
         </p>
       </div>
 
@@ -204,8 +204,8 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
                   {isFri
                     ? 'Tamat: 11:45 (T1–T6 Seragam) · T1: 07:00–09:30 + PKAR 09:30 · W8: Klinik T2–3'
                     : isMonTue
-                    ? 'Tamat: 13:15 · W11: Klinik · TASMIK: 14:00–15:00'
-                    : 'Tamat: 12:45 · TASMIK: 14:00–15:00'}
+                    ? 'Tamat: 13:15 · W11: Klinik · TASMIK: 14:30–15:30'
+                    : 'Tamat: 12:45 · TASMIK: 14:30–15:30'}
                 </span>
               </div>
 
@@ -336,7 +336,7 @@ export const JUtamaPrintableSheet: React.FC<JUtamaPrintableSheetProps> = ({
                                     </div>
                                     {targetSlotId === 'TASMIK' && (
                                       <div className="text-[7px] font-bold text-emerald-700 leading-tight">
-                                        {cell.customTime || '14:00-15:00'}
+                                        {cell.customTime || '14:30-15:30'}
                                       </div>
                                     )}
                                     {cell.subjectCode !== 'PN' && (() => {

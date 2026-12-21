@@ -601,10 +601,26 @@ function classifyHeaderSlotColumn(rawHeader: string): string | null {
   if (/\bW(?:AKTU)?\s*11\b/.test(upper) || upper.includes('12:40') || upper.includes('12.40') || upper.includes('12:45')) {
     return 'W11';
   }
-  if (upper.includes('TASMIK') && (upper.includes('14:00') || upper.includes('14.00') || !/\bW(?:AKTU)?\s*\d+\b/.test(upper))) {
+  if (
+    upper.includes('TASMIK') &&
+    (upper.includes('14:30') ||
+      upper.includes('14.30') ||
+      upper.includes('15:30') ||
+      upper.includes('15.30') ||
+      upper.includes('14:00') ||
+      upper.includes('14.00') ||
+      !/\bW(?:AKTU)?\s*\d+\b/.test(upper))
+  ) {
     return 'TASMIK';
   }
-  if (upper.includes('14:00') || upper.includes('14.00')) {
+  if (
+    upper.includes('14:30') ||
+    upper.includes('14.30') ||
+    upper.includes('15:30') ||
+    upper.includes('15.30') ||
+    upper.includes('14:00') ||
+    upper.includes('14.00')
+  ) {
     return 'TASMIK';
   }
 
@@ -806,7 +822,7 @@ function parseTimetableCellContent(
     subjectName,
     teacherCode: subjectToken === 'PN' ? '' : resolvedTeacherCode,
     periodLength: colSlotKey === 'MEMBACA' ? 0 : isTasmikImport ? 2 : 1,
-    ...(isTasmikImport ? { customTime: '14:00-15:00' } : {}),
+    ...(isTasmikImport ? { customTime: '14:30-15:30' } : {}),
   };
 }
 
@@ -1038,7 +1054,7 @@ export async function downloadStandardBellExcelTemplate(params: {
     'W9\n11:45 - 12:15',
     'W10\n12:15 - 12:45',
     'W11\n12:45 - 13:15',
-    'TASMIK\n14:00 - 15:00',
+    'TASMIK\n14:30 - 15:30',
   ];
 
   ws.columns = headers.map((_, idx) => ({

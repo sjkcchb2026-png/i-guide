@@ -38,7 +38,7 @@ export interface TimetableCell {
   pemulihanManualOverride?: boolean;
   isManualSlot?: boolean;
   isAutoPKAR?: boolean;
-  customTime?: string;  // Custom clock range e.g. '14:00-14:30', '14:30-15:00', '14:00-15:00' for TASMIK
+  customTime?: string;  // Custom clock range e.g. '14:30-15:00', '15:00-15:30', '14:30-15:30' for TASMIK
   klinikSubjectCode?: string; // Tahun 1 W5 Klinik code (KLIBM..KLIBC) paired with PKAR
   klinikHalfEntries?: Array<{
     code: string;
@@ -76,8 +76,8 @@ export function isKP2027Year1Active(academicYear?: string): boolean {
  * - Jumaat Tahun 1: Tiada Kerohanian (mula tepat 07:00) -> W1-W5 (07:00-09:30, W5 = BI), PKAR 15m (09:30-09:45, JW), REHAT (09:45-10:15), W6-W8 (10:15-11:45)
  * - 09:45 - 10:15: REHAT seragam Tahun 1-6
  * - 10:15 - 13:15 (W6-W11):
- *   * Isnin & Selasa: W6-W11 (tamat 13:15, W11 Klinik 12:45-13:15) + TASMIK 14:00-15:00
- *   * Rabu & Khamis: W6-W10 (tamat 12:45) + TASMIK 14:00-15:00
+ *   * Isnin & Selasa: W6-W11 (tamat 13:15, W11 Klinik 12:45-13:15) + TASMIK 14:30-15:30
+ *   * Rabu & Khamis: W6-W10 (tamat 12:45) + TASMIK 14:30-15:30
  *   * Jumaat: T1-T6 seragam W6-W8 (tamat 11:45; T2-T3 W8 Klinik 11:15-11:45)
  */
 export function getGradeDaySlots(grade: number, day: DayOfWeek, _academicYear?: string): SlotTimeInfo[] {
@@ -165,10 +165,10 @@ export function getGradeDaySlots(grade: number, day: DayOfWeek, _academicYear?: 
       {
         slotId: 'TASMIK',
         label: 'TASMIK',
-        startTime: '14:00',
-        endTime: '15:00',
-        startMinutes: 840,
-        endMinutes: 900,
+        startTime: '14:30',
+        endTime: '15:30',
+        startMinutes: 870,
+        endMinutes: 930,
         isSpecialLocked: false,
       }
     );
@@ -181,16 +181,48 @@ export function getGradeDaySlots(grade: number, day: DayOfWeek, _academicYear?: 
       {
         slotId: 'TASMIK',
         label: 'TASMIK',
-        startTime: '14:00',
-        endTime: '15:00',
-        startMinutes: 840,
-        endMinutes: 900,
+        startTime: '14:30',
+        endTime: '15:30',
+        startMinutes: 870,
+        endMinutes: 930,
         isSpecialLocked: false,
       }
     );
   }
 
   return slots;
+}
+
+export const TASMIK_DEFAULT_TIME = '14:30-15:30';
+
+export const TASMIK_TIME_PRESETS: Array<{
+  preset: string;
+  label: string;
+  periodLength: number;
+  minutes: number;
+}> = [
+  { preset: '14:30-15:30', label: '14:30-15:30 (60 Minit · 2w)', periodLength: 2, minutes: 60 },
+  { preset: '14:30-15:00', label: '14:30-15:00 (30 Minit · 1w)', periodLength: 1, minutes: 30 },
+  { preset: '15:00-15:30', label: '15:00-15:30 (30 Minit · 1w)', periodLength: 1, minutes: 30 },
+];
+
+export function getTasmikDurationInfo(customTime?: string): {
+  minutes: number;
+  periodLength: number;
+  label: string;
+} {
+  const raw = (customTime || TASMIK_DEFAULT_TIME).trim();
+  const m = raw.match(/^(\d{1,2}):(\d{2})\s*[-–]\s*(\d{1,2}):(\d{2})$/);
+  if (m) {
+    const startM = Number(m[1]) * 60 + Number(m[2]);
+    const endM = Number(m[3]) * 60 + Number(m[4]);
+    if (endM > startM) {
+      const minutes = endM - startM;
+      const periodLength = Math.round((minutes / 30) * 10) / 10;
+      return { minutes, periodLength, label: `${minutes}m` };
+    }
+  }
+  return { minutes: 60, periodLength: 2, label: '60m' };
 }
 
 /**

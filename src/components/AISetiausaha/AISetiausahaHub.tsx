@@ -1611,48 +1611,117 @@ function autoDraftOPRSkor4(params: {
   sasaran: string;
   tempat: string;
   rawNotes: string;
+  tarikh?: string;
+  masa?: string;
+  academicYear?: string;
+  standardGroup?: string;
+  subStandardCode?: string;
+  subStandardTitle?: string;
+  kualitiStatement?: string;
+  sokonganStandards?: Array<{
+    standardGroup: string;
+    subStandardCode: string;
+    subStandardTitle: string;
+  }>;
 }): {
   objektif: string[];
   pengisian: string[];
   impak: string[];
   refleksi: string[];
 } {
-  const { programTitle, portfolio, sasaran, tempat, rawNotes } = params;
+  const {
+    programTitle,
+    portfolio,
+    sasaran,
+    tempat,
+    rawNotes,
+    tarikh,
+    masa,
+    academicYear,
+    standardGroup,
+    subStandardCode,
+    subStandardTitle,
+    kualitiStatement,
+    sokonganStandards = [],
+  } = params;
+
   const titleClean = (programTitle || portfolio.jawatankuasaInduk).toUpperCase();
+  const targetClean = (sasaran || 'warga sekolah').trim();
+  const venueClean = (tempat || 'kawasan sekolah').trim();
+  const primaryCode = subStandardCode
+    ? `${standardGroup ? `${standardGroup} • ` : ''}${subStandardCode}`
+    : portfolio.skpmCodeDisplay;
+  const primaryLabel = subStandardTitle
+    ? `${primaryCode} (${subStandardTitle})`
+    : primaryCode;
+  const qualityText = (kualitiStatement || portfolio.skpmKualitiStatement || '').trim();
+  const sokonganCodes = sokonganStandards
+    .map((s) => `${s.standardGroup} • ${s.subStandardCode}`)
+    .filter(Boolean);
   const convertedNotes = normalizeChineseAndRoughNotesToBM(rawNotes);
+  const whenParts = [
+    tarikh ? `pada ${tarikh}` : '',
+    masa ? `(${masa})` : '',
+    academicYear ? `bagi sesi akademik ${academicYear}` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   const objektif = [
-    `Memastikan pelaksanaan "${titleClean}" di bawah ${portfolio.jawatankuasaInduk} diurus secara sistematik, terancang dan mematuhi ketetapan ${portfolio.skpmCodeDisplay}.`,
-    `Meningkatkan penglibatan aktif serta kemenjadian ${sasaran || 'warga sekolah'} selaras dengan pernyataan kualiti SKPM Kualiti@Sekolah.`,
+    `Memastikan pelaksanaan "${titleClean}" di bawah ${portfolio.jawatankuasaInduk} diurus secara sistematik, terancang dan menepati ${primaryLabel}.`,
+    convertedNotes.length > 0
+      ? `Melaksanakan fokus utama berkaitan ${convertedNotes.slice(0, 2).join(' serta ')} melibatkan ${targetClean}.`
+      : `Meningkatkan penglibatan aktif serta kemenjadian ${targetClean} selaras dengan pernyataan kualiti SKPM Kualiti@Sekolah.`,
   ];
+  if (sokonganCodes.length > 0) {
+    objektif.push(
+      `Menyokong pematuhan evidens merentas ${sokonganCodes.join(' dan ')} secara menyeluruh.`
+    );
+  }
 
-  const pengisianBase = [
-    `Taklimat hala tuju dan penyelarasan gerak kerja oleh ${portfolio.jawatanRasmi} bertempat di ${tempat || 'sekolah'}.`,
-    `Pelaksanaan aktiviti berfokus melibatkan ${sasaran || 'guru dan murid'} mengikut garis panduan KPM.`,
+  const pengisian: string[] = [
+    `Program dilaksanakan ${whenParts ? `${whenParts} ` : ''}bertempat di ${venueClean} dengan penglibatan ${targetClean}.`.replace(/\s+/g, ' '),
+    `Taklimat hala tuju dan penyelarasan gerak kerja diselaraskan oleh ${portfolio.jawatanRasmi} bagi memenuhi kriteria ${primaryCode}.`,
   ];
   convertedNotes.forEach((n) => {
-    pengisianBase.push(
-      n.charAt(0).toUpperCase() +
-        n.slice(1) +
-        (n.endsWith('.') ? '' : ' dilaksanakan secara berstruktur.')
+    const clean = n.replace(/^[•\-*]\s*/, '').trim();
+    if (!clean) return;
+    pengisian.push(
+      clean.charAt(0).toUpperCase() +
+        clean.slice(1) +
+        (clean.endsWith('.') ? '' : '.')
     );
   });
+  if (convertedNotes.length === 0) {
+    pengisian.push(
+      `Pelaksanaan aktiviti berfokus, semakan rekod serta pendokumentasian evidens ${primaryCode} dijalankan mengikut garis panduan KPM.`
+    );
+  }
 
   const impak = [
-    `100% objektif program tercapai dengan penglibatan aktif ${sasaran || 'peserta'} serta mematuhi piawaian Skor 4 (${portfolio.skpmCodeDisplay}).`,
-    `${portfolio.skpmKualitiStatement}`,
+    `Objektif program berjaya dicapai dengan penglibatan aktif ${targetClean} serta menepati piawaian Skor 4 bagi ${primaryCode}.`,
+    qualityText ||
+      `Pelaksanaan ${portfolio.jawatankuasaInduk} dapat diperkukuhkan secara terancang dan berkesan.`,
   ];
+  if (sokonganCodes.length > 0) {
+    impak.push(
+      `Turut menyumbang evidens sokongan bagi ${sokonganCodes.join(' dan ')}.`
+    );
+  }
 
   const refleksi = [
-    `Kekuatan: Kerjasama erat antara Penyelaras, Ahli Jawatankuasa (${portfolio.jawatankuasaInduk}) dan pentadbir sekolah melancarkan perjalanan program.`,
-    `Tindakan Susulan (Penambahbaikan Berterusan): Pemantauan berkala dan dokumentasi evidens diteruskan bagi mengekalkan kualiti Skor 4 SKPM.`,
+    `Kekuatan: Kerjasama erat antara ${portfolio.jawatanRasmi}, ${targetClean} dan pentadbir sekolah melancarkan pelaksanaan di ${venueClean}.`,
+    convertedNotes.length > 0
+      ? `Refleksi: Butiran pelaksanaan (${convertedNotes[0].replace(/\.$/, '')}) telah direkodkan sebagai evidens rasmi ${primaryCode}.`
+      : `Refleksi: Pelaksanaan menepati perancangan semasa dan dokumentasi evidens dikemas kini.`,
+    `Tindakan Susulan: Pemantauan berkala serta penambahbaikan berterusan (CQI) diteruskan bagi mengekalkan kualiti Skor 4 SKPM.`,
   ];
 
   return {
-    objektif,
-    pengisian: pengisianBase.slice(0, 4),
-    impak,
-    refleksi,
+    objektif: objektif.slice(0, 3),
+    pengisian: pengisian.slice(0, 4),
+    impak: impak.slice(0, 3),
+    refleksi: refleksi.slice(0, 3),
   };
 }
 
@@ -2142,6 +2211,7 @@ export const AISetiausahaHub: React.FC<Props> = ({
   const [oprPhotos, setOprPhotos] = useState<string[]>(['', '', '']);
   const [oprPreparedBy, setOprPreparedBy] = useState<string>('');
   const [oprPreparedTitle, setOprPreparedTitle] = useState<string>('');
+  const [oprDraftNotice, setOprDraftNotice] = useState<string>('');
 
   // -------------------- TAB 2: MEMO MESYUARAT STATE --------------------
   const [memoDocId, setMemoDocId] = useState<string>('');
@@ -3300,20 +3370,37 @@ export const AISetiausahaHub: React.FC<Props> = ({
 
   const handleAutoFormalizeOPR = () => {
     if (!selectedPortfolio) return;
+
     const drafted = autoDraftOPRSkor4({
       programTitle: oprTitle,
       portfolio: selectedPortfolio,
       sasaran: oprSasaran,
       tempat: oprTempat,
       rawNotes: oprRawNotes,
+      tarikh: oprTarikh,
+      masa: oprMasa,
+      academicYear: selectedAcademicYear,
+      standardGroup: activeOprSkas.standardGroup,
+      subStandardCode: activeOprSkas.subStandardCode,
+      subStandardTitle: activeOprSkas.subStandardTitle,
+      kualitiStatement: activeOprSkas.kualitiStatement,
+      sokonganStandards: activeOprSokonganList.map((s) => ({
+        standardGroup: s.standardGroup,
+        subStandardCode: s.subStandardCode,
+        subStandardTitle: s.subStandardTitle,
+      })),
     });
+
     setOprObjektifText(drafted.objektif.join('\n'));
     setOprPengisianText(drafted.pengisian.join('\n'));
     setOprImpakText(drafted.impak.join('\n'));
     setOprRefleksiText(drafted.refleksi.join('\n'));
+
+    const notice = `Templat SKPM Skor 4 (${activeOprSkas.standardGroup} • ${activeOprSkas.subStandardCode}) berjaya dijana secara tempatan berdasarkan kata kunci anda.`;
+    setOprDraftNotice(notice);
     setBannerMsg({
       type: 'success',
-      text: `Rubrik Skor 4 SKPM (${selectedPortfolio.skpmCodeDisplay}) berjaya dijana secara automatik!`,
+      text: notice,
     });
   };
 
@@ -5457,16 +5544,29 @@ export const AISetiausahaHub: React.FC<Props> = ({
                       className="px-3 py-1 rounded-lg bg-gradient-to-r from-teal-500 to-emerald-500 hover:from-teal-400 hover:to-emerald-400 text-slate-950 text-[10px] font-black uppercase flex items-center gap-1 shadow cursor-pointer"
                     >
                       <Sparkles className="w-3 h-3" />
-                      <span>Auto &rarr; BM Rasmi Skor 4 SKPM</span>
+                      <span>Auto → Templat BM Skor 4 SKPM</span>
                     </button>
                   </div>
                   <textarea
                     rows={2}
                     value={oprRawNotes}
-                    onChange={(e) => setOprRawNotes(e.target.value)}
+                    onChange={(e) => {
+                      setOprRawNotes(e.target.value);
+                      if (oprDraftNotice) setOprDraftNotice('');
+                    }}
                     placeholder="Taip kata kunci draf dalam Bahasa Cina atau BM (cth: 全体老师会议, penyelarasan PBD, 顺利完成)..."
                     className="w-full bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-xs text-white"
                   />
+                  <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400">
+                    <span>
+                      Mod templat tempatan (tanpa caj API): menggunakan Standard, Sub-Standard, Standard Sokongan &amp; kata kunci anda.
+                    </span>
+                    {oprDraftNotice && (
+                      <span className="text-emerald-300 font-bold shrink-0">
+                        {activeOprSkas.standardGroup} • {activeOprSkas.subStandardCode} dijana ✓
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <div>

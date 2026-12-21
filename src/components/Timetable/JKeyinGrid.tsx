@@ -6,7 +6,10 @@ import {
   SlotTimeInfo, 
   TimetableCell, 
   TimetableClash, 
-  getGradeDaySlots 
+  getGradeDaySlots,
+  TASMIK_DEFAULT_TIME,
+  TASMIK_TIME_PRESETS,
+  getTasmikDurationInfo,
 } from './types';
 import { SubjectAllocationRow } from './SchoolTimetableMatrix';
 import {
@@ -120,7 +123,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
   const [editTeacherCode, setEditTeacherCode] = useState<string>('');
   const [editMembacaTeachers, setEditMembacaTeachers] = useState<[string, string, string]>(['', '', '']);
   const [applyMembacaNameAllDays, setApplyMembacaNameAllDays] = useState<boolean>(true);
-  const [editCustomTime, setEditCustomTime] = useState<string>('14:00-15:00');
+  const [editCustomTime, setEditCustomTime] = useState<string>(TASMIK_DEFAULT_TIME);
 
   const guruPemulihanCode = useMemo(
     () => getDesignatedPemulihanTeacherCode(teacherMapping.list),
@@ -445,10 +448,10 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
     } else {
       setEditSubjectCode(current?.subjectCode || (slotId === 'TASMIK' ? 'TASMIK' : ''));
       setEditSubjectName(
-        current?.subjectName || (slotId === 'TASMIK' ? 'Slot Khas Tasmik (Isnin–Khamis 14:00–15:00)' : '')
+        current?.subjectName || (slotId === 'TASMIK' ? 'Slot Khas Tasmik (Isnin–Khamis 14:30–15:30)' : '')
       );
       setEditTeacherCode(getCanonicalCellDisplayTeacherCode(current));
-      setEditCustomTime(current?.customTime || '14:00-15:00');
+      setEditCustomTime(current?.customTime || TASMIK_DEFAULT_TIME);
       setEditMembacaTeachers(['', '', '']);
     }
   };
@@ -532,7 +535,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
 
     const isTasmik = editSubjectCode.toUpperCase() === 'TASMIK' || slotId === 'TASMIK';
     if (day === 'JUMAAT' && isTasmik) {
-      setWorkloadAlert('Slot TASMIK hanya dibenarkan pada hari Isnin hingga Khamis (14:00–15:00).');
+      setWorkloadAlert('Slot TASMIK hanya dibenarkan pada hari Isnin hingga Khamis (14:30–15:30).');
       return;
     }
     if (
@@ -540,7 +543,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
       editSubjectCode &&
       editSubjectCode.toUpperCase() !== 'TASMIK'
     ) {
-      setWorkloadAlert('Slot khas 14:00–15:00 (Isnin–Khamis) dikhaskan untuk TASMIK sahaja.');
+      setWorkloadAlert('Slot khas 14:30–15:30 (Isnin–Khamis) dikhaskan untuk TASMIK sahaja.');
       return;
     }
 
@@ -569,9 +572,9 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
       editTeacherParts.length > 1 &&
       (editUpper === 'AM' || editUpper === 'PM/PAI' || editUpper === 'PM' || editUpper === 'PAI');
 
-    const resolvedCustomTime = isTasmik ? (editCustomTime || '14:00-15:00') : '';
+    const resolvedCustomTime = isTasmik ? (editCustomTime || TASMIK_DEFAULT_TIME) : '';
     const resolvedPeriodLength = isTasmik
-      ? (resolvedCustomTime === '14:00-14:30' || resolvedCustomTime === '14:30-15:00' ? 1 : 2)
+      ? Math.max(1, Math.round(getTasmikDurationInfo(resolvedCustomTime).periodLength))
       : 1;
 
     const newCell: TimetableCell | null = editSubjectCode
@@ -736,7 +739,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
         targetSlotId === 'TASMIK' &&
         (targetDay === 'JUMAAT' || card.subjectCode.toUpperCase() !== 'TASMIK')
       ) {
-        setWorkloadAlert('Slot khas 14:00–15:00 (Isnin–Khamis) dikhaskan untuk TASMIK sahaja.');
+        setWorkloadAlert('Slot khas 14:30–15:30 (Isnin–Khamis) dikhaskan untuk TASMIK sahaja.');
         return;
       }
 
@@ -764,7 +767,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
         ...(card.secondaryTeacherCode ? { secondaryTeacherCode: card.secondaryTeacherCode } : {}),
         ...(card.isCoTeaching ? { isCoTeaching: true } : {}),
         periodLength: targetSlotId === 'MEMBACA' ? 0 : isCardTasmik ? 2 : 1,
-        ...(isCardTasmik ? { customTime: '14:00-15:00' } : {}),
+        ...(isCardTasmik ? { customTime: TASMIK_DEFAULT_TIME } : {}),
         isManualSlot:
           targetSlotId === 'TASMIK' ||
           targetSlotId === 'MEMBACA' ||
@@ -935,7 +938,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
       targetSlotId === 'TASMIK' &&
       (targetDay === 'JUMAAT' || (cellA && cellA.subjectCode?.toUpperCase() !== 'TASMIK'))
     ) {
-      setWorkloadAlert('Slot khas 14:00–15:00 (Isnin–Khamis) dikhaskan untuk TASMIK sahaja.');
+      setWorkloadAlert('Slot khas 14:30–15:30 (Isnin–Khamis) dikhaskan untuk TASMIK sahaja.');
       return;
     }
     if (
@@ -943,7 +946,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
       cellB &&
       cellB.subjectCode?.toUpperCase() !== 'TASMIK'
     ) {
-      setWorkloadAlert('Slot khas 14:00–15:00 (Isnin–Khamis) dikhaskan untuk TASMIK sahaja.');
+      setWorkloadAlert('Slot khas 14:30–15:30 (Isnin–Khamis) dikhaskan untuk TASMIK sahaja.');
       return;
     }
 
@@ -1018,7 +1021,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
   // Morning: 07:00-07:15 MEMBACA (Mon-Thu) / KEROHANIAN (Fri) — 0w
   // Pre-recess: W1-W5 (07:15-09:45) — Tahun 1 W5 = Klinik (15m) + PKAR (15m); T2-T6 W5 = regular
   // Recess: 09:45-10:15 REHAT
-  // Post-recess: Mon/Tue W6-W11 (13:15, W11 Klinik) + TASMIK (14:00-15:00); Wed/Thu W6-W10 (12:45) + TASMIK (14:00-15:00); Fri T1 W6-W7 (11:15) / T2-T6 W6-W8 (11:45, W8 Klinik)
+  // Post-recess: Mon/Tue W6-W11 (13:15, W11 Klinik) + TASMIK (14:30-15:30); Wed/Thu W6-W10 (12:45) + TASMIK (14:30-15:30); Fri T1 W6-W7 (11:15) / T2-T6 W6-W8 (11:45, W8 Klinik)
   const getMasterSlotHeaders = (day: DayOfWeek) => {
     if (day === 'JUMAAT') {
       return ['MEMBACA', 'W1', 'W2', 'W3', 'W4', 'W5', 'REHAT', 'W6', 'W7', 'W8'];
@@ -1091,7 +1094,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
               : '12:45 - 13:15',
         };
       case 'TASMIK':
-        return { title: 'TASMIK', sub: '14:00 - 15:00' };
+        return { title: 'TASMIK', sub: '14:30 - 15:30' };
       default:
         return { title: slotKey, sub: '' };
     }
@@ -1131,7 +1134,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
               {selectedGrade === 'ALL' ? 'Jadual Induk T1–T6' : `Jadual Kelas Tahun ${selectedGrade}`}
             </span>
             <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
-              SKAS 3.1.3.1 · Pagi 07:00 · W1–W5 (07:15–09:45) · Rehat 09:45 · W6–W11 (10:15–13:15) · Tasmik Isn–Kha 14:00–15:00
+              SKAS 3.1.3.1 · Pagi 07:00 · W1–W5 (07:15–09:45) · Rehat 09:45 · W6–W11 (10:15–13:15) · Tasmik Isn–Kha 14:30–15:30
             </span>
           </div>
           <h2 className="text-xl sm:text-2xl font-black text-white mt-1 flex items-center gap-2">
@@ -1829,8 +1832,8 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                       {day === 'JUMAAT'
                         ? 'Waktu Tamat: 11:45 (T1–T6 Seragam) · T1: 07:00 BI W5 + 09:30 PKAR · T2–3 W8: Klinik'
                         : day === 'RABU' || day === 'KHAMIS'
-                        ? 'Waktu Tamat: 12:45 · TASMIK: 14:00–15:00'
-                        : 'Waktu Tamat: 13:15 · W11: Klinik · TASMIK: 14:00–15:00'}
+                        ? 'Waktu Tamat: 12:45 · TASMIK: 14:30–15:30'
+                        : 'Waktu Tamat: 13:15 · W11: Klinik · TASMIK: 14:30–15:30'}
                     </span>
                   </div>
                 </div>
@@ -2060,7 +2063,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                                         )}
                                         {(targetSlotId === 'TASMIK' || cell.subjectCode?.toUpperCase() === 'TASMIK') && cell.teacherCode?.trim() && (
                                           <div className="text-[8px] font-bold text-emerald-300 leading-tight">
-                                            {cell.customTime || '14:00-15:00'} ({cell.customTime === '14:00-14:30' || cell.customTime === '14:30-15:00' ? '30m' : '60m'})
+                                            {cell.customTime || TASMIK_DEFAULT_TIME} ({getTasmikDurationInfo(cell.customTime).label})
                                           </div>
                                         )}
                                       </div>
@@ -2367,7 +2370,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                                   )}
                                   {(slot.slotId === 'TASMIK' || cell.subjectCode?.toUpperCase() === 'TASMIK') && cell.teacherCode?.trim() && (
                                     <div className="text-[8px] font-bold text-emerald-300 leading-tight">
-                                      {cell.customTime || '14:00-15:00'} ({cell.customTime === '14:00-14:30' || cell.customTime === '14:30-15:00' ? '30m' : '60m'})
+                                      {cell.customTime || TASMIK_DEFAULT_TIME} ({getTasmikDurationInfo(cell.customTime).label})
                                     </div>
                                   )}
                                 </div>
@@ -2474,18 +2477,14 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                 <div className="p-3 rounded-2xl bg-emerald-950/50 border border-emerald-600/50 text-emerald-300 text-xs space-y-2">
                   <div className="flex items-center gap-1.5 font-black text-emerald-200 uppercase tracking-wider text-[11px]">
                     <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                    <span>Slot Khas Tasmik (Isnin–Khamis 14:00–15:00)</span>
+                    <span>Slot Khas Tasmik (Isnin–Khamis 14:30–15:30)</span>
                   </div>
                   <p className="text-[11px] text-emerald-300/90 leading-relaxed font-sans">
-                    Waktu Tasmik berlangsung antara 14:00 hingga 15:00 (Isnin–Khamis). Ustaz/Ustazah boleh mengajar gabungan berbilang kelas secara serentak tanpa amaran pertembungan waktu.
+                    Waktu Tasmik berlangsung antara 14:30 hingga 15:30 (Isnin–Khamis). Ustaz/Ustazah boleh mengajar gabungan berbilang kelas secara serentak tanpa amaran pertembungan waktu.
                   </p>
                   <div className="flex flex-wrap items-center gap-1.5 pt-1">
                     <span className="text-[10px] font-bold text-emerald-200 uppercase mr-1">Masa:</span>
-                    {[
-                      { preset: '14:00-15:00', label: '14:00-15:00 (60 Minit · 2w)' },
-                      { preset: '14:00-14:30', label: '14:00-14:30 (30 Minit · 1w)' },
-                      { preset: '14:30-15:00', label: '14:30-15:00 (30 Minit · 1w)' },
-                    ].map(({ preset, label }) => (
+                    {TASMIK_TIME_PRESETS.map(({ preset, label }) => (
                       <button
                         key={preset}
                         type="button"
@@ -2641,7 +2640,7 @@ export const JKeyinGrid: React.FC<JKeyinGridProps> = ({
                       className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold outline-none focus:border-blue-500 cursor-pointer"
                     >
                       <option value="">-- Kosong / Tiada Subjek --</option>
-                      <option value="TASMIK">TASMIK - Program Tasmik (Isnin–Khamis 14:00–15:00)</option>
+                      <option value="TASMIK">TASMIK - Program Tasmik (Isnin–Khamis 14:30–15:30)</option>
                       {editingCell.slotId !== 'TASMIK' && (
                         <>
                           {editingCell.grade === 1 && editingCell.slotId === 'W5' && (
