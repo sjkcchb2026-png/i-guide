@@ -13,6 +13,9 @@ import {
   TimetableCell,
   checkIntervalOverlap,
   getGradeDaySlots,
+  getTasmikDefaultTimeForDay,
+  TASMIK_DEFAULT_TIME,
+  TASMIK_WED_THU_DEFAULT_TIME,
 } from './types';
 import { auditScheduleWorkload } from './autoScheduler';
 import { getAllCellTeacherCodes } from '../../utils/lampiranData';
@@ -440,7 +443,7 @@ export function evaluateSlotDropRadar(
     };
   }
 
-  // Strictly reserve TASMIK slot (Isnin–Khamis 14:30–15:30) for TASMIK only
+  // Strictly reserve TASMIK slot (Isn–Sel 14:30–15:30, Rab–Kha 14:15–15:15) for TASMIK only
   if (
     targetSlotId === 'TASMIK' &&
     candidate.subjectCode.toUpperCase() !== 'TASMIK'
@@ -450,7 +453,7 @@ export function evaluateSlotDropRadar(
       locked: true,
       hasTeacherClash: false,
       workloadExceeded: false,
-      reason: 'Slot TASMIK (Isnin–Khamis, 14:30–15:30) dikhaskan untuk TASMIK sahaja',
+      reason: 'Slot TASMIK (Isn–Sel 14:30–15:30, Rab–Kha 14:15–15:15) dikhaskan untuk TASMIK sahaja',
     };
   }
 
@@ -515,11 +518,17 @@ export function evaluateSlotDropRadar(
       };
     }
     const srcCell = simGrid[candidate.fromSlot.grade]?.[candidate.fromSlot.day]?.[candidate.fromSlot.slotId];
+    const targetDefaultTasmik = getTasmikDefaultTimeForDay(targetDay);
+    const shouldAdaptTasmikDefault =
+      !srcCell?.customTime ||
+      srcCell.customTime === TASMIK_DEFAULT_TIME ||
+      srcCell.customTime === TASMIK_WED_THU_DEFAULT_TIME ||
+      srcCell.customTime === '14:00-15:00';
     movedCell = srcCell
       ? {
           ...srcCell,
-          ...(isTasmikTarget && !srcCell.customTime ? { customTime: '14:30-15:30' } : {}),
-          ...(isTasmikTarget && (!srcCell.customTime || srcCell.customTime === '14:30-15:30' || srcCell.customTime === '14:00-15:00') && (!srcCell.periodLength || srcCell.periodLength < 2)
+          ...(isTasmikTarget && shouldAdaptTasmikDefault ? { customTime: targetDefaultTasmik } : {}),
+          ...(isTasmikTarget && shouldAdaptTasmikDefault && (!srcCell.periodLength || srcCell.periodLength < 2)
             ? { periodLength: 2 }
             : {}),
         }
@@ -531,7 +540,7 @@ export function evaluateSlotDropRadar(
           secondaryTeacherCode: candidate.secondaryTeacherCode,
           isCoTeaching: candidate.isCoTeaching,
           periodLength: targetSlotId === 'MEMBACA' ? 0 : isTasmikTarget ? 2 : 1,
-          ...(isTasmikTarget ? { customTime: '14:30-15:30' } : {}),
+          ...(isTasmikTarget ? { customTime: targetDefaultTasmik } : {}),
         };
     simGrid[candidate.fromSlot.grade][candidate.fromSlot.day][candidate.fromSlot.slotId] =
       existingTargetCell;
@@ -544,7 +553,7 @@ export function evaluateSlotDropRadar(
       secondaryTeacherCode: candidate.secondaryTeacherCode,
       isCoTeaching: candidate.isCoTeaching,
       periodLength: targetSlotId === 'MEMBACA' ? 0 : isTasmikTarget ? 2 : 1,
-      ...(isTasmikTarget ? { customTime: '14:30-15:30' } : {}),
+      ...(isTasmikTarget ? { customTime: getTasmikDefaultTimeForDay(targetDay) } : {}),
       isManualSlot:
         targetSlotId === 'TASMIK' ||
         targetSlotId === 'MEMBACA' ||

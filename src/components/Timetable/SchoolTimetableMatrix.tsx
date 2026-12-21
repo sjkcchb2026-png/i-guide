@@ -533,7 +533,7 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
             <strong className="text-emerald-400">
               T1: 46 Teras + 4 W5 Klinik (Isn–Kha) + PKAR Jum (15m) = 50 (+PKAR 15m) | T2–T6: 50 waktu
             </strong>
-            . Klinik T.2–T.3 dikunci di Isnin W11, Selasa W11 &amp; Jumaat W8 · TASMIK Isnin–Khamis 14:30–15:30!
+            . Klinik T.2–T.3 dikunci di Isnin W11, Selasa W11 &amp; Jumaat W8 · TASMIK Isn–Sel 14:30–15:30, Rab–Kha 14:15–15:15!
           </p>
         </div>
 
@@ -910,7 +910,7 @@ export const SchoolTimetableMatrix: React.FC<SchoolTimetableMatrixProps> = ({
                       <div className="text-[9px] font-sans text-slate-500 font-normal">
                         {g === 1
                           ? 'Isn–Kha W5 = Klinik+PKAR · Jum W5=BI, PKAR 09:30 (JW)'
-                          : '(Tasmik: Isn–Kha 14:30–15:30 · 07:00 Membaca)'}
+                          : '(Tasmik: Isn–Sel 14:30–15:30 · Rab–Kha 14:15–15:15)'}
                       </div>
                     </td>
                   ))}

@@ -603,7 +603,11 @@ function classifyHeaderSlotColumn(rawHeader: string): string | null {
   }
   if (
     upper.includes('TASMIK') &&
-    (upper.includes('14:30') ||
+    (upper.includes('14:15') ||
+      upper.includes('14.15') ||
+      upper.includes('15:15') ||
+      upper.includes('15.15') ||
+      upper.includes('14:30') ||
       upper.includes('14.30') ||
       upper.includes('15:30') ||
       upper.includes('15.30') ||
@@ -614,6 +618,10 @@ function classifyHeaderSlotColumn(rawHeader: string): string | null {
     return 'TASMIK';
   }
   if (
+    upper.includes('14:15') ||
+    upper.includes('14.15') ||
+    upper.includes('15:15') ||
+    upper.includes('15.15') ||
     upper.includes('14:30') ||
     upper.includes('14.30') ||
     upper.includes('15:30') ||
@@ -689,7 +697,8 @@ function parseTimetableCellContent(
   grade: number,
   colSlotKey: string,
   matrixData: SubjectAllocationRow[],
-  teacherList: TeacherDirectoryEntry[]
+  teacherList: TeacherDirectoryEntry[],
+  day?: DayOfWeek
 ): TimetableCell | null {
   const cleaned = rawText.replace(/\r/g, '').trim();
   if (!cleaned || cleaned === '-' || cleaned === '—' || cleaned.toUpperCase() === 'REHAT') {
@@ -822,7 +831,9 @@ function parseTimetableCellContent(
     subjectName,
     teacherCode: subjectToken === 'PN' ? '' : resolvedTeacherCode,
     periodLength: colSlotKey === 'MEMBACA' ? 0 : isTasmikImport ? 2 : 1,
-    ...(isTasmikImport ? { customTime: '14:30-15:30' } : {}),
+    ...(isTasmikImport
+      ? { customTime: day === 'RABU' || day === 'KHAMIS' ? '14:15-15:15' : '14:30-15:30' }
+      : {}),
   };
 }
 
@@ -974,7 +985,8 @@ export async function importTimetableFromExcelFile(params: {
               rowGrade,
               colSlot,
               matrixData,
-              teacherList
+              teacherList,
+              currentDay!
             );
             nextSchedule[rowGrade][currentDay!][targetSlotId] = parsedCell;
             if (parsedCell) importedCellsCount++;
@@ -996,7 +1008,8 @@ export async function importTimetableFromExcelFile(params: {
               sheetGradeMatch,
               colSlot,
               matrixData,
-              teacherList
+              teacherList,
+              rowDay
             );
             nextSchedule[sheetGradeMatch][rowDay][targetSlotId] = parsedCell;
             if (parsedCell) importedCellsCount++;
@@ -1054,7 +1067,7 @@ export async function downloadStandardBellExcelTemplate(params: {
     'W9\n11:45 - 12:15',
     'W10\n12:15 - 12:45',
     'W11\n12:45 - 13:15',
-    'TASMIK\n14:30 - 15:30',
+    'TASMIK\n14:30-15:30\n(Rab-Kha 14:15-15:15)',
   ];
 
   ws.columns = headers.map((_, idx) => ({

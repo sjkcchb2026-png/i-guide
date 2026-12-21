@@ -880,12 +880,15 @@ export function seedYear1ProgramMembaca(classes: any[], days: string[], lessons:
 }
 
 // 4. 放学后专属 TASMIK 槽位（Slot Khas Tasmik）100% 手动指派（预设放空，严禁自动排入）
-// 拜一至拜四 14:30 - 15:30；拜五不设 TASMIK
+// 拜一至拜二 14:30 - 15:30，拜三至拜四 14:15 - 15:15；拜五不设 TASMIK
 export function seedManualTasmikSlots(classes: any[], days: string[], lessons: any[]) {
   classes.forEach((cls) => {
     const classLevel = resolveClassLevel(cls);
     days.forEach((day) => {
-      if (String(day).toUpperCase() === 'JUMAAT') return;
+      const upperDay = String(day).toUpperCase();
+      if (upperDay === 'JUMAAT') return;
+      const isWedThu = upperDay === 'RABU' || upperDay === 'KHAMIS';
+      const timeSlotLabel = isWedThu ? '14:15 - 15:15' : '14:30 - 15:30';
       const { tasmikManualPeriod } = getDayPeriodConfig(day, classLevel);
       if (tasmikManualPeriod <= 0) return;
 
@@ -904,11 +907,11 @@ export function seedManualTasmikSlots(classes: any[], days: string[], lessons: a
         id: `manual_tasmik_${cls.classId}_${day}_P${tasmikManualPeriod}`,
         day,
         periodNumber: tasmikManualPeriod,
-        timeSlotLabel: '14:30 - 15:30',
+        timeSlotLabel,
         classId: cls.classId,
         className: cls.className,
         subjectCode: 'TASMIK',
-        subjectName: 'Slot Khas Tasmik (14:30–15:30)',
+        subjectName: `Slot Khas Tasmik (${timeSlotLabel.replace(/\s*-\s*/, '–')})`,
         teacherId: '', // 100% 手动点击指派，严禁系统自动预占
         teacherName: 'Klik untuk pilih Ustaz/Ustazah',
         isManualSlot: true,

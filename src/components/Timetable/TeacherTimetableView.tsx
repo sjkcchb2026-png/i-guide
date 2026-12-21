@@ -407,11 +407,11 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
         </div>
       )}
 
-      {/* Mon–Thu 14:30–15:30 Tasmik Sessions Strip when teacher has TASMIK blocks */}
+      {/* Mon–Tue 14:30–15:30 & Wed–Thu 14:15–15:15 Tasmik Sessions Strip when teacher has TASMIK blocks */}
       {(bundle.tasmikSessions?.length || 0) > 0 && (
         <div className="mt-3 p-2.5 rounded border border-emerald-700 bg-emerald-50/70">
           <div className="text-[10px] font-black uppercase tracking-wide text-emerald-900 mb-1">
-            JADUAL SLOT KHAS TASMIK (ISNIN – KHAMIS · 14:30 – 15:30)
+            JADUAL SLOT KHAS TASMIK (ISNIN–SELASA · 14:30–15:30 | RABU–KHAMIS · 14:15–15:15)
           </div>
           <div className="flex flex-wrap gap-2">
             {bundle.tasmikSessions.map((ts, idx) => (

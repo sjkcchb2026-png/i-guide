@@ -38,7 +38,7 @@ export interface TimetableCell {
   pemulihanManualOverride?: boolean;
   isManualSlot?: boolean;
   isAutoPKAR?: boolean;
-  customTime?: string;  // Custom clock range e.g. '14:30-15:00', '15:00-15:30', '14:30-15:30' for TASMIK
+  customTime?: string;  // Custom clock range e.g. '14:30-15:30' (Isn-Sel) or '14:15-15:15' (Rab-Kha) for TASMIK
   klinikSubjectCode?: string; // Tahun 1 W5 Klinik code (KLIBM..KLIBC) paired with PKAR
   klinikHalfEntries?: Array<{
     code: string;
@@ -77,7 +77,7 @@ export function isKP2027Year1Active(academicYear?: string): boolean {
  * - 09:45 - 10:15: REHAT seragam Tahun 1-6
  * - 10:15 - 13:15 (W6-W11):
  *   * Isnin & Selasa: W6-W11 (tamat 13:15, W11 Klinik 12:45-13:15) + TASMIK 14:30-15:30
- *   * Rabu & Khamis: W6-W10 (tamat 12:45) + TASMIK 14:30-15:30
+ *   * Rabu & Khamis: W6-W10 (tamat 12:45) + TASMIK 14:15-15:15
  *   * Jumaat: T1-T6 seragam W6-W8 (tamat 11:45; T2-T3 W8 Klinik 11:15-11:45)
  */
 export function getGradeDaySlots(grade: number, day: DayOfWeek, _academicYear?: string): SlotTimeInfo[] {
@@ -181,10 +181,10 @@ export function getGradeDaySlots(grade: number, day: DayOfWeek, _academicYear?: 
       {
         slotId: 'TASMIK',
         label: 'TASMIK',
-        startTime: '14:30',
-        endTime: '15:30',
-        startMinutes: 870,
-        endMinutes: 930,
+        startTime: '14:15',
+        endTime: '15:15',
+        startMinutes: 855,
+        endMinutes: 915,
         isSpecialLocked: false,
       }
     );
@@ -194,6 +194,20 @@ export function getGradeDaySlots(grade: number, day: DayOfWeek, _academicYear?: 
 }
 
 export const TASMIK_DEFAULT_TIME = '14:30-15:30';
+export const TASMIK_WED_THU_DEFAULT_TIME = '14:15-15:15';
+
+export function isTasmikWedThu(day?: DayOfWeek | string): boolean {
+  const upper = String(day || '').trim().toUpperCase();
+  return upper === 'RABU' || upper === 'KHAMIS';
+}
+
+export function getTasmikDefaultTimeForDay(day?: DayOfWeek | string): string {
+  return isTasmikWedThu(day) ? TASMIK_WED_THU_DEFAULT_TIME : TASMIK_DEFAULT_TIME;
+}
+
+export function getTasmikTimeLabelForDay(day?: DayOfWeek | string): string {
+  return isTasmikWedThu(day) ? '14:15 - 15:15' : '14:30 - 15:30';
+}
 
 export const TASMIK_TIME_PRESETS: Array<{
   preset: string;
@@ -206,12 +220,27 @@ export const TASMIK_TIME_PRESETS: Array<{
   { preset: '15:00-15:30', label: '15:00-15:30 (30 Minit · 1w)', periodLength: 1, minutes: 30 },
 ];
 
-export function getTasmikDurationInfo(customTime?: string): {
+export const TASMIK_WED_THU_TIME_PRESETS: Array<{
+  preset: string;
+  label: string;
+  periodLength: number;
+  minutes: number;
+}> = [
+  { preset: '14:15-15:15', label: '14:15-15:15 (60 Minit · 2w)', periodLength: 2, minutes: 60 },
+  { preset: '14:15-14:45', label: '14:15-14:45 (30 Minit · 1w)', periodLength: 1, minutes: 30 },
+  { preset: '14:45-15:15', label: '14:45-15:15 (30 Minit · 1w)', periodLength: 1, minutes: 30 },
+];
+
+export function getTasmikTimePresetsForDay(day?: DayOfWeek | string) {
+  return isTasmikWedThu(day) ? TASMIK_WED_THU_TIME_PRESETS : TASMIK_TIME_PRESETS;
+}
+
+export function getTasmikDurationInfo(customTime?: string, day?: DayOfWeek | string): {
   minutes: number;
   periodLength: number;
   label: string;
 } {
-  const raw = (customTime || TASMIK_DEFAULT_TIME).trim();
+  const raw = (customTime || getTasmikDefaultTimeForDay(day)).trim();
   const m = raw.match(/^(\d{1,2}):(\d{2})\s*[-–]\s*(\d{1,2}):(\d{2})$/);
   if (m) {
     const startM = Number(m[1]) * 60 + Number(m[2]);

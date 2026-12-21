@@ -938,7 +938,7 @@ export function buildTeacherOptionAMatrix(
           ? (cell.pemulihanPeriodLength ?? cell.periodLength ?? 1)
           : (cell.periodLength ?? 1);
 
-        // Handle Tasmik (Mon–Thu 14:30–15:30 post-school slot = 60 mins / 2 waktu by default)
+        // Handle Tasmik (Mon–Tue 14:30–15:30, Wed–Thu 14:15–15:15 post-school slot = 60 mins / 2 waktu by default)
         if (gs.slotId === 'TASMIK' || subjCode === 'TASMIK') {
           const tasmikLen = resolveEffectiveTasmikLength(cell, gs);
           const slotTime = cell.customTime || `${gs.startTime}-${gs.endTime}`;
@@ -1078,6 +1078,7 @@ export function resolveEffectiveTasmikLength(
   if (
     slot?.slotId === 'TASMIK' ||
     (slot?.startMinutes === 870 && slot?.endMinutes === 930) ||
+    (slot?.startMinutes === 855 && slot?.endMinutes === 915) ||
     (slot?.startMinutes === 840 && slot?.endMinutes === 900) ||
     (!slot && (cell?.subjectCode || '').trim().toUpperCase() === 'TASMIK')
   ) {

@@ -3,6 +3,8 @@ import {
   DAYS_OF_WEEK,
   ScheduleGrid,
   getGradeDaySlots,
+  getTasmikDefaultTimeForDay,
+  getTasmikDurationInfo,
 } from './types';
 import { SubjectAllocationRow } from './SchoolTimetableMatrix';
 import {
@@ -280,7 +282,7 @@ export const LampiranAPrintableSheet: React.FC<LampiranAPrintableSheetProps> = (
                                 </div>
                                 {(slot.slotId === 'TASMIK' || cell.subjectCode?.toUpperCase() === 'TASMIK') && (
                                   <div className="text-[7px] font-bold text-emerald-700 leading-tight">
-                                    {cell.customTime || '14:30-15:30'} ({cell.customTime === '14:00-14:30' || cell.customTime === '14:30-15:00' || cell.customTime === '15:00-15:30' ? '30m' : '60m'})
+                                    {cell.customTime || getTasmikDefaultTimeForDay(day)} ({getTasmikDurationInfo(cell.customTime, day).label})
                                   </div>
                                 )}
                                 {cell.subjectCode !== 'PN' && (() => {
