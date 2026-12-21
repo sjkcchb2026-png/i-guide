@@ -6443,7 +6443,7 @@ export function repairScheduleViolations(
 
   const getTeacherDailyStatsFast = (
     targetTeachers: string[]
-  ): Record<string, { daysOver8: number; over8Excess: number; daysOver7: number }> => {
+  ): Record<string, { daysOver8: number; over8Excess: number; daysOver7: number; balanceDeficit: number }> => {
     const targetSet = new Set(targetTeachers.map((t) => t.toUpperCase()));
     const dayLoads: Record<string, Record<DayOfWeek, number>> = {};
     for (const t of targetSet) {
@@ -11883,7 +11883,7 @@ export function repairScheduleViolations(
                     it.blk.subjNorm !== 'PK' &&
                     it.blk.subjNorm !== 'PN' &&
                     it.blk.subjNorm !== 'PM/PAI' &&
-                    (it.blk.cells.length === 1 || !PAIR_CONSOLIDATE_CODES.includes(it.blk.subjNorm))
+                    (it.blk.cells.length === 1 || !PAIR_CONSOLIDATE_CODES.includes(it.blk.subjNorm as any))
                 );
 
                 for (let b = 0; b < singleDays.length && !consolidated; b++) {
