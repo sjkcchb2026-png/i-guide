@@ -32,11 +32,20 @@ export function isValidSchoolCode(code?: string | null): boolean {
   return /^[A-Z0-9_-]{3,20}$/.test(clean);
 }
 
+const LEGACY_DEFAULT_ALIASES = new Set([
+  DEFAULT_SCHOOL_CODE,
+  'SJKC_CHB',
+  'SJKC-CHB',
+  'CHB',
+  'DEFAULT',
+]);
+
 export function resolveRecordSchoolCode(
   record?: ({ schoolCode?: string | null; schoolId?: string | null } & Record<string, any>) | null
 ): string {
   const explicit = sanitizeSchoolCodeInput(record?.schoolCode || record?.schoolId);
-  return explicit || DEFAULT_SCHOOL_CODE;
+  if (!explicit || LEGACY_DEFAULT_ALIASES.has(explicit)) return DEFAULT_SCHOOL_CODE;
+  return explicit;
 }
 
 export function isLegacyDefaultSchool(schoolCode?: string | null): boolean {

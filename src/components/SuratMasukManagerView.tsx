@@ -21,8 +21,6 @@ import {
   collection,
   doc,
   onSnapshot,
-  query,
-  orderBy,
   writeBatch,
   getDocs
 } from 'firebase/firestore';
@@ -491,6 +489,7 @@ export const SuratMasukManagerView: React.FC<SuratMasukManagerViewProps> = ({
 
   const [records, setRecords] = useState<SuratMasukRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedMonth, setSelectedMonth] = useState<string>(() => {
     const now = new Date();
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
@@ -533,10 +532,24 @@ export const SuratMasukManagerView: React.FC<SuratMasukManagerViewProps> = ({
     [allTeachers]
   );
 
+  const getRecordMonthKey = (r: Partial<SuratMasukRecord>): string => {
+    const explicit = String(r.bulanTahunLabel || '').trim();
+    if (/^\d{4}-\d{2}$/.test(explicit)) return explicit;
+    const terima = String(r.tarikhTerima || '').trim();
+    if (/^\d{4}-\d{2}/.test(terima)) return terima.slice(0, 7);
+    const surat = String(r.tarikhSurat || '').trim();
+    if (/^\d{4}-\d{2}/.test(surat)) return surat.slice(0, 7);
+    const created = String(r.createdAt || '').trim();
+    if (/^\d{4}-\d{2}/.test(created)) return created.slice(0, 7);
+    return '';
+  };
+
   useEffect(() => {
-    const q = query(collection(db, 'surat_masuk_records'), orderBy('tarikhSurat', 'asc'));
+    setLoadError(null);
+    // Avoid orderBy in Firestore query so documents missing tarikhSurat are never silently excluded
+    const colRef = collection(db, 'surat_masuk_records');
     const unsub = onSnapshot(
-      q,
+      colRef,
       (snap) => {
         const list: SuratMasukRecord[] = [];
         snap.forEach((d) => {
@@ -545,39 +558,67 @@ export const SuratMasukManagerView: React.FC<SuratMasukManagerViewProps> = ({
             list.push({ id: d.id, ...data });
           }
         });
+        list.sort((a, b) => {
+          const keyA = String(a.tarikhSurat || a.tarikhTerima || a.createdAt || '');
+          const keyB = String(b.tarikhSurat || b.tarikhTerima || b.createdAt || '');
+          return keyA.localeCompare(keyB);
+        });
         setRecords(list);
+        setLoadError(null);
         setLoading(false);
       },
       (err) => {
         console.error('Error loading surat_masuk_records:', err);
+        setLoadError(err?.message || 'Gagal memuatkan rekod surat masuk dari pangkalan data.');
         setLoading(false);
       }
     );
     return () => unsub();
   }, [activeSchoolCode]);
 
+  const monthSummary = useMemo(() => {
+    const counts = new Map<string, number>();
+    records.forEach((r) => {
+      const mKey = getRecordMonthKey(r) || 'LAIN';
+      counts.set(mKey, (counts.get(mKey) || 0) + 1);
+    });
+    return Array.from(counts.entries())
+      .map(([month, count]) => ({ month, count }))
+      .sort((a, b) => b.month.localeCompare(a.month));
+  }, [records]);
+
   const filteredRecords = useMemo(() => {
+    const q = searchQuery.toLowerCase().trim();
     return records.filter((r) => {
-      const matchMonth = !selectedMonth || r.bulanTahunLabel === selectedMonth;
-      const q = searchQuery.toLowerCase().trim();
+      const rMonth = getRecordMonthKey(r);
+      const rSuratMonth = String(r.tarikhSurat || '').slice(0, 7);
+      // When searching by keyword, search across ALL months so nothing is missed
+      const matchMonth =
+        Boolean(q) ||
+        !selectedMonth ||
+        rMonth === selectedMonth ||
+        rSuratMonth === selectedMonth;
       const matchQuery =
         !q ||
-        r.perkara.toLowerCase().includes(q) ||
-        r.noRujukanLuar.toLowerCase().includes(q) ||
-        r.noFailSekolah.toLowerCase().includes(q) ||
-        (r.tindakanCustomLabel || '').toLowerCase().includes(q) ||
-        (r.arahanBadge || '').toLowerCase().includes(q);
+        String(r.perkara || '').toLowerCase().includes(q) ||
+        String(r.noRujukanLuar || '').toLowerCase().includes(q) ||
+        String(r.noFailSekolah || '').toLowerCase().includes(q) ||
+        String(r.tindakanCustomLabel || '').toLowerCase().includes(q) ||
+        String(r.arahanBadge || '').toLowerCase().includes(q) ||
+        String(r.domain || '').toLowerCase().includes(q) ||
+        String(r.createdByName || '').toLowerCase().includes(q);
       return matchMonth && matchQuery;
     });
   }, [records, selectedMonth, searchQuery]);
 
   const formattedMonthHeading = useMemo(() => {
-    if (!selectedMonth) return 'SURAT MASUK SEKOLAH';
+    if (searchQuery.trim()) return `HASIL CARIAN SURAT MASUK (SEMUA BULAN)`;
+    if (!selectedMonth) return 'SEMUA REKOD SURAT MASUK SEKOLAH';
     const [yr, mo] = selectedMonth.split('-');
     const mIdx = parseInt(mo, 10) - 1;
     const mName = MALAY_MONTHS[mIdx] || mo;
     return `SURAT MASUK BULAN ${mName} ${yr}`;
-  }, [selectedMonth]);
+  }, [selectedMonth, searchQuery]);
 
   // Handle disposition switch
   const handleSelectArahan = (type: ArahanTindakanType) => {
@@ -995,6 +1036,10 @@ export const SuratMasukManagerView: React.FC<SuratMasukManagerViewProps> = ({
       setPerkara('');
       setCustomTindakanText('');
       setSelectedTeacherIds([]);
+      // Ensure the newly saved record is immediately visible if user was filtering another month
+      if (selectedMonth && selectedMonth !== bulanLabel) {
+        setSelectedMonth(bulanLabel);
+      }
 
       const syncList = ['Daftar Surat Masuk'];
       if (linkedMaklumanIds.length > 0) syncList.push('Paparan Makluman Guru & Pentadbir');
@@ -1130,17 +1175,30 @@ export const SuratMasukManagerView: React.FC<SuratMasukManagerViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <input
-            type="month"
-            value={selectedMonth}
-            onClick={(e) => {
-              try {
-                (e.currentTarget as any).showPicker?.();
-              } catch {}
-            }}
-            onChange={(e) => setSelectedMonth(e.target.value)}
-            className="bg-slate-950 border border-slate-700 hover:border-blue-500 rounded-2xl px-3.5 py-2 text-xs font-bold text-white font-mono cursor-pointer [color-scheme:dark] transition"
-          />
+          <div className="flex items-center gap-1.5">
+            <input
+              type="month"
+              value={selectedMonth}
+              onClick={(e) => {
+                try {
+                  (e.currentTarget as any).showPicker?.();
+                } catch {}
+              }}
+              onChange={(e) => setSelectedMonth(e.target.value)}
+              className="bg-slate-950 border border-slate-700 hover:border-blue-500 rounded-2xl px-3.5 py-2 text-xs font-bold text-white font-mono cursor-pointer [color-scheme:dark] transition"
+            />
+            <button
+              type="button"
+              onClick={() => setSelectedMonth('')}
+              className={`px-3 py-2 rounded-2xl text-xs font-bold border transition cursor-pointer whitespace-nowrap ${
+                !selectedMonth
+                  ? 'bg-indigo-600 text-white border-indigo-400'
+                  : 'bg-slate-950 text-slate-300 border-slate-700 hover:border-indigo-400 hover:text-white'
+              }`}
+            >
+              Semua ({records.length})
+            </button>
+          </div>
 
           <div className="flex bg-slate-950 p-1 rounded-2xl border border-slate-800">
             <button
@@ -1211,15 +1269,89 @@ export const SuratMasukManagerView: React.FC<SuratMasukManagerViewProps> = ({
             </div>
           </div>
 
+          {loadError && (
+            <div className="p-4 rounded-2xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">Ralat memuatkan rekod surat masuk</p>
+                <p className="text-rose-300/90 mt-0.5">{loadError}</p>
+              </div>
+            </div>
+          )}
+
+          {monthSummary.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="text-slate-400 font-bold mr-1">Rekod Mengikut Bulan:</span>
+              <button
+                type="button"
+                onClick={() => setSelectedMonth('')}
+                className={`px-2.5 py-1 rounded-lg border font-bold transition cursor-pointer ${
+                  !selectedMonth
+                    ? 'bg-indigo-600/30 border-indigo-400 text-indigo-200'
+                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                }`}
+              >
+                Semua ({records.length})
+              </button>
+              {monthSummary.map((m) => (
+                <button
+                  key={m.month}
+                  type="button"
+                  onClick={() => setSelectedMonth(m.month === 'LAIN' ? '' : m.month)}
+                  className={`px-2.5 py-1 rounded-lg border font-mono font-bold transition cursor-pointer ${
+                    selectedMonth === m.month
+                      ? 'bg-blue-600/30 border-blue-400 text-blue-200'
+                      : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {m.month} ({m.count})
+                </button>
+              ))}
+            </div>
+          )}
+
           {loading ? (
             <div className="py-12 text-center text-xs text-slate-400 font-mono">
               Memuatkan rekod surat masuk...
             </div>
           ) : filteredRecords.length === 0 ? (
-            <div className="py-12 text-center space-y-2 text-slate-400 text-xs">
+            <div className="py-12 text-center space-y-3 text-slate-400 text-xs">
               <FolderOpen className="w-8 h-8 text-slate-600 mx-auto" />
-              <p className="font-bold text-slate-300">Tiada rekod surat masuk bagi bulan ini.</p>
-              <p>Klik "+ Rekod Surat Masuk" di penjuru kanan atas untuk mula mendaftar surat.</p>
+              <p className="font-bold text-slate-300">
+                {searchQuery.trim()
+                  ? `Tiada rekod surat masuk sepadan dengan "${searchQuery.trim()}".`
+                  : selectedMonth
+                  ? `Tiada rekod surat masuk bagi bulan ${selectedMonth}.`
+                  : 'Tiada rekod surat masuk ditemui lagi.'}
+              </p>
+              {records.length > 0 && selectedMonth && !searchQuery.trim() ? (
+                <div className="space-y-2">
+                  <p className="text-amber-300 font-semibold">
+                    Ditemui <strong>{records.length}</strong> rekod surat masuk dalam bulan lain:
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedMonth('')}
+                      className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs cursor-pointer"
+                    >
+                      Papar Semua Rekod ({records.length})
+                    </button>
+                    {monthSummary.slice(0, 6).map((m) => (
+                      <button
+                        key={`jump-${m.month}`}
+                        type="button"
+                        onClick={() => setSelectedMonth(m.month === 'LAIN' ? '' : m.month)}
+                        className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-mono font-bold text-xs cursor-pointer"
+                      >
+                        {m.month} ({m.count})
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <p>Klik "+ Rekod Surat Masuk" di penjuru kanan atas untuk mula mendaftar surat.</p>
+              )}
             </div>
           ) : (
             <div className="overflow-x-auto">

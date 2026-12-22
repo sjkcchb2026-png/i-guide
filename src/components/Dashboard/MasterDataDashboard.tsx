@@ -1702,7 +1702,7 @@ export default function MasterDataDashboard({
 
       // 1. If any student_master docs belong to selectedAcademicYear with a class but aren't in 'students', enroll them
       if (classStudentStats.unlinkedMastersForSession.length > 0) {
-        const enrollBatch = writeBatch(db);
+        let enrollBatch = writeBatch(db);
         let opCount = 0;
         for (const sm of classStudentStats.unlinkedMastersForSession) {
           const normClass = String(sm.currentClass || '').trim().toUpperCase();
@@ -1736,6 +1736,7 @@ export default function MasterDataDashboard({
           opCount++;
           if (opCount >= 400) {
             await enrollBatch.commit();
+            enrollBatch = writeBatch(db);
             opCount = 0;
           }
         }
@@ -1899,16 +1900,83 @@ export default function MasterDataDashboard({
   const [studentForm, setStudentForm] = useState<Partial<StudentMaster>>({
     student_id: '', name: '', gender: 'L', race: 'Melayu', phone: '', email: ''
   });
+  const [studentFormClassPreset, setStudentFormClassPreset] = useState<string>('');
 
   const [enrollmentStudentId, setEnrollmentStudentId] = useState('');
   const [enrollmentClassId, setEnrollmentClassId] = useState('');
   const [showEnrollmentModal, setShowEnrollmentModal] = useState(false);
+
+  const [studentActionMessage, setStudentActionMessage] = useState<{
+    type: 'success' | 'info' | 'error';
+    text: string;
+  } | null>(null);
+  const [promoClassFilter, setPromoClassFilter] = useState<string>('ALL');
 
   // Promotion States
   const [selectedPromoStudents, setSelectedPromoStudents] = useState<string[]>([]);
   const [promoTargetYear, setPromoTargetYear] = useState('');
   const [promoTargetClassId, setPromoTargetClassId] = useState('');
   const [promoClasses, setPromoClasses] = useState<ClassConfig[]>([]);
+
+  // Auto-Naik Kelas States
+  const [otherSessionCounts, setOtherSessionCounts] = useState<Array<{ year: string; count: number }>>([]);
+  const [showAutoPromoteModal, setShowAutoPromoteModal] = useState(false);
+  const [autoPromoSourceYear, setAutoPromoSourceYear] = useState('');
+  const [autoPromoTargetYear, setAutoPromoTargetYear] = useState('');
+  const [autoPromoIncludePrasekolah, setAutoPromoIncludePrasekolah] = useState(true);
+  const [isAutoPromoting, setIsAutoPromoting] = useState(false);
+
+  const formatYearLevelLabel = (year?: number | null): string => {
+    const n = Number(year);
+    if (!Number.isFinite(n) || n === 0) return 'Prasekolah';
+    return `Tahun ${n}`;
+  };
+
+  useEffect(() => {
+    // Pick sensible default target year (e.g., 2026 -> 2027) instead of falling back to an older year
+    const currentNum = parseInt(String(selectedAcademicYear || ''), 10);
+    if (Number.isFinite(currentNum)) {
+      const nextYearStr = String(currentNum + 1);
+      const hasNext = academicYears.some((ay) => ay.year === nextYearStr);
+      if (hasNext) {
+        setPromoTargetYear(nextYearStr);
+      } else {
+        setPromoTargetYear('');
+      }
+    }
+    setSelectedPromoStudents([]);
+    setPromoClassFilter('ALL');
+  }, [selectedAcademicYear, academicYears]);
+
+  // Detect student enrollments in other academic years whenever the current session has none
+  useEffect(() => {
+    if (activeSubTab !== 'students' || activeEnrollments.length > 0) {
+      if (activeEnrollments.length > 0) setOtherSessionCounts([]);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const snap = await getDocs(collection(db, 'students'));
+        if (cancelled) return;
+        const counts = new Map<string, number>();
+        for (const d of snap.docs) {
+          const data = d.data() as any;
+          if (!belongsToSchool(data, activeSchoolCode)) continue;
+          const yr = String(data.academic_year || '').trim();
+          if (!yr || yr === selectedAcademicYear) continue;
+          counts.set(yr, (counts.get(yr) || 0) + 1);
+        }
+        const sorted = Array.from(counts.entries())
+          .map(([year, count]) => ({ year, count }))
+          .sort((a, b) => b.year.localeCompare(a.year));
+        setOtherSessionCounts(sorted);
+      } catch (err) {
+        console.warn('Could not scan other session enrollments:', err);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [activeSubTab, activeEnrollments.length, activeSchoolCode, selectedAcademicYear]);
 
   useEffect(() => {
     if (promoTargetYear) {
@@ -1920,46 +1988,162 @@ export default function MasterDataDashboard({
             .map(d => ({ id: d.id, ...d.data() } as ClassConfig))
         );
       });
+    } else {
+      setPromoClasses([]);
     }
   }, [promoTargetYear, activeSchoolCode]);
 
-  const openStudentModal = (student: StudentMaster | null) => {
+  const filteredPromoEnrollments = useMemo(() => {
+    if (promoClassFilter === 'ALL') return activeEnrollments;
+    return activeEnrollments.filter(
+      (ae) => String(ae.class || '').trim().toUpperCase() === promoClassFilter
+    );
+  }, [activeEnrollments, promoClassFilter]);
+
+  const availableEnrollmentClassNames = useMemo(() => {
+    return Array.from(
+      new Set(
+        activeEnrollments
+          .map((ae) => String(ae.class || '').trim().toUpperCase())
+          .filter(Boolean)
+      )
+    ).sort();
+  }, [activeEnrollments]);
+
+  const enrollmentByStudentId = useMemo(() => {
+    const map = new Map<string, Student>();
+    for (const ae of activeEnrollments) {
+      map.set(ae.student_id, ae);
+    }
+    return map;
+  }, [activeEnrollments]);
+
+  const ensurePrasekolahClassDoc = async (targetYear: string): Promise<ClassConfig> => {
+    const existing = classes.find(
+      (c) => c.academicYear === targetYear && String(c.name || '').trim().toUpperCase() === 'PRASEKOLAH'
+    );
+    if (existing) return existing;
+    const aySlug = targetYear.replace(/\//g, '-');
+    const classId = scopedDocId(activeSchoolCode, `${aySlug}_PRASEKOLAH`);
+    const payload: ClassConfig = {
+      id: classId,
+      schoolCode: activeSchoolCode,
+      name: 'PRASEKOLAH',
+      academicYear: targetYear,
+      yearGroup: 0,
+      classTeacherId: '',
+      classTeacherName: '',
+    };
+    await setDoc(doc(db, 'classes', classId), deepSanitizeFirestore(payload), { merge: true });
+    return payload;
+  };
+
+  const openStudentModal = (student: StudentMaster | null, presetClass: string = '') => {
     if (student) {
       setEditingStudent(student);
       setStudentForm(student);
+      setStudentFormClassPreset('');
     } else {
       setEditingStudent(null);
       setStudentForm({
         student_id: '', name: '', gender: 'L', race: 'Melayu', phone: '', email: ''
       });
+      setStudentFormClassPreset(presetClass);
     }
     setShowStudentModal(true);
   };
 
+  const openAutoPromoteModal = (defaultSource?: string, defaultTarget?: string) => {
+    const fallbackSrc =
+      defaultSource ||
+      (activeEnrollments.length > 0
+        ? selectedAcademicYear
+        : otherSessionCounts[0]?.year || selectedAcademicYear);
+    const srcNum = parseInt(fallbackSrc, 10);
+    const fallbackTarget =
+      defaultTarget ||
+      (activeEnrollments.length === 0 && fallbackSrc !== selectedAcademicYear
+        ? selectedAcademicYear
+        : Number.isFinite(srcNum)
+        ? String(srcNum + 1)
+        : '');
+    setAutoPromoSourceYear(fallbackSrc);
+    setAutoPromoTargetYear(fallbackTarget);
+    setAutoPromoIncludePrasekolah(true);
+    setShowAutoPromoteModal(true);
+  };
+
   const saveStudentMaster = async () => {
     if (!studentForm.name || !studentForm.student_id) {
-      alert('Sila masukkan ID Murid dan Nama.');
+      setStudentActionMessage({ type: 'error', text: 'Sila masukkan ID Murid dan Nama.' });
       return;
     }
     setLoading(true);
     try {
       const rawId = studentForm.student_id.toUpperCase().trim();
       const sId = editingStudent ? rawId : scopedDocId(activeSchoolCode, rawId);
-      await setDoc(doc(db, 'student_master', sId), deepSanitizeFirestore({
+      const upperName = studentForm.name.trim().toUpperCase();
+
+      let targetClassPayload: ClassConfig | null = null;
+      if (!editingStudent && studentFormClassPreset) {
+        if (studentFormClassPreset === '__PRASEKOLAH__') {
+          targetClassPayload = await ensurePrasekolahClassDoc(selectedAcademicYear);
+        } else {
+          targetClassPayload = classes.find((c) => c.id === studentFormClassPreset) || null;
+        }
+      }
+
+      const masterUpdate: Record<string, any> = {
         ...studentForm,
+        name: upperName,
         schoolCode: activeSchoolCode,
-        student_id: sId
-      }), { merge: true });
+        student_id: sId,
+      };
+      if (targetClassPayload) {
+        masterUpdate.currentClass = targetClassPayload.name;
+        masterUpdate.currentYear = targetClassPayload.yearGroup;
+        masterUpdate.academicYear = selectedAcademicYear;
+      }
+
+      await setDoc(doc(db, 'student_master', sId), deepSanitizeFirestore(masterUpdate), { merge: true });
+
+      if (targetClassPayload) {
+        const enrollId = scopedDocId(activeSchoolCode, `${sId}_${selectedAcademicYear.replace(/\//g, '-')}`);
+        await setDoc(doc(db, 'students', enrollId), deepSanitizeFirestore({
+          id: enrollId,
+          schoolCode: activeSchoolCode,
+          student_id: sId,
+          name: upperName,
+          gender: studentForm.gender || 'L',
+          race: studentForm.race || 'Melayu',
+          class: targetClassPayload.name,
+          year: targetClassPayload.yearGroup,
+          academic_year: selectedAcademicYear,
+          guardianPhone: studentForm.phone || '',
+        }), { merge: true });
+      }
 
       await logAuditTrail(
         editingStudent ? 'UPDATE' : 'CREATE',
         1,
         sId,
-        `${editingStudent ? 'Kemas kini' : 'Daftar'} profil murid master: ${studentForm.name} (ID: ${sId})`
+        `${editingStudent ? 'Kemas kini' : 'Daftar'} profil murid master: ${upperName} (ID: ${sId})${
+          targetClassPayload ? ` · Kelas: ${targetClassPayload.name} (${selectedAcademicYear})` : ''
+        }`
       );
 
       setShowStudentModal(false);
-      await fetchEnrollments(selectedAcademicYear);
+      setStudentFormClassPreset('');
+      setStudentActionMessage({
+        type: 'success',
+        text: targetClassPayload
+          ? `Berjaya mendaftar ${upperName} terus ke kelas ${targetClassPayload.name} (Sesi ${selectedAcademicYear}).`
+          : `Profil murid ${upperName} berjaya disimpan.`,
+      });
+      await Promise.all([
+        fetchClasses(selectedAcademicYear),
+        fetchEnrollments(selectedAcademicYear),
+      ]);
     } catch (e) {
       handleFirestoreError(e, OperationType.WRITE, `student_master/${studentForm.student_id}`);
     }
@@ -1968,15 +2152,18 @@ export default function MasterDataDashboard({
 
   const saveClassEnrollment = async () => {
     if (!enrollmentStudentId || !enrollmentClassId) {
-      alert('Sila pilih murid dan kelas.');
+      setStudentActionMessage({ type: 'error', text: 'Sila pilih murid dan kelas.' });
       return;
     }
     setLoading(true);
     try {
       const master = studentMasters.find(s => s.student_id === enrollmentStudentId);
-      const targetClass = classes.find(c => c.id === enrollmentClassId);
+      const targetClass =
+        enrollmentClassId === '__PRASEKOLAH__'
+          ? await ensurePrasekolahClassDoc(selectedAcademicYear)
+          : classes.find(c => c.id === enrollmentClassId);
       if (!master || !targetClass) {
-        alert('Ralat data murid atau kelas.');
+        setStudentActionMessage({ type: 'error', text: 'Ralat data murid atau kelas tidak ditemui.' });
         setLoading(false);
         return;
       }
@@ -1987,12 +2174,26 @@ export default function MasterDataDashboard({
         id: enrollId,
         schoolCode: activeSchoolCode,
         student_id: master.student_id,
+        apdmId: master.apdmId || '',
         name: master.name,
         gender: master.gender,
         race: master.race,
+        icNumber: master.icNumber || '',
+        maskedIc: master.maskedIc || '',
+        birthDate: master.birthDate || '',
+        birthYear: master.birthYear || 0,
+        age: master.age || 0,
+        guardianPhone: master.guardian1?.mobilePhone || master.guardian2?.mobilePhone || master.phone || '',
+        guardianName: master.guardian1?.name || '',
         class: targetClass.name,
         year: targetClass.yearGroup,
         academic_year: selectedAcademicYear
+      }), { merge: true });
+
+      await setDoc(doc(db, 'student_master', master.student_id), deepSanitizeFirestore({
+        currentClass: targetClass.name,
+        currentYear: targetClass.yearGroup,
+        academicYear: selectedAcademicYear,
       }), { merge: true });
 
       await logAuditTrail(
@@ -2005,7 +2206,14 @@ export default function MasterDataDashboard({
       setShowEnrollmentModal(false);
       setEnrollmentStudentId('');
       setEnrollmentClassId('');
-      await fetchEnrollments(selectedAcademicYear);
+      setStudentActionMessage({
+        type: 'success',
+        text: `${master.name} berjaya ditempatkan ke kelas ${targetClass.name} (Sesi ${selectedAcademicYear}).`,
+      });
+      await Promise.all([
+        fetchClasses(selectedAcademicYear),
+        fetchEnrollments(selectedAcademicYear),
+      ]);
     } catch (e) {
       handleFirestoreError(e, OperationType.WRITE, `students/${enrollmentStudentId}`);
     }
@@ -2014,37 +2222,64 @@ export default function MasterDataDashboard({
 
   const handlePromoteStudents = async () => {
     if (selectedPromoStudents.length === 0 || !promoTargetYear || !promoTargetClassId) {
-      alert('Sila pilih murid, sesi akademik sasaran, dan kelas sasaran.');
+      setStudentActionMessage({
+        type: 'error',
+        text: 'Sila pilih murid, sesi akademik sasaran, dan kelas sasaran.',
+      });
       return;
     }
     setLoading(true);
     try {
       const targetClass = promoClasses.find(c => c.id === promoTargetClassId);
       if (!targetClass) {
-        alert('Kelas sasaran tidak sah.');
+        setStudentActionMessage({ type: 'error', text: 'Kelas sasaran tidak sah.' });
         setLoading(false);
         return;
       }
 
-      const promoPromises = selectedPromoStudents.map(async (studentId) => {
-        const enrollment = activeEnrollments.find(e => e.student_id === studentId);
-        if (!enrollment) return;
+      const targetSlug = promoTargetYear.replace(/\//g, '-');
+      let batch = writeBatch(db);
+      let opCount = 0;
 
-        const enrollId = scopedDocId(activeSchoolCode, `${studentId}_${promoTargetYear.replace(/\//g, '-')}`);
-        await setDoc(doc(db, 'students', enrollId), deepSanitizeFirestore({
+      for (const studentId of selectedPromoStudents) {
+        const enrollment = activeEnrollments.find(e => e.student_id === studentId);
+        if (!enrollment) continue;
+
+        const enrollId = scopedDocId(activeSchoolCode, `${studentId}_${targetSlug}`);
+        batch.set(doc(db, 'students', enrollId), deepSanitizeFirestore({
           id: enrollId,
           schoolCode: activeSchoolCode,
           student_id: studentId,
+          apdmId: enrollment.apdmId || '',
           name: enrollment.name,
           gender: enrollment.gender || 'L',
           race: enrollment.race || 'Melayu',
+          icNumber: enrollment.icNumber || '',
+          maskedIc: enrollment.maskedIc || '',
+          birthDate: enrollment.birthDate || '',
+          birthYear: enrollment.birthYear || 0,
+          age: enrollment.age || 0,
+          guardianPhone: enrollment.guardianPhone || '',
+          guardianName: enrollment.guardianName || '',
           class: targetClass.name,
           year: targetClass.yearGroup,
           academic_year: promoTargetYear
         }), { merge: true });
-      });
-
-      await Promise.all(promoPromises);
+        batch.set(doc(db, 'student_master', studentId), deepSanitizeFirestore({
+          currentClass: targetClass.name,
+          currentYear: targetClass.yearGroup,
+          academicYear: promoTargetYear,
+        }), { merge: true });
+        opCount += 2;
+        if (opCount >= 400) {
+          await batch.commit();
+          batch = writeBatch(db);
+          opCount = 0;
+        }
+      }
+      if (opCount > 0) {
+        await batch.commit();
+      }
       
       await logAuditTrail(
         'STATE_CHANGE',
@@ -2053,15 +2288,191 @@ export default function MasterDataDashboard({
         `Menaikkan/memindahkan kelas berkelompok untuk ${selectedPromoStudents.length} murid ke Sesi ${promoTargetYear} (${targetClass.name})`
       );
 
-      alert(`Berjaya menaikkan/memindahkan ${selectedPromoStudents.length} murid ke Sesi ${promoTargetYear} (${targetClass.name})`);
+      setStudentActionMessage({
+        type: 'success',
+        text: `Berjaya menaikkan ${selectedPromoStudents.length} murid ke Sesi ${promoTargetYear} (${targetClass.name}). Rekod sesi asal kekal terpelihara.`,
+      });
       setSelectedPromoStudents([]);
-      setPromoTargetYear('');
       setPromoTargetClassId('');
       await fetchEnrollments(selectedAcademicYear);
     } catch (e) {
       handleFirestoreError(e, OperationType.WRITE, 'promotion_batch');
     }
     setLoading(false);
+  };
+
+  const handleExecuteAutoPromote = async () => {
+    const srcYear = autoPromoSourceYear.trim();
+    const dstYear = autoPromoTargetYear.trim();
+    if (!srcYear || !dstYear || srcYear === dstYear) {
+      setStudentActionMessage({
+        type: 'error',
+        text: 'Sila pilih Sesi Asal dan Sesi Sasaran yang berbeza.',
+      });
+      return;
+    }
+
+    setIsAutoPromoting(true);
+    setStudentActionMessage(null);
+    try {
+      const q = query(collection(db, 'students'), where('academic_year', '==', srcYear));
+      const snap = await getDocs(q);
+      const sourceEnrollments = snap.docs
+        .filter((d) => belongsToSchool(d.data() as any, activeSchoolCode))
+        .map((d) => ({ id: d.id, ...d.data() } as Student));
+
+      if (sourceEnrollments.length === 0) {
+        setStudentActionMessage({
+          type: 'info',
+          text: `Tiada rekod murid ditemui dalam Sesi ${srcYear} untuk dinaikkan kelas.`,
+        });
+        setShowAutoPromoteModal(false);
+        return;
+      }
+
+      const dstSlug = dstYear.replace(/\//g, '-');
+      const neededClasses = new Map<string, number>();
+      let promotedCount = 0;
+      let graduatedCount = 0;
+
+      // Ensure target academic year exists in academic_years list
+      if (!academicYears.some((ay) => ay.year === dstYear)) {
+        await setDoc(
+          doc(db, 'academic_years', scopedDocId(activeSchoolCode, dstSlug)),
+          deepSanitizeFirestore({
+            year: dstYear,
+            schoolCode: activeSchoolCode,
+            status: 'ACTIVE',
+          }),
+          { merge: true }
+        );
+      }
+
+      let batch = writeBatch(db);
+      let opCount = 0;
+
+      for (const st of sourceEnrollments) {
+        const curYear = inferYearGroupFromClassName(st.class, st.year);
+        if (curYear >= 6) {
+          graduatedCount++;
+          continue;
+        }
+        let nextYear = curYear + 1;
+        let nextClass = `TAHUN ${nextYear}`;
+        if (curYear === 0 && !autoPromoIncludePrasekolah) {
+          nextYear = 0;
+          nextClass = 'PRASEKOLAH';
+        }
+        neededClasses.set(nextClass, nextYear);
+
+        const enrollId = scopedDocId(activeSchoolCode, `${st.student_id}_${dstSlug}`);
+        batch.set(
+          doc(db, 'students', enrollId),
+          deepSanitizeFirestore({
+            id: enrollId,
+            schoolCode: activeSchoolCode,
+            student_id: st.student_id,
+            apdmId: st.apdmId || '',
+            name: st.name,
+            gender: st.gender || 'L',
+            race: st.race || 'Melayu',
+            icNumber: st.icNumber || '',
+            maskedIc: st.maskedIc || '',
+            birthDate: st.birthDate || '',
+            birthYear: st.birthYear || 0,
+            age: st.age || 0,
+            guardianPhone: st.guardianPhone || '',
+            guardianName: st.guardianName || '',
+            class: nextClass,
+            year: nextYear,
+            academic_year: dstYear,
+          }),
+          { merge: true }
+        );
+        batch.set(
+          doc(db, 'student_master', st.student_id),
+          deepSanitizeFirestore({
+            currentClass: nextClass,
+            currentYear: nextYear,
+            academicYear: dstYear,
+          }),
+          { merge: true }
+        );
+        promotedCount++;
+        opCount += 2;
+        if (opCount >= 380) {
+          await batch.commit();
+          batch = writeBatch(db);
+          opCount = 0;
+        }
+      }
+
+      if (opCount > 0) {
+        await batch.commit();
+      }
+
+      // Auto-register missing target session classes so Daftar Kelas stays synced
+      if (neededClasses.size > 0) {
+        const cBatch = writeBatch(db);
+        let cOps = 0;
+        for (const [clsName, yg] of neededClasses.entries()) {
+          const classId = scopedDocId(activeSchoolCode, `${dstSlug}_${clsName}`);
+          const classRef = doc(db, 'classes', classId);
+          const classSnap = await getDoc(classRef);
+          if (!classSnap.exists()) {
+            cBatch.set(
+              classRef,
+              deepSanitizeFirestore({
+                id: classId,
+                schoolCode: activeSchoolCode,
+                name: clsName,
+                academicYear: dstYear,
+                yearGroup: yg,
+                classTeacherId: '',
+                classTeacherName: '',
+              }),
+              { merge: true }
+            );
+            cOps++;
+          }
+        }
+        if (cOps > 0) {
+          await cBatch.commit();
+        }
+      }
+
+      await logAuditTrail(
+        'STATE_CHANGE',
+        5,
+        `${srcYear}->${dstYear}`,
+        `Auto-Naik Kelas Pintar (${srcYear} → ${dstYear}): ${promotedCount} murid dinaikkan, ${graduatedCount} murid Tahun 6 tamat.`
+      );
+
+      setShowAutoPromoteModal(false);
+      setStudentActionMessage({
+        type: 'success',
+        text: `Auto-Naik Kelas (${srcYear} → ${dstYear}) berjaya! ${promotedCount} murid telah ditempatkan ke kelas baharu${
+          graduatedCount > 0 ? ` (${graduatedCount} murid Tahun 6 tamat sekolah dan kekal dalam sejarah ${srcYear})` : ''
+        }.`,
+      });
+      await fetchAcademicYears();
+      if (selectedAcademicYear !== dstYear) {
+        setSelectedAcademicYear(dstYear);
+      } else {
+        await Promise.all([
+          fetchClasses(dstYear),
+          fetchEnrollments(dstYear),
+        ]);
+      }
+    } catch (e: any) {
+      console.error('Auto-promote error:', e);
+      setStudentActionMessage({
+        type: 'error',
+        text: `Gagal melaksanakan Auto-Naik Kelas: ${e?.message || 'Ralat pangkalan data.'}`,
+      });
+    } finally {
+      setIsAutoPromoting(false);
+    }
   };
 
   // ==========================================
@@ -3858,6 +4269,12 @@ export default function MasterDataDashboard({
                       {isSyncingClasses ? 'Menyegerak...' : 'Auto-Segerak (Murid & MySG)'}
                     </button>
                     <button
+                      onClick={() => setActiveSubTab('students')}
+                      className="flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-xs uppercase px-4 py-2.5 rounded-xl shadow-md transition-all cursor-pointer"
+                    >
+                      <ArrowRight size={14} /> Naik Kelas / Tambah Murid
+                    </button>
+                    <button
                       onClick={() => {
                         setEditingClassId(null);
                         setClassForm({ name: '', yearGroup: 4, classTeacherId: '' });
@@ -4171,6 +4588,26 @@ export default function MasterDataDashboard({
             {/* ======================================================== */}
             {activeSubTab === 'students' && (
               <div className="bg-white p-8 rounded-3xl border border-slate-200 shadow-md space-y-8">
+                {studentActionMessage && (
+                  <div
+                    className={`flex items-start justify-between gap-3 px-4 py-3 rounded-2xl border text-xs font-bold ${
+                      studentActionMessage.type === 'success'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : studentActionMessage.type === 'error'
+                        ? 'bg-rose-50 border-rose-200 text-rose-800'
+                        : 'bg-sky-50 border-sky-200 text-sky-800'
+                    }`}
+                  >
+                    <span>{studentActionMessage.text}</span>
+                    <button
+                      onClick={() => setStudentActionMessage(null)}
+                      className="opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                )}
+
                 {/* 1. Student Directory */}
                 <div>
                   <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6 border-b border-slate-100 pb-4">
@@ -4179,7 +4616,7 @@ export default function MasterDataDashboard({
                         Direktori & Profil Murid Induk (Student Master)
                       </h3>
                       <p className="text-xs text-slate-400 mt-1">
-                        Profil statik biografi murid. Penempatan kelas dilakukan mengikut tahun sesi akademik di bahagian bawah.
+                        Profil statik biografi murid ({studentMasters.length} rekod). Penempatan & naik kelas diuruskan di bahagian bawah.
                       </p>
                     </div>
                     <div className="flex flex-wrap gap-2">
@@ -4193,14 +4630,20 @@ export default function MasterDataDashboard({
                         <UploadCloud size={14} /> Import APDM (.xlsx)
                       </button>
                       <button
+                        onClick={() => openStudentModal(null, '__PRASEKOLAH__')}
+                        className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs uppercase px-4 py-2.5 rounded-xl shadow-md transition-all cursor-pointer"
+                      >
+                        <Plus size={14} /> Tambah Murid Prasekolah
+                      </button>
+                      <button
                         onClick={() => openStudentModal(null)}
-                        className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs uppercase px-4 py-2.5 rounded-xl shadow-md transition-all"
+                        className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs uppercase px-4 py-2.5 rounded-xl shadow-md transition-all cursor-pointer"
                       >
                         <Plus size={14} /> Daftar Murid Baharu
                       </button>
                       <button
                         onClick={() => setShowEnrollmentModal(true)}
-                        className="flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-xs uppercase px-4 py-2.5 rounded-xl shadow-md transition-all"
+                        className="flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-xs uppercase px-4 py-2.5 rounded-xl shadow-md transition-all cursor-pointer"
                       >
                         <Plus size={14} /> Hubungkan Kelas Murid
                       </button>
@@ -4213,38 +4656,57 @@ export default function MasterDataDashboard({
                         <tr className="bg-slate-50 text-slate-400 text-[10px] font-black uppercase tracking-wider border-b border-slate-100">
                           <th className="px-6 py-4">ID Murid</th>
                           <th className="px-6 py-4">Nama Murid</th>
+                          <th className="px-6 py-4">Kelas ({selectedAcademicYear})</th>
                           <th className="px-6 py-4">Jantina</th>
                           <th className="px-6 py-4">Kaum</th>
                           <th className="px-6 py-4 text-right">Tindakan</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 text-xs font-bold text-slate-700">
-                        {studentMasters.map(s => (
-                          <tr key={s.student_id} className="hover:bg-slate-50/50 transition-colors">
-                            <td className="px-6 py-4 font-mono text-slate-500">{s.student_id}</td>
-                            <td className="px-6 py-4 text-slate-900 uppercase">
-                              <button
-                                type="button"
-                                onClick={() => setActiveProfileStudentId(s.student_id)}
-                                className="text-left font-bold text-slate-900 hover:text-blue-600 hover:underline uppercase transition-colors cursor-pointer flex items-center gap-1.5"
-                                title="Klik untuk buka Profil Lengkap Murid & Maklumat Kecemasan"
-                              >
-                                <span>{s.name}</span>
-                                <span className="text-[10px] text-blue-500 font-normal">📋</span>
-                              </button>
-                            </td>
-                            <td className="px-6 py-4">{s.gender === 'P' ? 'Perempuan' : 'Lelaki'}</td>
-                            <td className="px-6 py-4">{s.race}</td>
-                            <td className="px-6 py-4 text-right">
-                              <button
-                                onClick={() => openStudentModal(s)}
-                                className="text-blue-600 hover:text-blue-800 p-1"
-                              >
-                                <Edit3 size={14} />
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
+                        {studentMasters.map(s => {
+                          const curEnroll = enrollmentByStudentId.get(s.student_id);
+                          return (
+                            <tr key={s.student_id} className="hover:bg-slate-50/50 transition-colors">
+                              <td className="px-6 py-4 font-mono text-slate-500">{s.student_id}</td>
+                              <td className="px-6 py-4 text-slate-900 uppercase">
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveProfileStudentId(s.student_id)}
+                                  className="text-left font-bold text-slate-900 hover:text-blue-600 hover:underline uppercase transition-colors cursor-pointer flex items-center gap-1.5"
+                                  title="Klik untuk buka Profil Lengkap Murid & Maklumat Kecemasan"
+                                >
+                                  <span>{s.name}</span>
+                                  <span className="text-[10px] text-blue-500 font-normal">📋</span>
+                                </button>
+                              </td>
+                              <td className="px-6 py-4">
+                                {curEnroll ? (
+                                  <span className="text-[10px] font-black uppercase text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-lg">
+                                    {curEnroll.class}
+                                  </span>
+                                ) : s.currentClass ? (
+                                  <span className="text-[10px] font-black uppercase text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-lg">
+                                    {s.currentClass} ({s.academicYear || '-'})
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] font-bold uppercase text-slate-400">
+                                    Belum Ada Kelas
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-6 py-4">{s.gender === 'P' ? 'Perempuan' : 'Lelaki'}</td>
+                              <td className="px-6 py-4">{s.race}</td>
+                              <td className="px-6 py-4 text-right">
+                                <button
+                                  onClick={() => openStudentModal(s)}
+                                  className="text-blue-600 hover:text-blue-800 p-1 cursor-pointer"
+                                >
+                                  <Edit3 size={14} />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -4252,82 +4714,167 @@ export default function MasterDataDashboard({
 
                 {/* 2. Active Enrollments & Promotions */}
                 <div className="border-t border-slate-200 pt-8">
-                  <div className="mb-6">
-                    <h3 className="text-lg font-black italic uppercase tracking-tight text-slate-800">
-                      Penempatan & Kenaikan Kelas Sesi {selectedAcademicYear}
-                    </h3>
-                    <p className="text-xs text-slate-400 mt-1">
-                      Pilih murid yang ingin dipromosikan (naik kelas) ke Sesi Akademik sasaran. Sejarah kelas lama akan terus dikekalkan.
-                    </p>
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
+                    <div>
+                      <h3 className="text-lg font-black italic uppercase tracking-tight text-slate-800">
+                        Penempatan & Kenaikan Kelas Sesi {selectedAcademicYear}
+                      </h3>
+                      <p className="text-xs text-slate-400 mt-1">
+                        Pilih murid untuk naik kelas secara manual, atau guna Auto-Naik Kelas Pintar (Prasekolah → T1 → T2 → ... → T6). Sejarah sesi lama kekal terpelihara.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {activeEnrollments.length > 0 && (
+                        <select
+                          value={promoClassFilter}
+                          onChange={(e) => {
+                            setPromoClassFilter(e.target.value);
+                            setSelectedPromoStudents([]);
+                          }}
+                          className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-700 focus:outline-none"
+                        >
+                          <option value="ALL">Semua Kelas ({activeEnrollments.length})</option>
+                          {availableEnrollmentClassNames.map((cls) => (
+                            <option key={cls} value={cls}>
+                              {cls} ({activeEnrollments.filter((a) => String(a.class || '').trim().toUpperCase() === cls).length})
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      <button
+                        onClick={() => openAutoPromoteModal()}
+                        className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs uppercase px-4 py-2.5 rounded-xl shadow-md transition-all cursor-pointer"
+                      >
+                        <Sparkles size={14} /> Auto-Naik Kelas
+                      </button>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
                     {/* Active Enrollment Table */}
                     <div className="lg:col-span-3 overflow-x-auto rounded-2xl border border-slate-200">
-                      <table className="w-full text-left border-collapse">
-                        <thead>
-                          <tr className="bg-slate-50 text-slate-400 text-[10px] font-black uppercase tracking-wider border-b border-slate-100">
-                            <th className="px-4 py-4 w-10">
-                              <input
-                                type="checkbox"
-                                onChange={(e) => {
-                                  if (e.target.checked) setSelectedPromoStudents(activeEnrollments.map(ae => ae.student_id));
-                                  else setSelectedPromoStudents([]);
-                                }}
-                                checked={selectedPromoStudents.length === activeEnrollments.length && activeEnrollments.length > 0}
-                              />
-                            </th>
-                            <th className="px-6 py-4">ID Murid</th>
-                            <th className="px-6 py-4">Nama</th>
-                            <th className="px-6 py-4">Kelas Semasa</th>
-                            <th className="px-6 py-4">Tahun / Aliran</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100 text-xs font-bold text-slate-700">
-                          {activeEnrollments.map(ae => (
-                            <tr key={ae.id} className="hover:bg-slate-50/50 transition-colors">
-                              <td className="px-4 py-4">
+                      {activeEnrollments.length === 0 ? (
+                        <div className="py-14 px-6 text-center space-y-4 bg-slate-50/70">
+                          <GraduationCap size={38} className="mx-auto text-slate-300" />
+                          <div className="space-y-1">
+                            <p className="text-sm font-black text-slate-700">
+                              Tiada penempatan kelas murid bagi Sesi {selectedAcademicYear} lagi.
+                            </p>
+                            {otherSessionCounts.length > 0 ? (
+                              <p className="text-xs text-slate-500 font-semibold max-w-lg mx-auto">
+                                Data murid ditemui dalam{' '}
+                                <strong>
+                                  {otherSessionCounts.map((o) => `Sesi ${o.year} (${o.count} murid)`).join(', ')}
+                                </strong>
+                                . Anda boleh terus naikkan semua murid ke Sesi {selectedAcademicYear} dengan satu klik.
+                              </p>
+                            ) : (
+                              <p className="text-xs text-slate-500 font-semibold">
+                                Sila import fail APDM (.xlsx) atau tambah murid Prasekolah secara manual terlebih dahulu.
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                            {otherSessionCounts.length > 0 && (
+                              <>
+                                <button
+                                  onClick={() => openAutoPromoteModal(otherSessionCounts[0].year, selectedAcademicYear)}
+                                  className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs uppercase px-5 py-2.5 rounded-xl shadow-md cursor-pointer"
+                                >
+                                  <Sparkles size={14} /> Auto-Naik Kelas ({otherSessionCounts[0].year} → {selectedAcademicYear})
+                                </button>
+                                <button
+                                  onClick={() => setSelectedAcademicYear(otherSessionCounts[0].year)}
+                                  className="inline-flex items-center gap-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-extrabold text-xs uppercase px-4 py-2.5 rounded-xl cursor-pointer"
+                                >
+                                  Tukar ke Sesi {otherSessionCounts[0].year}
+                                </button>
+                              </>
+                            )}
+                            <button
+                              onClick={() => openStudentModal(null, '__PRASEKOLAH__')}
+                              className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs uppercase px-4 py-2.5 rounded-xl cursor-pointer"
+                            >
+                              <Plus size={14} /> Tambah Murid Prasekolah
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <table className="w-full text-left border-collapse">
+                          <thead>
+                            <tr className="bg-slate-50 text-slate-400 text-[10px] font-black uppercase tracking-wider border-b border-slate-100">
+                              <th className="px-4 py-4 w-10">
                                 <input
                                   type="checkbox"
-                                  checked={selectedPromoStudents.includes(ae.student_id)}
                                   onChange={(e) => {
-                                    if (e.target.checked) setSelectedPromoStudents([...selectedPromoStudents, ae.student_id]);
-                                    else setSelectedPromoStudents(selectedPromoStudents.filter(id => id !== ae.student_id));
+                                    if (e.target.checked) setSelectedPromoStudents(filteredPromoEnrollments.map(ae => ae.student_id));
+                                    else setSelectedPromoStudents([]);
                                   }}
+                                  checked={
+                                    filteredPromoEnrollments.length > 0 &&
+                                    selectedPromoStudents.length === filteredPromoEnrollments.length
+                                  }
                                 />
-                              </td>
-                              <td className="px-6 py-4 font-mono text-slate-500">{ae.student_id}</td>
-                              <td className="px-6 py-4 text-slate-900 uppercase">
-                                <button
-                                  type="button"
-                                  onClick={() => setActiveProfileStudentId(ae.student_id)}
-                                  className="text-left font-bold text-slate-900 hover:text-blue-600 hover:underline uppercase transition-colors cursor-pointer flex items-center gap-1.5"
-                                  title="Klik untuk buka Profil Lengkap Murid & Maklumat Kecemasan"
-                                >
-                                  <span>{ae.name}</span>
-                                  <span className="text-[10px] text-blue-500 font-normal">📋</span>
-                                </button>
-                              </td>
-                              <td className="px-6 py-4 uppercase text-blue-600">{ae.class}</td>
-                              <td className="px-6 py-4">Tahun {ae.year}</td>
+                              </th>
+                              <th className="px-6 py-4">ID Murid</th>
+                              <th className="px-6 py-4">Nama</th>
+                              <th className="px-6 py-4">Kelas Semasa</th>
+                              <th className="px-6 py-4">Tahun / Aliran</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 text-xs font-bold text-slate-700">
+                            {filteredPromoEnrollments.map(ae => (
+                              <tr key={ae.id} className="hover:bg-slate-50/50 transition-colors">
+                                <td className="px-4 py-4">
+                                  <input
+                                    type="checkbox"
+                                    checked={selectedPromoStudents.includes(ae.student_id)}
+                                    onChange={(e) => {
+                                      if (e.target.checked) setSelectedPromoStudents([...selectedPromoStudents, ae.student_id]);
+                                      else setSelectedPromoStudents(selectedPromoStudents.filter(id => id !== ae.student_id));
+                                    }}
+                                  />
+                                </td>
+                                <td className="px-6 py-4 font-mono text-slate-500">{ae.student_id}</td>
+                                <td className="px-6 py-4 text-slate-900 uppercase">
+                                  <button
+                                    type="button"
+                                    onClick={() => setActiveProfileStudentId(ae.student_id)}
+                                    className="text-left font-bold text-slate-900 hover:text-blue-600 hover:underline uppercase transition-colors cursor-pointer flex items-center gap-1.5"
+                                    title="Klik untuk buka Profil Lengkap Murid & Maklumat Kecemasan"
+                                  >
+                                    <span>{ae.name}</span>
+                                    <span className="text-[10px] text-blue-500 font-normal">📋</span>
+                                  </button>
+                                </td>
+                                <td className="px-6 py-4 uppercase text-blue-600">{ae.class}</td>
+                                <td className="px-6 py-4">{formatYearLevelLabel(ae.year)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      )}
                     </div>
 
                     {/* Promotion Panel */}
                     <div className="bg-slate-900 text-white p-6 rounded-3xl flex flex-col justify-between">
                       <div>
-                        <div className="flex items-center gap-2 mb-4 text-blue-400">
+                        <div className="flex items-center gap-2 mb-3 text-blue-400">
                           <Sparkles size={20} />
                           <h4 className="text-xs font-black uppercase tracking-wider">Kenaikan Kelas Pintar</h4>
                         </div>
-                        <p className="text-[11px] text-slate-400 leading-relaxed mb-6">
-                          Sistem memelihara integritas data dengan mendaftarkan tahun persidangan baru tanpa melupuskan rekod terdahulu.
+                        <p className="text-[11px] text-slate-400 leading-relaxed mb-4">
+                          Guna naik kelas automatik untuk semua aliran sekali gus, atau tanda murid secara manual di sebelah kiri.
                         </p>
 
-                        <div className="space-y-4">
+                        <button
+                          onClick={() => openAutoPromoteModal()}
+                          className="w-full mb-5 bg-emerald-500 hover:bg-emerald-600 text-white font-black text-[11px] uppercase py-2.5 rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer shadow-md"
+                        >
+                          <Sparkles size={14} /> Auto-Naik Semua Aliran
+                        </button>
+
+                        <div className="border-t border-slate-800 pt-4 space-y-4">
                           <div>
                             <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">Pilih Sesi Sasaran</label>
                             <select
@@ -4351,20 +4898,20 @@ export default function MasterDataDashboard({
                             >
                               <option value="">-- Pilih Kelas --</option>
                               {promoClasses.map(c => (
-                                <option key={c.id} value={c.id}>{c.name} (Tahun {c.yearGroup})</option>
+                                <option key={c.id} value={c.id}>{c.name} ({formatYearLevelLabel(c.yearGroup)})</option>
                               ))}
                             </select>
                           </div>
                         </div>
                       </div>
 
-                      <div className="mt-8">
+                      <div className="mt-6">
                         <div className="text-xs text-slate-400 mb-2">
                           Murid Terpilih: <strong className="text-white text-sm">{selectedPromoStudents.length}</strong>
                         </div>
                         <button
                           onClick={handlePromoteStudents}
-                          disabled={selectedPromoStudents.length === 0}
+                          disabled={selectedPromoStudents.length === 0 || !promoTargetYear || !promoTargetClassId}
                           className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-slate-800 disabled:text-slate-600 text-white font-extrabold text-xs uppercase py-3 rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer"
                         >
                           Laksanakan Naik Kelas <ArrowRight size={14} />
@@ -6344,8 +6891,18 @@ export default function MasterDataDashboard({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
           <div className="bg-white rounded-3xl border border-slate-200 max-w-sm w-full shadow-2xl p-8">
             <div className="flex justify-between items-center mb-6 border-b border-slate-100 pb-4">
-              <h4 className="text-sm font-black uppercase text-slate-800">{editingStudent ? 'Kemas Kini Profil Murid' : 'Daftar Profil Murid'}</h4>
-              <button onClick={() => setShowStudentModal(false)} className="text-slate-400 hover:text-slate-600"><X size={20} /></button>
+              <h4 className="text-sm font-black uppercase text-slate-800">
+                {editingStudent ? 'Kemas Kini Profil Murid' : studentFormClassPreset === '__PRASEKOLAH__' ? 'Tambah Murid Prasekolah' : 'Daftar Profil Murid'}
+              </h4>
+              <button
+                onClick={() => {
+                  setShowStudentModal(false);
+                  setStudentFormClassPreset('');
+                }}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X size={20} />
+              </button>
             </div>
 
             <div className="space-y-4">
@@ -6354,7 +6911,7 @@ export default function MasterDataDashboard({
                 <input
                   type="text"
                   disabled={!!editingStudent}
-                  placeholder="Contoh: S10255"
+                  placeholder="Contoh: 201234130123 atau PRA01"
                   value={studentForm.student_id || ''}
                   onChange={(e) => setStudentForm({ ...studentForm, student_id: e.target.value })}
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs font-bold text-slate-800 focus:outline-none"
@@ -6394,6 +6951,8 @@ export default function MasterDataDashboard({
                     <option value="Melayu">Melayu</option>
                     <option value="Cina">Cina</option>
                     <option value="India">India</option>
+                    <option value="Melanau">Melanau</option>
+                    <option value="Iban">Iban</option>
                     <option value="Bumiputera Sabah">Bumiputera Sabah</option>
                     <option value="Bumiputera Sarawak">Bumiputera Sarawak</option>
                     <option value="Lain-lain">Lain-lain</option>
@@ -6401,11 +6960,120 @@ export default function MasterDataDashboard({
                 </div>
               </div>
 
+              {!editingStudent && (
+                <div>
+                  <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">
+                    Penempatan Kelas Terus (Sesi {selectedAcademicYear})
+                  </label>
+                  <select
+                    value={studentFormClassPreset}
+                    onChange={(e) => setStudentFormClassPreset(e.target.value)}
+                    className="w-full bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-2.5 text-xs font-bold text-slate-800 focus:outline-none"
+                  >
+                    <option value="">-- Tanpa Kelas Dahulu --</option>
+                    <option value="__PRASEKOLAH__">PRASEKOLAH (Prasekolah · Automatik)</option>
+                    {classes.map(c => (
+                      <option key={c.id} value={c.id}>{c.name} ({formatYearLevelLabel(c.yearGroup)})</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <button
                 onClick={saveStudentMaster}
-                className="w-full bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs uppercase py-3 rounded-xl transition-all shadow-md"
+                className="w-full bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs uppercase py-3 rounded-xl transition-all shadow-md cursor-pointer"
               >
-                Simpan Profil Murid
+                {!editingStudent && studentFormClassPreset ? 'Simpan & Letak Kelas' : 'Simpan Profil Murid'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 4B: AUTO-NAIK KELAS PINTAR */}
+      {showAutoPromoteModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-3xl border border-slate-200 max-w-md w-full shadow-2xl p-8 space-y-5">
+            <div className="flex justify-between items-center border-b border-slate-100 pb-4">
+              <div className="flex items-center gap-2 text-emerald-700">
+                <Sparkles size={18} />
+                <h4 className="text-sm font-black uppercase">Auto-Naik Kelas Pintar</h4>
+              </div>
+              <button
+                disabled={isAutoPromoting}
+                onClick={() => setShowAutoPromoteModal(false)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">Dari Sesi Asal</label>
+                <input
+                  type="text"
+                  value={autoPromoSourceYear}
+                  onChange={(e) => setAutoPromoSourceYear(e.target.value)}
+                  placeholder="Contoh: 2026"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs font-bold text-slate-800 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">Ke Sesi Sasaran</label>
+                <input
+                  type="text"
+                  value={autoPromoTargetYear}
+                  onChange={(e) => setAutoPromoTargetYear(e.target.value)}
+                  placeholder="Contoh: 2027"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs font-bold text-slate-800 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-xs font-semibold text-slate-700 space-y-1.5">
+              <p className="text-[10px] font-black uppercase text-slate-400 mb-1.5">Peraturan Kenaikan Automatik</p>
+              <p>• <strong>Tahun 1 → Tahun 2</strong>, <strong>T2 → T3</strong>, <strong>T3 → T4</strong>, <strong>T4 → T5</strong>, <strong>T5 → T6</strong></p>
+              <p>• <strong>Tahun 6</strong>: Tamat sekolah (rekod kekal dalam sejarah {autoPromoSourceYear || 'asal'})</p>
+              <label className="flex items-start gap-2 pt-2 border-t border-slate-200 mt-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoPromoIncludePrasekolah}
+                  onChange={(e) => setAutoPromoIncludePrasekolah(e.target.checked)}
+                  className="mt-0.5 rounded text-emerald-600"
+                />
+                <span>
+                  Naikkan murid <strong>Prasekolah → Tahun 1</strong> (nyahtanda jika murid kekal di Prasekolah)
+                </span>
+              </label>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={isAutoPromoting}
+                onClick={() => setShowAutoPromoteModal(false)}
+                className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold text-xs uppercase cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={isAutoPromoting || !autoPromoSourceYear || !autoPromoTargetYear || autoPromoSourceYear === autoPromoTargetYear}
+                onClick={handleExecuteAutoPromote}
+                className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-black text-xs uppercase flex items-center gap-2 shadow-md cursor-pointer"
+              >
+                {isAutoPromoting ? (
+                  <>
+                    <RefreshCw size={14} className="animate-spin" />
+                    Memproses...
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 size={15} />
+                    Jalankan Naik Kelas
+                  </>
+                )}
               </button>
             </div>
           </div>
@@ -6418,7 +7086,7 @@ export default function MasterDataDashboard({
           <div className="bg-white rounded-3xl border border-slate-200 max-w-sm w-full shadow-2xl p-8">
             <div className="flex justify-between items-center mb-6 border-b border-slate-100 pb-4">
               <h4 className="text-sm font-black uppercase text-slate-800">Hubungkan Kelas Murid</h4>
-              <button onClick={() => setShowEnrollmentModal(false)} className="text-slate-400 hover:text-slate-600"><X size={20} /></button>
+              <button onClick={() => setShowEnrollmentModal(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer"><X size={20} /></button>
             </div>
 
             <div className="space-y-4">
@@ -6437,22 +7105,25 @@ export default function MasterDataDashboard({
               </div>
 
               <div>
-                <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">Pilih Kelas</label>
+                <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">Pilih Kelas (Sesi {selectedAcademicYear})</label>
                 <select
                   value={enrollmentClassId}
                   onChange={(e) => setEnrollmentClassId(e.target.value)}
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs font-bold text-slate-800 focus:outline-none"
                 >
                   <option value="">-- Pilih Kelas --</option>
+                  {!classes.some(c => String(c.name || '').trim().toUpperCase() === 'PRASEKOLAH') && (
+                    <option value="__PRASEKOLAH__">PRASEKOLAH (Prasekolah · Automatik)</option>
+                  )}
                   {classes.map(c => (
-                    <option key={c.id} value={c.id}>{c.name} (Tahun {c.yearGroup})</option>
+                    <option key={c.id} value={c.id}>{c.name} ({formatYearLevelLabel(c.yearGroup)})</option>
                   ))}
                 </select>
               </div>
 
               <button
                 onClick={saveClassEnrollment}
-                className="w-full bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs uppercase py-3 rounded-xl transition-all shadow-md"
+                className="w-full bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs uppercase py-3 rounded-xl transition-all shadow-md cursor-pointer"
               >
                 Hubungkan & Letak Kelas
               </button>

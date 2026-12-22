@@ -568,9 +568,9 @@ export const PaparanMaklumanView: React.FC<PaparanMaklumanViewProps> = ({
       return 'KURIKULUM';
     };
 
-    const q = query(collection(db, 'makluman_tasks'), orderBy('dueDate', 'asc'));
+    const colRef = collection(db, 'makluman_tasks');
     const unsub = onSnapshot(
-      q,
+      colRef,
       (snap) => {
         if (!isMounted) return;
         const loaded: MaklumanTaskItem[] = [];
@@ -609,6 +609,7 @@ export const PaparanMaklumanView: React.FC<PaparanMaklumanViewProps> = ({
             });
           }
         });
+        loaded.sort((a, b) => String(a.dueDate || '').localeCompare(String(b.dueDate || '')));
         setItems(loaded);
         setLoading(false);
       },
@@ -932,8 +933,14 @@ export const PaparanMaklumanView: React.FC<PaparanMaklumanViewProps> = ({
     const targetIds = item.targetTeacherIds || [];
     const supervisorIds = item.supervisorTeacherIds || [];
 
-    // 4. Direct ID match in targetTeacherIds or supervisorTeacherIds
-    if (targetIds.includes(teacherId) || supervisorIds.includes(teacherId)) return true;
+    // 4. Direct ID match in targetTeacherIds, supervisorTeacherIds, or creator (e.g. PO)
+    if (
+      targetIds.includes(teacherId) ||
+      supervisorIds.includes(teacherId) ||
+      (teacherId && item.createdByTeacherId === teacherId)
+    ) {
+      return true;
+    }
 
     // 5. Match against known aliases in activeTeachers (e.g. UID vs personnelId vs email)
     const matchingProfiles = activeTeachers.filter((t) => {
