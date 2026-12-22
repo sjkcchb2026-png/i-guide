@@ -20,6 +20,8 @@ import {
 import {
   collection,
   doc,
+  deleteDoc,
+  getDoc,
   onSnapshot,
   setDoc,
   writeBatch,
@@ -362,6 +364,9 @@ export const SuratMasukManagerView: React.FC<SuratMasukManagerViewProps> = ({
   const [internalAssignments, setInternalAssignments] = useState<SchoolAcademicAssignment[]>([]);
   const [localToast, setLocalToast] = useState<{ msg: string; type: 'info' | 'success' | 'warning' } | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [pendingDeleteRecord, setPendingDeleteRecord] = useState<SuratMasukRecord | null>(null);
+  const [deleting, setDeleting] = useState<boolean>(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const addToast = (msg: string, type: 'info' | 'success' | 'warning' = 'info') => {
     if (propAddToast) {
@@ -1165,7 +1170,15 @@ export const SuratMasukManagerView: React.FC<SuratMasukManagerViewProps> = ({
     } catch (err: any) {
       console.error('Error saving surat masuk:', err);
       markFirestoreWriteQuotaExhausted(err);
-      const readableErr = formatFirestoreSaveError(err);
+      let readableErr = formatFirestoreSaveError(err);
+      if (String(err?.code || err?.message || '').toLowerCase().includes('permission')) {
+        try {
+          const u = auth.currentUser;
+          const uSnap = u ? await getDoc(doc(db, 'users', u.uid)).catch(() => null) : null;
+          const uData = uSnap?.exists() ? uSnap.data() : null;
+          readableErr += ` [Akaun: ${u?.email || '-'} | Peranan: ${uData?.role || '-'} | Kod Sekolah Akaun: ${uData?.schoolCode || uData?.schoolId || '(tiada)'} | Kod Sekolah Aktif: ${activeSchoolCode}]`;
+        } catch {}
+      }
       setSaveError(readableErr);
       addToast(`Gagal menyimpan surat masuk: ${readableErr}`, 'warning');
     } finally {
@@ -1173,38 +1186,65 @@ export const SuratMasukManagerView: React.FC<SuratMasukManagerViewProps> = ({
     }
   };
 
-  const handleDeleteSurat = async (rec: SuratMasukRecord) => {
-    if (!window.confirm(`Adakah anda pasti ingin memadam rekod surat "${rec.perkara}" berserta automasi berkaitan?`)) {
-      return;
-    }
+  const requestDeleteSurat = (rec: SuratMasukRecord) => {
+    setDeleteError(null);
+    setPendingDeleteRecord(rec);
+  };
+
+  const handleConfirmDeleteSurat = async () => {
+    if (!pendingDeleteRecord) return;
+    const rec = pendingDeleteRecord;
     try {
-      setSaving(true);
-      const batch = writeBatch(db);
-      batch.delete(doc(db, 'surat_masuk_records', rec.id));
+      setDeleting(true);
+      setDeleteError(null);
 
-      if (rec.linkedMaklumanIds && rec.linkedMaklumanIds.length > 0) {
-        rec.linkedMaklumanIds.forEach((mId) => {
-          batch.delete(doc(db, 'makluman_tasks', mId));
+      // Phase 1: Delete primary record first so missing/stale linked docs never roll back deletion
+      await deleteDoc(doc(db, 'surat_masuk_records', rec.id));
+      clearFirestoreWriteQuotaExhausted();
+
+      // Phase 2: Best-effort cleanup of linked automation documents
+      const secondaryDeletes: Promise<void>[] = [];
+      if (Array.isArray(rec.linkedMaklumanIds)) {
+        rec.linkedMaklumanIds.filter(Boolean).forEach((mId) => {
+          secondaryDeletes.push(deleteDoc(doc(db, 'makluman_tasks', mId)));
         });
       }
-
-      if (rec.linkedUnavailabilityIds && rec.linkedUnavailabilityIds.length > 0) {
-        rec.linkedUnavailabilityIds.forEach((uId) => {
-          batch.delete(doc(db, 'staff_unavailability', uId));
+      if (Array.isArray(rec.linkedUnavailabilityIds)) {
+        rec.linkedUnavailabilityIds.filter(Boolean).forEach((uId) => {
+          secondaryDeletes.push(deleteDoc(doc(db, 'staff_unavailability', uId)));
         });
       }
-
       if (rec.linkedReliefAlertId) {
-        batch.delete(doc(db, 'relief_alerts_from_surat', rec.linkedReliefAlertId));
+        secondaryDeletes.push(deleteDoc(doc(db, 'relief_alerts_from_surat', rec.linkedReliefAlertId)));
       }
 
-      await batch.commit();
+      if (secondaryDeletes.length > 0) {
+        const results = await Promise.allSettled(secondaryDeletes);
+        const failed = results.filter((r) => r.status === 'rejected');
+        if (failed.length > 0) {
+          console.warn(`Some linked automation docs could not be deleted for ${rec.id}:`, failed);
+        }
+      }
+
+      setPendingDeleteRecord(null);
+      setDeleteError(null);
       addToast('Rekod surat masuk dan automasi berkaitan berjaya dipadam.', 'success');
     } catch (err: any) {
       console.error('Error deleting surat record:', err);
-      addToast(`Gagal memadam surat: ${err.message}`, 'warning');
+      markFirestoreWriteQuotaExhausted(err);
+      let readableErr = formatFirestoreSaveError(err);
+      if (String(err?.code || err?.message || '').toLowerCase().includes('permission')) {
+        try {
+          const u = auth.currentUser;
+          const uSnap = u ? await getDoc(doc(db, 'users', u.uid)).catch(() => null) : null;
+          const uData = uSnap?.exists() ? uSnap.data() : null;
+          readableErr += ` [Akaun: ${u?.email || '-'} | Peranan: ${uData?.role || '-'} | Kod Sekolah Akaun: ${uData?.schoolCode || uData?.schoolId || '(tiada)'} | Kod Sekolah Aktif: ${activeSchoolCode}]`;
+        } catch {}
+      }
+      setDeleteError(readableErr);
+      addToast(`Gagal memadam surat: ${readableErr}`, 'warning');
     } finally {
-      setSaving(false);
+      setDeleting(false);
     }
   };
 
@@ -1599,7 +1639,7 @@ export const SuratMasukManagerView: React.FC<SuratMasukManagerViewProps> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleDeleteSurat(rec)}
+                              onClick={() => requestDeleteSurat(rec)}
                               className="p-1.5 rounded-xl bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 transition cursor-pointer"
                               title="Padam Rekod Surat Masuk & Automasi Berkaitan"
                             >
@@ -2112,6 +2152,80 @@ export const SuratMasukManagerView: React.FC<SuratMasukManagerViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: In-app Delete Confirmation (replaces window.confirm blocked inside iframe) */}
+      {pendingDeleteRecord && (
+        <div className="fixed inset-0 z-[100] bg-black/75 flex items-center justify-center p-4 print:hidden">
+          <div className="bg-slate-900 border border-rose-500/40 rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="p-2.5 rounded-2xl bg-rose-500/20 border border-rose-500/30 shrink-0">
+                  <Trash2 className="w-5 h-5 text-rose-400" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-white">Padam Rekod Surat Masuk?</h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Rekod ini beserta automasi berkaitan (Makluman / Keberadaan / Jadual Ganti) akan dipadam.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => {
+                  setDeleteError(null);
+                  setPendingDeleteRecord(null);
+                }}
+                className="text-slate-400 hover:text-white cursor-pointer disabled:opacity-50"
+                aria-label="Tutup"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-1 text-xs">
+              <div className="font-bold text-white uppercase leading-snug">
+                {pendingDeleteRecord.perkara}
+              </div>
+              <div className="text-slate-400 font-mono text-[11px]">
+                {pendingDeleteRecord.noRujukanLuar || '-'} • {formatDotDate(pendingDeleteRecord.tarikhSurat)}
+              </div>
+            </div>
+
+            {deleteError && (
+              <div
+                role="alert"
+                className="p-3 rounded-2xl bg-rose-500/15 border border-rose-500/50 text-rose-100 text-xs flex items-start gap-2"
+              >
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <span className="leading-relaxed break-words">{deleteError}</span>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => {
+                  setDeleteError(null);
+                  setPendingDeleteRecord(null);
+                }}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={handleConfirmDeleteSurat}
+                className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white text-xs font-bold shadow-lg cursor-pointer"
+              >
+                {deleting ? 'Memadam...' : 'Ya, Padam'}
+              </button>
+            </div>
           </div>
         </div>
       )}
