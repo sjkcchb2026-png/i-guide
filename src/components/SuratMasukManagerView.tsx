@@ -21,10 +21,17 @@ import {
   collection,
   doc,
   onSnapshot,
+  setDoc,
   writeBatch,
   getDocs
 } from 'firebase/firestore';
-import { db, auth } from '../firebase';
+import {
+  db,
+  auth,
+  isQuotaExhaustedError,
+  markFirestoreWriteQuotaExhausted,
+  clearFirestoreWriteQuotaExhausted
+} from '../firebase';
 import { UserProfile, SchoolSettings } from '../types';
 import { SmartDatePicker } from './Common/SmartDatePicker';
 import { useSchoolTenant } from '../contexts/SchoolTenantContext';
@@ -285,21 +292,60 @@ export function resolveAutoCopiedSupervisorIds(
   return Array.from(supervisorIds);
 }
 
+function getLocalTodayStr(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+function sanitizeDocIdSegment(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .replace(/_+/g, '_')
+    .slice(0, 80) || 'staff';
+}
+
+function formatFirestoreSaveError(err: any): string {
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || err || '');
+
+  if (isQuotaExhaustedError(err)) {
+    return 'Kuota penulisan harian pangkalan data (Firestore) telah habis (resource-exhausted). Rekod baharu tidak dapat disimpan buat sementara waktu sehingga kuota ditetapkan semula.';
+  }
+  if (code.includes('permission-denied') || msg.toLowerCase().includes('permission-denied') || msg.toLowerCase().includes('insufficient permissions')) {
+    return 'Akses simpanan ditolak oleh peraturan pangkalan data (permission-denied). Sila pastikan anda log masuk menggunakan akaun staf sekolah (bukan murid/pelawat), atau log keluar dan log masuk semula.';
+  }
+  if (code.includes('unavailable') || msg.toLowerCase().includes('offline') || msg.toLowerCase().includes('network')) {
+    return 'Tiada sambungan ke pelayan pangkalan data (offline / rangkaian tergendala). Sila semak internet anda dan cuba simpan semula.';
+  }
+  if (code.includes('unauthenticated')) {
+    return 'Sesi log masuk anda telah tamat (unauthenticated). Sila log masuk semula sebelum menyimpan.';
+  }
+  return msg ? `Ralat simpanan: ${code ? `[${code}] ` : ''}${msg}` : 'Ralat tidak diketahui semasa menyimpan ke pangkalan data.';
+}
+
 /**
- * Clean data recursively to eliminate undefined values for Firestore WriteBatch
+ * Clean data recursively (including arrays) to eliminate undefined / NaN values for Firestore
  */
-function cleanFirestoreData<T extends Record<string, any>>(obj: T): Record<string, any> {
-  const result: Record<string, any> = {};
-  for (const [key, value] of Object.entries(obj)) {
-    if (value !== undefined) {
-      if (value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date)) {
-        result[key] = cleanFirestoreData(value);
-      } else {
-        result[key] = value;
+function cleanFirestoreData<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => cleanFirestoreData(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object' && !(value instanceof Date)) {
+    const result: Record<string, any> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, any>)) {
+      if (entry !== undefined) {
+        result[key] = cleanFirestoreData(entry);
       }
     }
+    return result as T;
   }
-  return result;
+  if (typeof value === 'number' && !Number.isFinite(value)) {
+    return 0 as unknown as T;
+  }
+  return value;
 }
 
 export const SuratMasukManagerView: React.FC<SuratMasukManagerViewProps> = ({
@@ -315,13 +361,17 @@ export const SuratMasukManagerView: React.FC<SuratMasukManagerViewProps> = ({
   const [internalTeachers, setInternalTeachers] = useState<TeacherProfile[]>([]);
   const [internalAssignments, setInternalAssignments] = useState<SchoolAcademicAssignment[]>([]);
   const [localToast, setLocalToast] = useState<{ msg: string; type: 'info' | 'success' | 'warning' } | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const addToast = (msg: string, type: 'info' | 'success' | 'warning' = 'info') => {
     if (propAddToast) {
       propAddToast(msg, type);
     } else {
       setLocalToast({ msg, type });
-      setTimeout(() => setLocalToast(null), 4000);
+      const duration = type === 'warning' ? 8000 : 4500;
+      setTimeout(() => {
+        setLocalToast((prev) => (prev?.msg === msg ? null : prev));
+      }, duration);
     }
   };
 
@@ -499,8 +549,8 @@ export const SuratMasukManagerView: React.FC<SuratMasukManagerViewProps> = ({
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
 
-  // Form states
-  const todayStr = new Date().toISOString().slice(0, 10);
+  // Form states (use local Malaysia date so early-morning entries never shift to previous day/month)
+  const todayStr = getLocalTodayStr();
   const [tarikhSurat, setTarikhSurat] = useState<string>(todayStr);
   const [tarikhTerima, setTarikhTerima] = useState<string>(todayStr);
   const [perkara, setPerkara] = useState<string>('');
@@ -641,418 +691,483 @@ export const SuratMasukManagerView: React.FC<SuratMasukManagerViewProps> = ({
     }
   };
 
-  // Save incoming letter with 4-way synchronization & mandatory deadline verification
+  // Save incoming letter with explicit validation & resilient 2-phase Firestore write
   const handleSaveSuratMasuk = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!perkara.trim()) {
-      addToast('Sila masukkan Perkara / Tajuk Surat.', 'warning');
-      return;
-    }
+    setSaveError(null);
+
+    const missingFields: string[] = [];
+    if (!tarikhSurat) missingFields.push('Tarikh Surat');
+    if (!tarikhTerima) missingFields.push('Tarikh Terima');
+    if (!perkara.trim()) missingFields.push('Perkara / Tajuk Surat');
+    if (!noRujukanLuar.trim()) missingFields.push('No. Ruj. Surat Luar');
+    if (!noFailSekolah.trim()) missingFields.push('No. Ruj. Fail Sekolah');
 
     const currentMeta = ARAHAN_TINDAKAN_META[arahanTindakan];
     const isMandatoryDeadline = currentMeta.requiresDeadline || actionMode === 'HANTAR_LAPORAN' || actionMode === 'HADIR_DAN_LAPOR';
+    const isHadir = arahanTindakan === 'PERLU_HADIR' || actionMode === 'PERLU_HADIR' || actionMode === 'HADIR_DAN_LAPOR';
+    const isLapor = arahanTindakan === 'HANTAR_LAPORAN' || actionMode === 'HANTAR_LAPORAN' || actionMode === 'HADIR_DAN_LAPOR';
 
     if (isMandatoryDeadline && !tarikhAkhirTindakan) {
-      addToast(
-        `Sila tetapkan Tarikh Akhir bagi arahan "${currentMeta.label}". Tarikh akhir adalah wajib!`,
-        'warning'
-      );
+      missingFields.push(`Tarikh Akhir (${currentMeta.label})`);
+    }
+    if (isHadir && !tarikhHadirMula) {
+      missingFields.push('Tarikh Mula Hadir');
+    }
+
+    if (missingFields.length > 0) {
+      const msg = `Sila lengkapkan medan wajib berikut sebelum menyimpan: ${missingFields.join(', ')}.`;
+      setSaveError(msg);
+      addToast(msg, 'warning');
       return;
+    }
+
+    if (isHadir && tarikhHadirTamat && tarikhHadirTamat < tarikhHadirMula) {
+      const msg = 'Tarikh Tamat hadir tidak boleh lebih awal daripada Tarikh Mula Hadir.';
+      setSaveError(msg);
+      addToast(msg, 'warning');
+      return;
+    }
+
+    if (!auth.currentUser) {
+      const msg = 'Sesi log masuk tidak dikesan. Sila log masuk semula sebelum menyimpan surat masuk.';
+      setSaveError(msg);
+      addToast(msg, 'warning');
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const suratId = scopedDocId(activeSchoolCode, `surat_${Date.now()}`);
+    const bulanLabel = /^\d{4}-\d{2}/.test(tarikhTerima)
+      ? tarikhTerima.slice(0, 7)
+      : /^\d{4}-\d{2}/.test(tarikhSurat)
+      ? tarikhSurat.slice(0, 7)
+      : getLocalTodayStr().slice(0, 7);
+
+    // 1. Build Assigned Staff Names and Label
+    const selectedNames = selectedTeacherIds
+      .map((id) => activeTeachers.find((t) => t.teacherId === id)?.fullName)
+      .filter(Boolean) as string[];
+
+    const finalTindakanLabel = customTindakanText.trim()
+      ? customTindakanText.trim().toUpperCase()
+      : selectedNames.length > 0
+      ? selectedNames.join('\n')
+      : 'GURU BESAR';
+
+    // 2. Comprehensive Target Teacher Resolution
+    const targetIdsSet = new Set<string>(selectedTeacherIds.filter(Boolean));
+    const textToScan = `${finalTindakanLabel} ${customTindakanText}`.toUpperCase();
+
+    activeTeachers.forEach((t) => {
+      const tName = (t.fullName || '').trim().toUpperCase();
+      if (tName && tName.length >= 3 && textToScan.includes(tName)) {
+        targetIdsSet.add(t.teacherId);
+      }
+    });
+
+    // If "Sila bincang dengan GB" or text explicitly mentions GB
+    if (
+      arahanTindakan === 'SILA_BINCANG_DENGAN_GB' ||
+      (isLegacySchool && textToScan.includes('TEO YANG MING')) ||
+      textToScan.includes('GURU BESAR') ||
+      textToScan.includes('GB')
+    ) {
+      targetIdsSet.add('PRINCIPAL');
+      targetIdsSet.add('GURU_BESAR');
+      const gbTeacher = activeTeachers.find(
+        (t) =>
+          t.category === 'PRINCIPAL' ||
+          (t as any).subRole === 'GB' ||
+          (t.position || '').toUpperCase().includes('BESAR') ||
+          (isLegacySchool && (t.fullName || '').toUpperCase().includes('TEO YANG MING'))
+      );
+      if (gbTeacher) {
+        targetIdsSet.add(gbTeacher.teacherId);
+      }
+      if (activeUid) {
+        targetIdsSet.add(activeUid);
+      }
+    }
+
+    const effectiveTargetTeacherIds = Array.from(targetIdsSet).filter(Boolean);
+
+    // 3. Resolve Supervisors (GB + PK of the domain)
+    const supervisorTeacherIds = resolveAutoCopiedSupervisorIds(domain, activeTeachers, isLegacySchool).filter(Boolean);
+
+    const linkedMaklumanIds: string[] = [];
+    const linkedUnavailabilityIds: string[] = [];
+    let linkedReliefAlertId = '';
+    const badgeText = currentMeta.badgeLabel;
+
+    // Collect secondary automation writes separately so a secondary error NEVER rolls back the primary letter
+    const secondaryWrites: Array<{ collectionName: string; docId: string; data: Record<string, any> }> = [];
+
+    // Case A: UNTUK_TINDAKAN or SILA_URUS
+    if (arahanTindakan === 'UNTUK_TINDAKAN' || arahanTindakan === 'SILA_URUS') {
+      const taskTitlePrefix = arahanTindakan === 'UNTUK_TINDAKAN' ? '[UNTUK TINDAKAN]' : '[SILA URUS]';
+      const maklumanTaskId = `makluman_tindakan_${suratId}`;
+      linkedMaklumanIds.push(maklumanTaskId);
+      secondaryWrites.push({
+        collectionName: 'makluman_tasks',
+        docId: maklumanTaskId,
+        data: cleanFirestoreData({
+          id: maklumanTaskId,
+          schoolCode: activeSchoolCode,
+          title: `${taskTitlePrefix} ${perkara.trim().toUpperCase()}`,
+          description: `No. Ruj: ${noRujukanLuar.trim()} (${noFailSekolah.trim()}) | Arahan: ${currentMeta.label.toUpperCase()} | Tarikh Akhir: ${formatDotDate(tarikhAkhirTindakan)}`,
+          domain,
+          category: 'TUGASAN',
+          source: 'AD_HOC',
+          dueDate: tarikhAkhirTindakan,
+          dueTime: '17:00',
+          location: 'Pejabat Sekolah / Atas Talian',
+          tindakanLabel: `${badgeText}: ${finalTindakanLabel.replace(/\n/g, ', ')}`,
+          priority: 'TINGGI',
+          targetType: effectiveTargetTeacherIds.length > 0 ? 'GURU_TERPILIH' : 'SEMUA_GURU',
+          targetTeacherIds: effectiveTargetTeacherIds,
+          supervisorTeacherIds,
+          completions: {},
+          whatsappLogs: {},
+          createdByTeacherId: activeUid,
+          createdByName: `${activeName} (PO - Daftar Surat Masuk)`,
+          createdAt: nowIso,
+        }),
+      });
+    }
+
+    // Case B: SILA_BINCANG_DENGAN_GB
+    if (arahanTindakan === 'SILA_BINCANG_DENGAN_GB') {
+      const maklumanTaskId = `makluman_bincang_${suratId}`;
+      linkedMaklumanIds.push(maklumanTaskId);
+      secondaryWrites.push({
+        collectionName: 'makluman_tasks',
+        docId: maklumanTaskId,
+        data: cleanFirestoreData({
+          id: maklumanTaskId,
+          schoolCode: activeSchoolCode,
+          title: `[SILA BINCANG DENGAN GB] ${perkara.trim().toUpperCase()}`,
+          description: `No. Ruj: ${noRujukanLuar.trim()} (${noFailSekolah.trim()}) | Guru Bertanggungjawab: ${finalTindakanLabel.replace(/\n/g, ', ')}`,
+          domain,
+          category: 'MESYUARAT',
+          source: 'AD_HOC',
+          dueDate: tarikhSurat || todayStr,
+          dueTime: '08:00',
+          location: 'Bilik Guru Besar',
+          tindakanLabel: `SILA BINCANG DENGAN GB: ${finalTindakanLabel.replace(/\n/g, ', ')}`,
+          priority: 'TINGGI',
+          targetType: 'GURU_TERPILIH',
+          targetTeacherIds: effectiveTargetTeacherIds,
+          supervisorTeacherIds,
+          completions: {},
+          whatsappLogs: {},
+          createdByTeacherId: activeUid,
+          createdByName: `${activeName} (PO - Daftar Surat Masuk)`,
+          createdAt: nowIso,
+        }),
+      });
+    }
+
+    // Case C: UNTUK_DIPAMERKAN
+    if (arahanTindakan === 'UNTUK_DIPAMERKAN') {
+      const maklumanTaskId = `makluman_pamer_${suratId}`;
+      linkedMaklumanIds.push(maklumanTaskId);
+      secondaryWrites.push({
+        collectionName: 'makluman_tasks',
+        docId: maklumanTaskId,
+        data: cleanFirestoreData({
+          id: maklumanTaskId,
+          schoolCode: activeSchoolCode,
+          title: `[UNTUK DIPAMERKAN] ${perkara.trim().toUpperCase()}`,
+          description: `No. Ruj: ${noRujukanLuar.trim()} (${noFailSekolah.trim()}) — Sila pamerkan di papan kenyataan sekolah untuk makluman umum.`,
+          domain,
+          category: 'AKTIVITI',
+          source: 'AD_HOC',
+          dueDate: tarikhSurat || todayStr,
+          dueTime: '08:00',
+          location: 'Papan Kenyataan Sekolah',
+          tindakanLabel: 'UNTUK DIPAMERKAN: SEMUA GURU & STAF',
+          priority: 'BIASA',
+          targetType: 'SEMUA_GURU',
+          targetTeacherIds: [],
+          supervisorTeacherIds,
+          completions: {},
+          whatsappLogs: {},
+          createdByTeacherId: activeUid,
+          createdByName: `${activeName} (PO - Daftar Surat Masuk)`,
+          createdAt: nowIso,
+        }),
+      });
+    }
+
+    // Case D: PERLU_HADIR (Four-way sync: Makluman + Unavailability/Attendance + Relief Alerts)
+    if (isHadir) {
+      const maklumanHadirId = `makluman_hadir_${suratId}`;
+      linkedMaklumanIds.push(maklumanHadirId);
+      secondaryWrites.push({
+        collectionName: 'makluman_tasks',
+        docId: maklumanHadirId,
+        data: cleanFirestoreData({
+          id: maklumanHadirId,
+          schoolCode: activeSchoolCode,
+          title: `[HADIR] ${perkara.trim().toUpperCase()}`,
+          description: `No. Ruj: ${noRujukanLuar.trim()} (${noFailSekolah.trim()}) | Tindakan: ${finalTindakanLabel.replace(/\n/g, ', ')}`,
+          domain,
+          category: eventCategory,
+          source: 'AD_HOC',
+          dueDate: tarikhHadirMula,
+          dueTime: masaHadir === 'SEPANJANG_HARI' ? '08:00' : masaHadir || '08:00',
+          location: lokasiHadir || 'Luar Kawasan Sekolah',
+          tindakanLabel: `HADIR: ${finalTindakanLabel.replace(/\n/g, ', ')}`,
+          priority: 'TINGGI',
+          targetType: effectiveTargetTeacherIds.length > 0 ? 'GURU_TERPILIH' : 'SEMUA_GURU',
+          targetTeacherIds: effectiveTargetTeacherIds,
+          supervisorTeacherIds,
+          completions: {},
+          whatsappLogs: {},
+          createdByTeacherId: activeUid,
+          createdByName: `${activeName} (PO - Daftar Surat Masuk)`,
+          createdAt: nowIso,
+        }),
+      });
+
+      const reliefAbsentTeacherIds = Array.from(
+        new Set(
+          (selectedTeacherIds.length > 0 ? selectedTeacherIds : effectiveTargetTeacherIds).filter(
+            (tid) => tid && tid !== 'PRINCIPAL' && tid !== 'GURU_BESAR'
+          )
+        )
+      );
+      const cleanReliefTargetIds =
+        reliefAbsentTeacherIds.length > 0
+          ? reliefAbsentTeacherIds
+          : effectiveTargetTeacherIds.filter((tid) => tid && tid !== 'PRINCIPAL' && tid !== 'GURU_BESAR');
+
+      // Keberadaan Guru sync (sanitize docId segment so special characters never break Firestore paths)
+      const usedNoticeIds = new Set<string>();
+      cleanReliefTargetIds.forEach((tId, idx) => {
+        const safeTid = sanitizeDocIdSegment(tId);
+        let noticeId = `unavail_${suratId}_${safeTid}`;
+        if (usedNoticeIds.has(noticeId)) {
+          noticeId = `unavail_${suratId}_${safeTid}_${idx}`;
+        }
+        usedNoticeIds.add(noticeId);
+        linkedUnavailabilityIds.push(noticeId);
+
+        secondaryWrites.push({
+          collectionName: 'staff_unavailability',
+          docId: noticeId,
+          data: cleanFirestoreData({
+            id: noticeId,
+            noticeId,
+            schoolCode: activeSchoolCode,
+            teacherId: String(tId),
+            startDate: tarikhHadirMula,
+            endDate: tarikhHadirTamat || tarikhHadirMula,
+            timeType: masaHadir === 'SEPANJANG_HARI' ? 'SEPANJANG_HARI' : 'WAKTU_TERTENTU',
+            startTime: masaHadir === 'SEPANJANG_HARI' ? '07:15' : '08:00',
+            endTime: masaHadir === 'SEPANJANG_HARI' ? '13:15' : '12:45',
+            reasonCode: jenisKeberadaan,
+            reasonText: `[SURAT MASUK] ${perkara.trim().toUpperCase()} (${noRujukanLuar.trim()})`,
+            notes: `Dijana automatik oleh PO melalui Daftar Surat Masuk (${noFailSekolah.trim()}). Lokasi: ${lokasiHadir || '-'}`,
+            status: 'PUBLISHED',
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            createdByUid: activeUid,
+          }),
+        });
+      });
+
+      // Relief alert sync
+      if (perluJadualGanti && cleanReliefTargetIds.length > 0) {
+        linkedReliefAlertId = `relief_surat_${suratId}`;
+        const resolvedAssignmentTeacherIds = new Set<string>(cleanReliefTargetIds);
+        activeTeachers.forEach((t) => {
+          const tNameUpper = (t.fullName || '').trim().toUpperCase();
+          if (
+            cleanReliefTargetIds.includes(t.teacherId) ||
+            (tNameUpper && cleanReliefTargetIds.some((id) => id.trim().toUpperCase() === tNameUpper))
+          ) {
+            resolvedAssignmentTeacherIds.add(t.teacherId);
+          }
+        });
+        const affectedClasses = academicAssignments
+          .filter((asg) => {
+            const asgTeacherName = (asg as { teacherName?: string }).teacherName;
+            return (
+              (resolvedAssignmentTeacherIds.has(asg.teacherId) ||
+                (asgTeacherName &&
+                  cleanReliefTargetIds.some(
+                    (id) => id.trim().toUpperCase() === asgTeacherName.trim().toUpperCase()
+                  ))) &&
+              asg.status !== 'INACTIVE'
+            );
+          })
+          .map((asg) => ({
+            teacherId: String(asg.teacherId || ''),
+            classId: String(asg.classId || ''),
+            className: String(asg.className || ''),
+            subjectCode: String(asg.subjectCode || ''),
+            subjectName: String(asg.subjectName || ''),
+            weeklyPeriods: Number.isFinite(Number(asg.weeklyPeriods)) ? Number(asg.weeklyPeriods) : 0,
+          }));
+
+        secondaryWrites.push({
+          collectionName: 'relief_alerts_from_surat',
+          docId: linkedReliefAlertId,
+          data: cleanFirestoreData({
+            id: linkedReliefAlertId,
+            schoolCode: activeSchoolCode,
+            suratId,
+            perkara: perkara.trim().toUpperCase(),
+            noRujukanLuar: noRujukanLuar.trim(),
+            startDate: tarikhHadirMula,
+            endDate: tarikhHadirTamat || tarikhHadirMula,
+            absentTeacherIds: cleanReliefTargetIds.map((id) => String(id)),
+            affectedClasses,
+            status: 'PERLU_JADUAL_GANTI',
+            createdAt: nowIso,
+          }),
+        });
+      }
+    }
+
+    // Case E: HANTAR_LAPORAN
+    if (isLapor) {
+      const maklumanLaporId = `makluman_lapor_${suratId}`;
+      linkedMaklumanIds.push(maklumanLaporId);
+      secondaryWrites.push({
+        collectionName: 'makluman_tasks',
+        docId: maklumanLaporId,
+        data: cleanFirestoreData({
+          id: maklumanLaporId,
+          schoolCode: activeSchoolCode,
+          title: `[HANTAR LAPORAN] ${perkara.trim().toUpperCase()}`,
+          description: `Ruj. Surat: ${noRujukanLuar.trim()} (${noFailSekolah.trim()}) | Catatan: ${catatanLaporan || 'Sila hantar laporan sebelum tarikh akhir.'}`,
+          domain,
+          category: 'TUGASAN',
+          source: 'AD_HOC',
+          dueDate: tarikhAkhirTindakan,
+          dueTime: '16:00',
+          location: 'Pejabat Sekolah / PPD',
+          tindakanLabel: `HANTAR LAPORAN: ${finalTindakanLabel.replace(/\n/g, ', ')}`,
+          priority: 'TINGGI',
+          targetType: effectiveTargetTeacherIds.length > 0 ? 'GURU_TERPILIH' : 'SEMUA_GURU',
+          targetTeacherIds: effectiveTargetTeacherIds,
+          supervisorTeacherIds,
+          completions: {},
+          whatsappLogs: {},
+          createdByTeacherId: activeUid,
+          createdByName: `${activeName} (PO - Daftar Surat Masuk)`,
+          createdAt: nowIso,
+        }),
+      });
+    }
+
+    // 5. Build Master Surat Masuk Document Payload
+    const recordPayload: Record<string, any> = {
+      id: suratId,
+      schoolCode: activeSchoolCode,
+      tarikhSurat,
+      tarikhTerima,
+      bulanTahunLabel: bulanLabel,
+      perkara: perkara.trim().toUpperCase(),
+      noRujukanLuar: noRujukanLuar.trim(),
+      noFailSekolah: noFailSekolah.trim(),
+      domain,
+      arahanTindakan,
+      arahanBadge: badgeText,
+      tindakanTeacherIds: effectiveTargetTeacherIds,
+      supervisorTeacherIds,
+      tindakanCustomLabel: finalTindakanLabel,
+      actionMode,
+      linkedMaklumanIds,
+      linkedUnavailabilityIds,
+      createdByUid: activeUid,
+      createdByName: activeName,
+      createdAt: nowIso,
+    };
+
+    if (isMandatoryDeadline && tarikhAkhirTindakan) {
+      recordPayload.tarikhAkhirTindakan = tarikhAkhirTindakan;
+      recordPayload.tarikhAkhirLaporan = tarikhAkhirTindakan;
+    }
+    if (catatanLaporan && catatanLaporan.trim()) {
+      recordPayload.catatanLaporan = catatanLaporan.trim();
+    }
+    if (isHadir) {
+      recordPayload.tarikhHadirMula = tarikhHadirMula;
+      recordPayload.tarikhHadirTamat = tarikhHadirTamat || tarikhHadirMula;
+      recordPayload.masaHadir = masaHadir || 'SEPANJANG_HARI';
+      recordPayload.lokasiHadir = lokasiHadir || 'PPD Mukah / PKG';
+      recordPayload.jenisKeberadaan = jenisKeberadaan || 'URUSAN_RASMI';
+      recordPayload.perluJadualGanti = Boolean(perluJadualGanti);
+    }
+    if (linkedReliefAlertId) {
+      recordPayload.linkedReliefAlertId = linkedReliefAlertId;
     }
 
     try {
       setSaving(true);
-      const batch = writeBatch(db);
-      const suratId = scopedDocId(activeSchoolCode, `surat_${Date.now()}`);
-      const bulanLabel = tarikhTerima.slice(0, 7);
 
-      const isHadir = arahanTindakan === 'PERLU_HADIR' || actionMode === 'PERLU_HADIR' || actionMode === 'HADIR_DAN_LAPOR';
-      const isLapor = arahanTindakan === 'HANTAR_LAPORAN' || actionMode === 'HANTAR_LAPORAN' || actionMode === 'HADIR_DAN_LAPOR';
+      // Phase 1: Save primary Surat Masuk record FIRST so secondary sync issues never lose the record
+      await setDoc(doc(db, 'surat_masuk_records', suratId), cleanFirestoreData(recordPayload));
+      clearFirestoreWriteQuotaExhausted();
 
-      // 1. Build Assigned Staff Names and Label
-      const selectedNames = selectedTeacherIds
-        .map((id) => activeTeachers.find((t) => t.teacherId === id)?.fullName)
-        .filter(Boolean) as string[];
-
-      let finalTindakanLabel = '';
-      if (customTindakanText.trim()) {
-        finalTindakanLabel = customTindakanText.trim().toUpperCase();
-      } else {
-        finalTindakanLabel = selectedNames.length > 0 ? selectedNames.join('\n') : 'GURU BESAR';
-      }
-
-      // 2. Comprehensive Target Teacher Resolution
-      const targetIdsSet = new Set<string>(selectedTeacherIds);
-      const textToScan = `${finalTindakanLabel} ${customTindakanText}`.toUpperCase();
-
-      activeTeachers.forEach((t) => {
-        const tName = (t.fullName || '').trim().toUpperCase();
-        if (tName && tName.length >= 3 && textToScan.includes(tName)) {
-          targetIdsSet.add(t.teacherId);
-        }
-      });
-
-      // If "Sila bincang dengan GB" or text explicitly mentions GB
-      if (
-        arahanTindakan === 'SILA_BINCANG_DENGAN_GB' ||
-        (isLegacySchool && textToScan.includes('TEO YANG MING')) ||
-        textToScan.includes('GURU BESAR') ||
-        textToScan.includes('GB')
-      ) {
-        targetIdsSet.add('PRINCIPAL');
-        targetIdsSet.add('GURU_BESAR');
-        const gbTeacher = activeTeachers.find(
-          (t) =>
-            t.category === 'PRINCIPAL' ||
-            (t as any).subRole === 'GB' ||
-            (t.position || '').toUpperCase().includes('BESAR') ||
-            (isLegacySchool && (t.fullName || '').toUpperCase().includes('TEO YANG MING'))
-        );
-        if (gbTeacher) {
-          targetIdsSet.add(gbTeacher.teacherId);
-        }
-        if (activeUid) {
-          targetIdsSet.add(activeUid);
+      // Phase 2: Save secondary automation writes (Makluman / Keberadaan / Relief) safely in chunked batches
+      let secondaryWarning = '';
+      if (secondaryWrites.length > 0) {
+        try {
+          const CHUNK_SIZE = 400;
+          for (let i = 0; i < secondaryWrites.length; i += CHUNK_SIZE) {
+            const batch = writeBatch(db);
+            secondaryWrites.slice(i, i + CHUNK_SIZE).forEach((item) => {
+              batch.set(doc(db, item.collectionName, item.docId), item.data);
+            });
+            await batch.commit();
+          }
+        } catch (syncErr: any) {
+          console.error('Secondary automation sync failed after saving surat_masuk_records:', syncErr);
+          markFirestoreWriteQuotaExhausted(syncErr);
+          secondaryWarning = formatFirestoreSaveError(syncErr);
         }
       }
-
-      const effectiveTargetTeacherIds = Array.from(targetIdsSet);
-
-      // 3. Resolve Supervisors (GB + PK of the domain)
-      const supervisorTeacherIds = resolveAutoCopiedSupervisorIds(domain, activeTeachers, isLegacySchool);
-
-      const linkedMaklumanIds: string[] = [];
-      const linkedUnavailabilityIds: string[] = [];
-      let linkedReliefAlertId = '';
-
-      const badgeText = currentMeta.badgeLabel;
-
-      // 4. Create Task in `makluman_tasks` according to disposition
-      // Case A: UNTUK_TINDAKAN or SILA_URUS
-      if (arahanTindakan === 'UNTUK_TINDAKAN' || arahanTindakan === 'SILA_URUS') {
-        const taskTitlePrefix = arahanTindakan === 'UNTUK_TINDAKAN' ? '[UNTUK TINDAKAN]' : '[SILA URUS]';
-        const maklumanTaskId = `makluman_tindakan_${suratId}`;
-        linkedMaklumanIds.push(maklumanTaskId);
-
-        batch.set(
-          doc(db, 'makluman_tasks', maklumanTaskId),
-          cleanFirestoreData({
-            id: maklumanTaskId,
-            schoolCode: activeSchoolCode,
-            title: `${taskTitlePrefix} ${perkara.trim().toUpperCase()}`,
-            description: `No. Ruj: ${noRujukanLuar} (${noFailSekolah}) | Arahan: ${currentMeta.label.toUpperCase()} | Tarikh Akhir: ${formatDotDate(tarikhAkhirTindakan)}`,
-            domain: domain,
-            category: 'TUGASAN',
-            source: 'AD_HOC',
-            dueDate: tarikhAkhirTindakan,
-            dueTime: '17:00',
-            location: 'Pejabat Sekolah / Atas Talian',
-            tindakanLabel: `${badgeText}: ${finalTindakanLabel.replace(/\n/g, ', ')}`,
-            priority: 'TINGGI',
-            targetType: effectiveTargetTeacherIds.length > 0 ? 'GURU_TERPILIH' : 'SEMUA_GURU',
-            targetTeacherIds: effectiveTargetTeacherIds,
-            supervisorTeacherIds: supervisorTeacherIds,
-            completions: {},
-            whatsappLogs: {},
-            createdByTeacherId: activeUid,
-            createdByName: `${activeName} (PO - Daftar Surat Masuk)`,
-            createdAt: new Date().toISOString(),
-          })
-        );
-      }
-
-      // Case B: SILA_BINCANG_DENGAN_GB
-      if (arahanTindakan === 'SILA_BINCANG_DENGAN_GB') {
-        const maklumanTaskId = `makluman_bincang_${suratId}`;
-        linkedMaklumanIds.push(maklumanTaskId);
-
-        batch.set(
-          doc(db, 'makluman_tasks', maklumanTaskId),
-          cleanFirestoreData({
-            id: maklumanTaskId,
-            schoolCode: activeSchoolCode,
-            title: `[SILA BINCANG DENGAN GB] ${perkara.trim().toUpperCase()}`,
-            description: `No. Ruj: ${noRujukanLuar} (${noFailSekolah}) | Guru Bertanggungjawab: ${finalTindakanLabel.replace(/\n/g, ', ')}`,
-            domain: domain,
-            category: 'MESYUARAT',
-            source: 'AD_HOC',
-            dueDate: tarikhSurat || todayStr,
-            dueTime: '08:00',
-            location: 'Bilik Guru Besar',
-            tindakanLabel: `SILA BINCANG DENGAN GB: ${finalTindakanLabel.replace(/\n/g, ', ')}`,
-            priority: 'TINGGI',
-            targetType: 'GURU_TERPILIH',
-            targetTeacherIds: effectiveTargetTeacherIds,
-            supervisorTeacherIds: supervisorTeacherIds,
-            completions: {},
-            whatsappLogs: {},
-            createdByTeacherId: activeUid,
-            createdByName: `${activeName} (PO - Daftar Surat Masuk)`,
-            createdAt: new Date().toISOString(),
-          })
-        );
-      }
-
-      // Case C: UNTUK_DIPAMERKAN
-      if (arahanTindakan === 'UNTUK_DIPAMERKAN') {
-        const maklumanTaskId = `makluman_pamer_${suratId}`;
-        linkedMaklumanIds.push(maklumanTaskId);
-
-        batch.set(
-          doc(db, 'makluman_tasks', maklumanTaskId),
-          cleanFirestoreData({
-            id: maklumanTaskId,
-            schoolCode: activeSchoolCode,
-            title: `[UNTUK DIPAMERKAN] ${perkara.trim().toUpperCase()}`,
-            description: `No. Ruj: ${noRujukanLuar} (${noFailSekolah}) — Sila pamerkan di papan kenyataan sekolah untuk makluman umum.`,
-            domain: domain,
-            category: 'AKTIVITI',
-            source: 'AD_HOC',
-            dueDate: tarikhSurat || todayStr,
-            dueTime: '08:00',
-            location: 'Papan Kenyataan Sekolah',
-            tindakanLabel: 'UNTUK DIPAMERKAN: SEMUA GURU & STAF',
-            priority: 'BIASA',
-            targetType: 'SEMUA_GURU',
-            targetTeacherIds: [],
-            supervisorTeacherIds: supervisorTeacherIds,
-            completions: {},
-            whatsappLogs: {},
-            createdByTeacherId: activeUid,
-            createdByName: `${activeName} (PO - Daftar Surat Masuk)`,
-            createdAt: new Date().toISOString(),
-          })
-        );
-      }
-
-      // Case D: PERLU_HADIR (Four-way sync: Makluman + Unavailability/Attendance + Relief Alerts)
-      if (isHadir) {
-        const maklumanHadirId = `makluman_hadir_${suratId}`;
-        linkedMaklumanIds.push(maklumanHadirId);
-
-        batch.set(
-          doc(db, 'makluman_tasks', maklumanHadirId),
-          cleanFirestoreData({
-            id: maklumanHadirId,
-            schoolCode: activeSchoolCode,
-            title: `[HADIR] ${perkara.trim().toUpperCase()}`,
-            description: `No. Ruj: ${noRujukanLuar} (${noFailSekolah}) | Tindakan: ${finalTindakanLabel.replace(/\n/g, ', ')}`,
-            domain: domain,
-            category: eventCategory,
-            source: 'AD_HOC',
-            dueDate: tarikhHadirMula,
-            dueTime: masaHadir === 'SEPANJANG_HARI' ? '08:00' : masaHadir || '08:00',
-            location: lokasiHadir || 'Luar Kawasan Sekolah',
-            tindakanLabel: `HADIR: ${finalTindakanLabel.replace(/\n/g, ', ')}`,
-            priority: 'TINGGI',
-            targetType: effectiveTargetTeacherIds.length > 0 ? 'GURU_TERPILIH' : 'SEMUA_GURU',
-            targetTeacherIds: effectiveTargetTeacherIds,
-            supervisorTeacherIds: supervisorTeacherIds,
-            completions: {},
-            whatsappLogs: {},
-            createdByTeacherId: activeUid,
-            createdByName: `${activeName} (PO - Daftar Surat Masuk)`,
-            createdAt: new Date().toISOString(),
-          })
-        );
-
-        const reliefAbsentTeacherIds = Array.from(
-          new Set(
-            (selectedTeacherIds.length > 0
-              ? selectedTeacherIds
-              : effectiveTargetTeacherIds
-            ).filter((tid) => tid && tid !== 'PRINCIPAL' && tid !== 'GURU_BESAR')
-          )
-        );
-        const cleanReliefTargetIds =
-          reliefAbsentTeacherIds.length > 0
-            ? reliefAbsentTeacherIds
-            : effectiveTargetTeacherIds.filter((tid) => tid && tid !== 'PRINCIPAL' && tid !== 'GURU_BESAR');
-
-        // Keberadaan Guru sync
-        cleanReliefTargetIds.forEach((tId) => {
-          const noticeId = `unavail_${suratId}_${tId}`;
-          linkedUnavailabilityIds.push(noticeId);
-
-          batch.set(
-            doc(db, 'staff_unavailability', noticeId),
-            cleanFirestoreData({
-              id: noticeId,
-              noticeId,
-              schoolCode: activeSchoolCode,
-              teacherId: tId,
-              startDate: tarikhHadirMula,
-              endDate: tarikhHadirTamat || tarikhHadirMula,
-              timeType: masaHadir === 'SEPANJANG_HARI' ? 'SEPANJANG_HARI' : 'WAKTU_TERTENTU',
-              startTime: masaHadir === 'SEPANJANG_HARI' ? '07:15' : '08:00',
-              endTime: masaHadir === 'SEPANJANG_HARI' ? '13:15' : '12:45',
-              reasonCode: jenisKeberadaan,
-              reasonText: `[SURAT MASUK] ${perkara.trim().toUpperCase()} (${noRujukanLuar})`,
-              notes: `Dijana automatik oleh PO melalui Daftar Surat Masuk (${noFailSekolah}). Lokasi: ${lokasiHadir}`,
-              status: 'PUBLISHED',
-              createdAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString(),
-              createdByUid: activeUid,
-            })
-          );
-        });
-
-        // Relief alert sync
-        if (perluJadualGanti && cleanReliefTargetIds.length > 0) {
-          linkedReliefAlertId = `relief_surat_${suratId}`;
-          const resolvedAssignmentTeacherIds = new Set<string>(cleanReliefTargetIds);
-          activeTeachers.forEach((t) => {
-            const tNameUpper = (t.fullName || '').trim().toUpperCase();
-            if (
-              cleanReliefTargetIds.includes(t.teacherId) ||
-              (tNameUpper &&
-                cleanReliefTargetIds.some((id) => id.trim().toUpperCase() === tNameUpper))
-            ) {
-              resolvedAssignmentTeacherIds.add(t.teacherId);
-            }
-          });
-          const affectedClasses = academicAssignments
-            .filter((asg) => {
-              const asgTeacherName = (asg as { teacherName?: string }).teacherName;
-              return (
-                (resolvedAssignmentTeacherIds.has(asg.teacherId) ||
-                  (asgTeacherName &&
-                    cleanReliefTargetIds.some(
-                      (id) => id.trim().toUpperCase() === asgTeacherName.trim().toUpperCase()
-                    ))) &&
-                asg.status !== 'INACTIVE'
-              );
-            })
-            .map((asg) => ({
-              teacherId: asg.teacherId,
-              classId: asg.classId,
-              className: asg.className,
-              subjectCode: asg.subjectCode,
-              subjectName: asg.subjectName,
-              weeklyPeriods: asg.weeklyPeriods || 0,
-            }));
-
-          batch.set(
-            doc(db, 'relief_alerts_from_surat', linkedReliefAlertId),
-            cleanFirestoreData({
-              id: linkedReliefAlertId,
-              schoolCode: activeSchoolCode,
-              suratId,
-              perkara: perkara.trim().toUpperCase(),
-              noRujukanLuar,
-              startDate: tarikhHadirMula,
-              endDate: tarikhHadirTamat || tarikhHadirMula,
-              absentTeacherIds: cleanReliefTargetIds,
-              affectedClasses,
-              status: 'PERLU_JADUAL_GANTI',
-              createdAt: new Date().toISOString(),
-            })
-          );
-        }
-      }
-
-      // Case E: HANTAR_LAPORAN
-      if (isLapor) {
-        const maklumanLaporId = `makluman_lapor_${suratId}`;
-        linkedMaklumanIds.push(maklumanLaporId);
-
-        batch.set(
-          doc(db, 'makluman_tasks', maklumanLaporId),
-          cleanFirestoreData({
-            id: maklumanLaporId,
-            schoolCode: activeSchoolCode,
-            title: `[HANTAR LAPORAN] ${perkara.trim().toUpperCase()}`,
-            description: `Ruj. Surat: ${noRujukanLuar} (${noFailSekolah}) | Catatan: ${catatanLaporan || 'Sila hantar laporan sebelum tarikh akhir.'}`,
-            domain: domain,
-            category: 'TUGASAN',
-            source: 'AD_HOC',
-            dueDate: tarikhAkhirTindakan,
-            dueTime: '16:00',
-            location: 'Pejabat Sekolah / PPD',
-            tindakanLabel: `HANTAR LAPORAN: ${finalTindakanLabel.replace(/\n/g, ', ')}`,
-            priority: 'TINGGI',
-            targetType: effectiveTargetTeacherIds.length > 0 ? 'GURU_TERPILIH' : 'SEMUA_GURU',
-            targetTeacherIds: effectiveTargetTeacherIds,
-            supervisorTeacherIds: supervisorTeacherIds,
-            completions: {},
-            whatsappLogs: {},
-            createdByTeacherId: activeUid,
-            createdByName: `${activeName} (PO - Daftar Surat Masuk)`,
-            createdAt: new Date().toISOString(),
-          })
-        );
-      }
-
-      // 5. Build Master Surat Masuk Document Payload
-      const recordPayload: Record<string, any> = {
-        id: suratId,
-        schoolCode: activeSchoolCode,
-        tarikhSurat,
-        tarikhTerima,
-        bulanTahunLabel: bulanLabel,
-        perkara: perkara.trim().toUpperCase(),
-        noRujukanLuar: noRujukanLuar.trim(),
-        noFailSekolah: noFailSekolah.trim(),
-        domain,
-        arahanTindakan,
-        arahanBadge: badgeText,
-        tindakanTeacherIds: effectiveTargetTeacherIds,
-        supervisorTeacherIds,
-        tindakanCustomLabel: finalTindakanLabel,
-        actionMode,
-        linkedMaklumanIds,
-        linkedUnavailabilityIds,
-        createdByUid: activeUid,
-        createdByName: activeName,
-        createdAt: new Date().toISOString(),
-      };
-
-      if (isMandatoryDeadline && tarikhAkhirTindakan) {
-        recordPayload.tarikhAkhirTindakan = tarikhAkhirTindakan;
-        recordPayload.tarikhAkhirLaporan = tarikhAkhirTindakan;
-      }
-
-      if (catatanLaporan && catatanLaporan.trim()) {
-        recordPayload.catatanLaporan = catatanLaporan.trim();
-      }
-
-      if (isHadir) {
-        recordPayload.tarikhHadirMula = tarikhHadirMula;
-        recordPayload.tarikhHadirTamat = tarikhHadirTamat || tarikhHadirMula;
-        recordPayload.masaHadir = masaHadir || 'SEPANJANG_HARI';
-        recordPayload.lokasiHadir = lokasiHadir || 'PPD Mukah / PKG';
-        recordPayload.jenisKeberadaan = jenisKeberadaan || 'URUSAN_RASMI';
-        recordPayload.perluJadualGanti = Boolean(perluJadualGanti);
-      }
-
-      if (linkedReliefAlertId) {
-        recordPayload.linkedReliefAlertId = linkedReliefAlertId;
-      }
-
-      batch.set(doc(db, 'surat_masuk_records', suratId), cleanFirestoreData(recordPayload));
-      await batch.commit();
 
       setIsModalOpen(false);
+      setSaveError(null);
       setPerkara('');
       setCustomTindakanText('');
       setSelectedTeacherIds([]);
-      // Ensure the newly saved record is immediately visible if user was filtering another month
+      setCatatanLaporan('');
+      // Ensure the newly saved record is immediately visible
+      if (searchQuery.trim()) {
+        setSearchQuery('');
+      }
       if (selectedMonth && selectedMonth !== bulanLabel) {
         setSelectedMonth(bulanLabel);
       }
 
-      const syncList = ['Daftar Surat Masuk'];
-      if (linkedMaklumanIds.length > 0) syncList.push('Paparan Makluman Guru & Pentadbir');
-      if (linkedUnavailabilityIds.length > 0) syncList.push('Keberadaan Guru (KRS/Kursus)');
-      if (linkedReliefAlertId) syncList.push('Jadual Ganti (Relief)');
-
-      addToast(
-        `Surat Masuk berjaya disimpan! Automasi aktif: ${syncList.join(' + ')}.`,
-        'success'
-      );
+      if (secondaryWarning) {
+        addToast(
+          `Surat Masuk berjaya disimpan ke daftar utama, tetapi penyegerakan automatik (Makluman/Keberadaan/Relief) gagal: ${secondaryWarning}`,
+          'warning'
+        );
+      } else {
+        const syncList = ['Daftar Surat Masuk'];
+        if (linkedMaklumanIds.length > 0) syncList.push('Paparan Makluman Guru & Pentadbir');
+        if (linkedUnavailabilityIds.length > 0) syncList.push('Keberadaan Guru (KRS/Kursus)');
+        if (linkedReliefAlertId) syncList.push('Jadual Ganti (Relief)');
+        addToast(
+          `Surat Masuk berjaya disimpan! Automasi aktif: ${syncList.join(' + ')}.`,
+          'success'
+        );
+      }
     } catch (err: any) {
       console.error('Error saving surat masuk:', err);
-      addToast(`Gagal menyimpan surat masuk: ${err.message}`, 'warning');
+      markFirestoreWriteQuotaExhausted(err);
+      const readableErr = formatFirestoreSaveError(err);
+      setSaveError(readableErr);
+      addToast(`Gagal menyimpan surat masuk: ${readableErr}`, 'warning');
     } finally {
       setSaving(false);
     }
@@ -1136,23 +1251,32 @@ export const SuratMasukManagerView: React.FC<SuratMasukManagerViewProps> = ({
 
   return (
     <div className="flex-1 flex flex-col gap-6 w-full max-w-none mx-auto">
-      {/* Toast Notification Fallback */}
+      {/* Toast Notification Fallback (must sit ABOVE modal z-50 so save errors are never hidden) */}
       {localToast && (
         <div
-          className={`fixed top-5 right-5 z-50 px-4 py-3 rounded-2xl shadow-2xl border text-xs font-bold flex items-center gap-2 animate-bounce ${
+          role={localToast.type === 'warning' ? 'alert' : 'status'}
+          className={`fixed top-5 right-5 z-[120] max-w-md px-4 py-3 rounded-2xl shadow-2xl border text-xs font-bold flex items-start gap-2.5 ${
             localToast.type === 'success'
               ? 'bg-emerald-950 text-emerald-200 border-emerald-500/50'
               : localToast.type === 'warning'
-              ? 'bg-amber-950 text-amber-200 border-amber-500/50'
+              ? 'bg-rose-950 text-rose-100 border-rose-500/60'
               : 'bg-blue-950 text-blue-200 border-blue-500/50'
           }`}
         >
           {localToast.type === 'success' ? (
-            <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
           ) : (
-            <AlertCircle className="w-4 h-4 text-amber-400" />
+            <AlertCircle className={`w-4 h-4 shrink-0 mt-0.5 ${localToast.type === 'warning' ? 'text-rose-400' : 'text-blue-400'}`} />
           )}
-          <span>{localToast.msg}</span>
+          <span className="leading-snug flex-1">{localToast.msg}</span>
+          <button
+            type="button"
+            onClick={() => setLocalToast(null)}
+            className="text-slate-300 hover:text-white shrink-0 cursor-pointer"
+            aria-label="Tutup notifikasi"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -1240,7 +1364,14 @@ export const SuratMasukManagerView: React.FC<SuratMasukManagerViewProps> = ({
 
           <button
             type="button"
-            onClick={() => setIsModalOpen(true)}
+            onClick={() => {
+              const localToday = getLocalTodayStr();
+              setSaveError(null);
+              if (!tarikhSurat) setTarikhSurat(localToday);
+              if (!tarikhTerima) setTarikhTerima(localToday);
+              if (!tarikhAkhirTindakan) setTarikhAkhirTindakan(localToday);
+              setIsModalOpen(true);
+            }}
             className="flex items-center gap-1.5 px-4 py-2.5 bg-blue-600 hover:bg-blue-500 text-white rounded-2xl text-xs font-bold uppercase tracking-wider transition shadow-lg shadow-blue-600/25 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
@@ -1573,14 +1704,17 @@ export const SuratMasukManagerView: React.FC<SuratMasukManagerViewProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setIsModalOpen(false)}
+                onClick={() => {
+                  setSaveError(null);
+                  setIsModalOpen(false);
+                }}
                 className="text-slate-400 hover:text-white cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveSuratMasuk} className="space-y-4 text-xs">
+            <form noValidate onSubmit={handleSaveSuratMasuk} className="space-y-4 text-xs">
               {/* Tarikh Surat & Tarikh Terima */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <SmartDatePicker
@@ -1935,19 +2069,44 @@ export const SuratMasukManagerView: React.FC<SuratMasukManagerViewProps> = ({
                 </div>
               )}
 
+              {/* Inline Save / Validation Error Banner inside Modal */}
+              {saveError && (
+                <div
+                  role="alert"
+                  className="p-3.5 rounded-2xl bg-rose-500/15 border border-rose-500/50 text-rose-100 text-xs flex items-start gap-2.5"
+                >
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  <div className="flex-1 space-y-0.5">
+                    <p className="font-black text-rose-200">Surat masuk belum berjaya disimpan</p>
+                    <p className="text-rose-100/90 leading-relaxed break-words">{saveError}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSaveError(null)}
+                    className="text-rose-300 hover:text-white shrink-0 cursor-pointer"
+                    aria-label="Tutup mesej ralat"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
               {/* Submit Buttons */}
               <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
                 <button
                   type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 font-bold"
+                  onClick={() => {
+                    setSaveError(null);
+                    setIsModalOpen(false);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 font-bold cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold shadow-lg cursor-pointer"
+                  className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white font-bold shadow-lg cursor-pointer"
                 >
                   {saving ? 'Menyimpan & Menyelaras...' : 'Simpan & Aktifkan Automasi'}
                 </button>
