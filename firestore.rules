@@ -57,31 +57,49 @@ service cloud.firestore {
         : 'YCC3404';
     }
 
+    function isEmailMurid() {
+      return isRealAuthenticatedUser() &&
+        request.auth.token.keys().hasAny(['email']) &&
+        request.auth.token.email is string &&
+        request.auth.token.email.matches('.*@murid\\.sjkcchb\\.edu\\.my$');
+    }
+
+    function isEmailVisitor() {
+      return isRealAuthenticatedUser() &&
+        request.auth.token.keys().hasAny(['email']) &&
+        request.auth.token.email is string &&
+        request.auth.token.email.matches('.*@visitor\\.sjkcchb\\.edu\\.my$');
+    }
+
     function userExists() {
       return isRealAuthenticatedUser() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
     }
 
-    function userSchoolCode() {
+    function userDataOrNull() {
+      return userExists()
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+        : null;
+    }
+
+    function schoolCodeFromUserData(uData) {
       return isOfficialMoeStaffEmail()
         ? 'YCC3404'
-        : (userExists() &&
-           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.keys().hasAny(['schoolCode']) &&
-           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolCode is string &&
-           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolCode != ''
-             ? normalizeSchoolCode(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolCode)
-             : (userExists() &&
-                get(/databases/$(database)/documents/users/$(request.auth.uid)).data.keys().hasAny(['schoolId']) &&
-                get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolId is string &&
-                get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolId != ''
-                 ? normalizeSchoolCode(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolId)
-                 : 'YCC3404'));
+        : (uData != null && uData.get('schoolCode', '') is string && uData.get('schoolCode', '') != ''
+            ? normalizeSchoolCode(uData.get('schoolCode', ''))
+            : (uData != null && uData.get('schoolId', '') is string && uData.get('schoolId', '') != ''
+                ? normalizeSchoolCode(uData.get('schoolId', ''))
+                : 'YCC3404'));
+    }
+
+    function userSchoolCode() {
+      return isOfficialMoeStaffEmail() ? 'YCC3404' : schoolCodeFromUserData(userDataOrNull());
     }
 
     function docSchoolCode(data) {
-      return data != null && data.keys().hasAny(['schoolCode']) && data.schoolCode is string && data.schoolCode != ''
-        ? normalizeSchoolCode(data.schoolCode)
-        : (data != null && data.keys().hasAny(['schoolId']) && data.schoolId is string && data.schoolId != ''
-            ? normalizeSchoolCode(data.schoolId)
+      return data != null && data.get('schoolCode', '') is string && data.get('schoolCode', '') != ''
+        ? normalizeSchoolCode(data.get('schoolCode', ''))
+        : (data != null && data.get('schoolId', '') is string && data.get('schoolId', '') != ''
+            ? normalizeSchoolCode(data.get('schoolId', ''))
             : 'YCC3404');
     }
 
@@ -127,14 +145,17 @@ service cloud.firestore {
       return isRealAuthenticatedUser() && request.auth.uid == userId;
     }
 
+    function isRoleMurid(uData) {
+      return uData != null && uData.get('role', '') in ['murid', 'MURID', 'student', 'STUDENT'];
+    }
+
+    function isRoleInspector(uData) {
+      return uData != null && uData.get('role', '') in ['INSPECTOR', 'inspector', 'visitor', 'VISITOR'];
+    }
+
     function isMurid() {
       return isRealAuthenticatedUser() && !isOfficialMoeStaffEmail() && (
-        (request.auth.token.keys().hasAny(['email']) &&
-         request.auth.token.email is string &&
-         request.auth.token.email.matches('.*@murid\\.sjkcchb\\.edu\\.my$')) ||
-        (userExists() &&
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.keys().hasAny(['role']) &&
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['murid', 'MURID', 'student', 'STUDENT'])
+        isEmailMurid() || isRoleMurid(userDataOrNull())
       );
     }
 
@@ -144,17 +165,47 @@ service cloud.firestore {
 
     function isInspector() {
       return isRealAuthenticatedUser() && !isOfficialMoeStaffEmail() && (
-        (request.auth.token.keys().hasAny(['email']) &&
-         request.auth.token.email is string &&
-         request.auth.token.email.matches('.*@visitor\\.sjkcchb\\.edu\\.my$')) ||
-        (userExists() &&
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.keys().hasAny(['role']) &&
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['INSPECTOR', 'inspector', 'visitor', 'VISITOR'])
+        isEmailVisitor() || isRoleInspector(userDataOrNull())
       );
     }
 
+    function isStaffWriterWithData(uData) {
+      return !isEmailMurid() && !isEmailVisitor() && !isRoleMurid(uData) && !isRoleInspector(uData);
+    }
+
     function isStaffWriter() {
-      return isRealAuthenticatedUser() && (isOfficialMoeStaffEmail() || (isNotMurid() && !isInspector()));
+      return isRealAuthenticatedUser() && (
+        isOfficialMoeStaffEmail() || isStaffWriterWithData(userDataOrNull())
+      );
+    }
+
+    function canWriteForSchoolWithData(targetData, uData) {
+      return isStaffWriterWithData(uData) &&
+        (targetData == null || docSchoolCode(targetData) == schoolCodeFromUserData(uData));
+    }
+
+    function canWriteSchoolDoc(targetData) {
+      return isRealAuthenticatedUser() && (
+        isSuperAdmin() ||
+        isOfficialSchoolLeadershipEmail() ||
+        (isOfficialMoeStaffEmail() && (targetData == null || docSchoolCode(targetData) == 'YCC3404')) ||
+        canWriteForSchoolWithData(targetData, userDataOrNull())
+      );
+    }
+
+    function canUpdateForSchoolWithData(oldData, newData, uData) {
+      return isStaffWriterWithData(uData) &&
+        (oldData == null || docSchoolCode(oldData) == schoolCodeFromUserData(uData)) &&
+        docSchoolCode(newData) == schoolCodeFromUserData(uData);
+    }
+
+    function canUpdateSchoolDoc(oldData, newData) {
+      return isRealAuthenticatedUser() && (
+        isSuperAdmin() ||
+        isOfficialSchoolLeadershipEmail() ||
+        (isOfficialMoeStaffEmail() && (oldData == null || docSchoolCode(oldData) == 'YCC3404') && docSchoolCode(newData) == 'YCC3404') ||
+        canUpdateForSchoolWithData(oldData, newData, userDataOrNull())
+      );
     }
 
     function isKokoManager() {
@@ -433,11 +484,11 @@ service cloud.firestore {
 
     // Makluman Tasks, Checklists & WhatsApp Evidence
     match /makluman_tasks/{taskId} {
-      allow get: if isNotMurid() && belongsToCallerSchool(resource.data);
+      allow get: if isNotMurid() && (resource == null || belongsToCallerSchool(resource.data));
       allow list: if isNotMurid();
-      allow create: if isStaffWriter() && belongsToCallerSchool(request.resource.data);
-      allow update: if isStaffWriter() && belongsToCallerSchool(resource.data) && belongsToCallerSchool(request.resource.data);
-      allow delete: if isStaffWriter() && (resource == null || belongsToCallerSchool(resource.data));
+      allow create: if canWriteSchoolDoc(request.resource.data);
+      allow update: if canUpdateSchoolDoc(resource == null ? null : resource.data, request.resource.data);
+      allow delete: if resource == null ? isStaffWriter() : canWriteSchoolDoc(resource.data);
     }
 
     // Kokurikulum Entities (Readable by staff, inspector & murid; writable ONLY by staff / KokoManagers)
@@ -584,27 +635,27 @@ service cloud.firestore {
     match /surat_masuk_records/{suratId} {
       allow get: if isNotMurid() && (resource == null || belongsToCallerSchool(resource.data));
       allow list: if isNotMurid();
-      allow create: if isStaffWriter() && belongsToCallerSchool(request.resource.data);
-      allow update: if isStaffWriter() && (resource == null || belongsToCallerSchool(resource.data)) && belongsToCallerSchool(request.resource.data);
-      allow delete: if isStaffWriter() && (resource == null || belongsToCallerSchool(resource.data));
+      allow create: if canWriteSchoolDoc(request.resource.data);
+      allow update: if canUpdateSchoolDoc(resource == null ? null : resource.data, request.resource.data);
+      allow delete: if resource == null ? isStaffWriter() : canWriteSchoolDoc(resource.data);
     }
 
     // Staff Unavailability (Auto-generated by Surat Masuk for Kursus / Urusan Rasmi)
     match /staff_unavailability/{unavailId} {
       allow get: if isNotMurid() && (resource == null || belongsToCallerSchool(resource.data));
       allow list: if isNotMurid();
-      allow create: if isStaffWriter() && belongsToCallerSchool(request.resource.data);
-      allow update: if isStaffWriter() && (resource == null || belongsToCallerSchool(resource.data)) && belongsToCallerSchool(request.resource.data);
-      allow delete: if isStaffWriter() && (resource == null || belongsToCallerSchool(resource.data));
+      allow create: if canWriteSchoolDoc(request.resource.data);
+      allow update: if canUpdateSchoolDoc(resource == null ? null : resource.data, request.resource.data);
+      allow delete: if resource == null ? isStaffWriter() : canWriteSchoolDoc(resource.data);
     }
 
     // Relief Alerts (Auto-generated by Surat Masuk for absent teachers needing substitute teachers)
     match /relief_alerts_from_surat/{alertId} {
       allow get: if isNotMurid() && (resource == null || belongsToCallerSchool(resource.data));
       allow list: if isNotMurid();
-      allow create: if isStaffWriter() && belongsToCallerSchool(request.resource.data);
-      allow update: if isStaffWriter() && (resource == null || belongsToCallerSchool(resource.data)) && belongsToCallerSchool(request.resource.data);
-      allow delete: if isStaffWriter() && (resource == null || belongsToCallerSchool(resource.data));
+      allow create: if canWriteSchoolDoc(request.resource.data);
+      allow update: if canUpdateSchoolDoc(resource == null ? null : resource.data, request.resource.data);
+      allow delete: if resource == null ? isStaffWriter() : canWriteSchoolDoc(resource.data);
     }
 
     // Relief Schedules (Assigned substitute teachers per period)
