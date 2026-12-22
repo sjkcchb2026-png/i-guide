@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import * as XLSX from 'xlsx';
 import { 
   collection, 
@@ -45,6 +45,7 @@ import {
   MySGJawatankuasaItem,
   computeTeacherWorkloadRadar,
   mergeMySGCatalogWithSaved,
+  resolveMySGItemsWithPersonnel,
 } from '../../utils/mysgJawatankuasaCatalog';
 import { MySGJawatankuasaTab } from './MySGJawatankuasaTab';
 import { VisitorPassGeneratorCard } from './VisitorPassGeneratorCard';
@@ -106,6 +107,7 @@ import {
   Network
 } from 'lucide-react';
 import { CartaOrganisasiCenter } from '../CartaOrganisasi/CartaOrganisasiCenter';
+import { isGuruKelasItem, extractGuruKelasYearLevel } from '../../utils/cartaOrganisasiHelper';
 
 enum OperationType {
   CREATE = 'create',
@@ -338,6 +340,25 @@ export default function MasterDataDashboard({
             setMysgItems(
               mergeMySGCatalogWithSaved(govSnap.data().items as MySGJawatankuasaItem[])
             );
+          } else if (aySlug === '2026') {
+            const [altPrimary, altConfig, altDirectGov, altGov] = await Promise.all([
+              getDoc(doc(db, 'mysg_catalog', `${resolvedSchoolCode}_2026-2027`)).catch(() => null),
+              getDoc(doc(db, 'school_config', `mysg_catalog_${resolvedSchoolCode}_2026-2027`)).catch(() => null),
+              getDoc(doc(db, 'school_governance', 'mysg_jawatankuasa_2026-2027')).catch(() => null),
+              getDoc(doc(db, 'school_governance', scopedDocId(resolvedSchoolCode, 'mysg_jawatankuasa_2026-2027'))).catch(() => null),
+            ]);
+            if (cancelled) return;
+            const altPick =
+              (altPrimary?.exists() ? altPrimary.data()?.items : null) ||
+              (altConfig?.exists() ? altConfig.data()?.items : null) ||
+              (altDirectGov?.exists() ? altDirectGov.data()?.items : null) ||
+              (altGov?.exists() ? altGov.data()?.items : null) ||
+              null;
+            if (Array.isArray(altPick) && altPick.length > 0) {
+              setMysgItems(mergeMySGCatalogWithSaved(altPick as MySGJawatankuasaItem[]));
+            } else {
+              setMysgItems(mergeMySGCatalogWithSaved(null));
+            }
           } else {
             // New session without saved cloud doc: display full 79-item catalog in memory without writing to Firestore
             setMysgItems(mergeMySGCatalogWithSaved(null));
@@ -1535,40 +1556,321 @@ export default function MasterDataDashboard({
   };
 
   // ==========================================
-  // MODULE 7: Class Allocation
+  // MODULE 7: Class Allocation & Auto-Sync (APDM + MySG)
   // ==========================================
   const [classForm, setClassForm] = useState<Partial<ClassConfig>>({
     name: '', yearGroup: 1, classTeacherId: ''
   });
+  const [editingClassId, setEditingClassId] = useState<string | null>(null);
   const [showClassModal, setShowClassModal] = useState(false);
+  const [isSyncingClasses, setIsSyncingClasses] = useState(false);
+  const [classSyncMessage, setClassSyncMessage] = useState<{
+    type: 'success' | 'info' | 'error';
+    text: string;
+  } | null>(null);
+
+  const inferYearGroupFromClassName = (rawName: string, explicitYear?: number): number => {
+    const num = Number(explicitYear);
+    if (Number.isFinite(num) && num >= 0 && num <= 6 && explicitYear !== undefined && explicitYear !== null) {
+      return num;
+    }
+    const upper = String(rawName || '').toUpperCase();
+    if (upper.includes('PRA')) return 0;
+    const match = upper.match(/\b([1-6])\b/) || upper.match(/TAHUN\s*([1-6])/);
+    if (match) return Number(match[1]);
+    return 1;
+  };
+
+  // Single Source of Truth: resolve Guru Kelas (Tahun 1..6) directly from Lantikan MySG
+  const mysgGuruKelasByYear = useMemo(() => {
+    const resolved = resolveMySGItemsWithPersonnel(mysgItems, personnel);
+    const map = new Map<number, { teacherId: string; teacherName: string }>();
+    for (const item of resolved) {
+      if (!isGuruKelasItem(item)) continue;
+      const grade = extractGuruKelasYearLevel(item);
+      if (!grade || grade < 1 || grade > 6) continue;
+      const cleanName = String(item.assignedTeacherName || '').replace(/\s+/g, ' ').trim().toUpperCase();
+      if (!cleanName || cleanName === '-' || cleanName === 'TIADA' || cleanName === 'BELUM DIISI') continue;
+      if (!map.has(grade)) {
+        const matchedStaff = personnel.find(
+          (p) =>
+            (item.assignedTeacherId && p.id === item.assignedTeacherId) ||
+            String(p.name || '').replace(/\s+/g, ' ').trim().toUpperCase() === cleanName
+        );
+        map.set(grade, {
+          teacherId: matchedStaff?.id || item.assignedTeacherId || '',
+          teacherName: cleanName,
+        });
+      }
+    }
+    return map;
+  }, [mysgItems, personnel]);
+
+  const classStudentStats = useMemo(() => {
+    const enrollmentsByClassName = new Map<string, Student[]>();
+    const enrollmentsByYear = new Map<number, Student[]>();
+
+    for (const st of activeEnrollments) {
+      const normName = String(st.class || '').trim().toUpperCase();
+      if (normName) {
+        const list = enrollmentsByClassName.get(normName) || [];
+        list.push(st);
+        enrollmentsByClassName.set(normName, list);
+      }
+      const yg = inferYearGroupFromClassName(normName, st.year);
+      const yList = enrollmentsByYear.get(yg) || [];
+      yList.push(st);
+      enrollmentsByYear.set(yg, yList);
+    }
+
+    const existingClassNames = new Set(
+      classes.map((c) => String(c.name || '').trim().toUpperCase()).filter(Boolean)
+    );
+
+    const detectedMap = new Map<string, { name: string; yearGroup: number; count: number; fromMasterOnly: boolean }>();
+
+    for (const st of activeEnrollments) {
+      const normName = String(st.class || '').trim().toUpperCase();
+      if (!normName) continue;
+      const yg = inferYearGroupFromClassName(normName, st.year);
+      const prev = detectedMap.get(normName);
+      if (prev) prev.count += 1;
+      else detectedMap.set(normName, { name: normName, yearGroup: yg, count: 1, fromMasterOnly: false });
+    }
+
+    // Also inspect student_master records tagged with the selectedAcademicYear that aren't enrolled yet
+    const enrolledStudentIds = new Set(activeEnrollments.map((ae) => ae.student_id));
+    const unlinkedMastersForSession = studentMasters.filter((sm) => {
+      const smClass = String(sm.currentClass || '').trim().toUpperCase();
+      const smYear = String(sm.academicYear || '').trim();
+      return Boolean(smClass) && smYear === selectedAcademicYear && !enrolledStudentIds.has(sm.student_id);
+    });
+
+    for (const sm of unlinkedMastersForSession) {
+      const normName = String(sm.currentClass || '').trim().toUpperCase();
+      if (!normName) continue;
+      const yg = inferYearGroupFromClassName(normName, sm.currentYear);
+      const prev = detectedMap.get(normName);
+      if (prev) prev.count += 1;
+      else detectedMap.set(normName, { name: normName, yearGroup: yg, count: 1, fromMasterOnly: true });
+    }
+
+    const detectedStudentClasses = Array.from(detectedMap.values())
+      .map((entry) => ({
+        ...entry,
+        alreadyExists: existingClassNames.has(entry.name),
+      }))
+      .sort((a, b) => a.yearGroup - b.yearGroup || a.name.localeCompare(b.name));
+
+    const missingClassesCount = detectedStudentClasses.filter((d) => !d.alreadyExists).length;
+
+    const otherSessionYears = Array.from(
+      new Set(
+        studentMasters
+          .map((sm) => String(sm.academicYear || '').trim())
+          .filter((y) => Boolean(y) && y !== selectedAcademicYear)
+      )
+    ).sort();
+
+    const needsMySGTeacherSync = classes.filter((c) => {
+      const mysgGk = mysgGuruKelasByYear.get(Number(c.yearGroup));
+      if (!mysgGk) return false;
+      const currentName = String(c.classTeacherName || '').replace(/\s+/g, ' ').trim().toUpperCase();
+      return currentName !== mysgGk.teacherName || (mysgGk.teacherId && c.classTeacherId !== mysgGk.teacherId);
+    }).length;
+
+    return {
+      enrollmentsByClassName,
+      enrollmentsByYear,
+      detectedStudentClasses,
+      unlinkedMastersForSession,
+      missingClassesCount,
+      otherSessionYears,
+      needsMySGTeacherSync,
+    };
+  }, [activeEnrollments, studentMasters, classes, selectedAcademicYear, mysgGuruKelasByYear]);
+
+  const handleAutoSyncClassesFromStudentsAndMySG = async () => {
+    if (!selectedAcademicYear) return;
+    setIsSyncingClasses(true);
+    setClassSyncMessage(null);
+    try {
+      const aySlug = selectedAcademicYear.replace(/\//g, '-');
+      let createdClasses = 0;
+      let updatedTeachers = 0;
+      let linkedEnrollments = 0;
+
+      // 1. If any student_master docs belong to selectedAcademicYear with a class but aren't in 'students', enroll them
+      if (classStudentStats.unlinkedMastersForSession.length > 0) {
+        const enrollBatch = writeBatch(db);
+        let opCount = 0;
+        for (const sm of classStudentStats.unlinkedMastersForSession) {
+          const normClass = String(sm.currentClass || '').trim().toUpperCase();
+          if (!normClass) continue;
+          const yg = inferYearGroupFromClassName(normClass, sm.currentYear);
+          const enrollId = scopedDocId(activeSchoolCode, `${sm.student_id}_${aySlug}`);
+          enrollBatch.set(
+            doc(db, 'students', enrollId),
+            deepSanitizeFirestore({
+              id: enrollId,
+              schoolCode: activeSchoolCode,
+              student_id: sm.student_id,
+              apdmId: sm.apdmId || '',
+              name: String(sm.name || '').toUpperCase(),
+              class: normClass,
+              year: yg,
+              academic_year: selectedAcademicYear,
+              gender: sm.gender || 'L',
+              race: sm.race || 'Melayu',
+              icNumber: sm.icNumber || '',
+              maskedIc: sm.maskedIc || '',
+              birthDate: sm.birthDate || '',
+              birthYear: sm.birthYear || 0,
+              age: sm.age || 0,
+              guardianPhone: sm.guardian1?.mobilePhone || sm.guardian2?.mobilePhone || sm.phone || '',
+              guardianName: sm.guardian1?.name || '',
+            }),
+            { merge: true }
+          );
+          linkedEnrollments++;
+          opCount++;
+          if (opCount >= 400) {
+            await enrollBatch.commit();
+            opCount = 0;
+          }
+        }
+        if (opCount > 0) {
+          await enrollBatch.commit();
+        }
+      }
+
+      // 2. Create missing classes detected from student enrollments
+      const existingByName = new Map(
+        classes.map((c) => [String(c.name || '').trim().toUpperCase(), c])
+      );
+
+      for (const det of classStudentStats.detectedStudentClasses) {
+        if (existingByName.has(det.name)) continue;
+        const classId = scopedDocId(activeSchoolCode, `${aySlug}_${det.name}`);
+        const mysgGk = mysgGuruKelasByYear.get(det.yearGroup);
+        const payload: ClassConfig = {
+          id: classId,
+          schoolCode: activeSchoolCode,
+          name: det.name,
+          academicYear: selectedAcademicYear,
+          yearGroup: det.yearGroup,
+          classTeacherId: mysgGk?.teacherId || '',
+          classTeacherName: mysgGk?.teacherName || '',
+        };
+        await setDoc(doc(db, 'classes', classId), deepSanitizeFirestore(payload), { merge: true });
+        createdClasses++;
+      }
+
+      // 3. Sync Guru Kelas on existing classes directly from Lantikan MySG (single source of truth)
+      for (const c of classes) {
+        const mysgGk = mysgGuruKelasByYear.get(Number(c.yearGroup));
+        if (!mysgGk) continue;
+        const currentName = String(c.classTeacherName || '').replace(/\s+/g, ' ').trim().toUpperCase();
+        if (currentName !== mysgGk.teacherName || (mysgGk.teacherId && c.classTeacherId !== mysgGk.teacherId)) {
+          await setDoc(
+            doc(db, 'classes', c.id),
+            deepSanitizeFirestore({
+              classTeacherId: mysgGk.teacherId || '',
+              classTeacherName: mysgGk.teacherName,
+            }),
+            { merge: true }
+          );
+          updatedTeachers++;
+        }
+      }
+
+      await Promise.all([
+        fetchClasses(selectedAcademicYear),
+        fetchEnrollments(selectedAcademicYear),
+      ]);
+
+      if (createdClasses === 0 && updatedTeachers === 0 && linkedEnrollments === 0) {
+        if (activeEnrollments.length === 0 && classStudentStats.otherSessionYears.length > 0) {
+          setClassSyncMessage({
+            type: 'info',
+            text: `Tiada rekod murid ditemui untuk Sesi ${selectedAcademicYear}. Data murid APDM ditemui dalam Sesi ${classStudentStats.otherSessionYears.join(', ')} — sila tukar pilihan Sesi di penjuru atas.`,
+          });
+        } else {
+          setClassSyncMessage({
+            type: 'info',
+            text: 'Semua senarai kelas dan Guru Kelas daripada MySG sudah pun segerak sepenuhnya.',
+          });
+        }
+      } else {
+        const parts: string[] = [];
+        if (createdClasses > 0) parts.push(`${createdClasses} kelas baharu dijana dari data murid`);
+        if (linkedEnrollments > 0) parts.push(`${linkedEnrollments} rekod murid dihubungkan ke sesi ini`);
+        if (updatedTeachers > 0) parts.push(`${updatedTeachers} Guru Kelas disegerakkan dari Lantikan MySG`);
+        await logAuditTrail('UPDATE', 3, selectedAcademicYear, `Auto-segerak Daftar Kelas Sesi ${selectedAcademicYear}: ${parts.join(', ')}.`);
+        setClassSyncMessage({
+          type: 'success',
+          text: `Segerak berjaya: ${parts.join(' · ')}.`,
+        });
+      }
+    } catch (e: any) {
+      console.error('Auto-sync classes failed:', e);
+      setClassSyncMessage({
+        type: 'error',
+        text: `Gagal menyegerakkan kelas: ${e?.message || 'Ralat pangkalan data.'}`,
+      });
+    } finally {
+      setIsSyncingClasses(false);
+    }
+  };
+
+  const openEditClassModal = (c: ClassConfig) => {
+    const mysgGk = mysgGuruKelasByYear.get(Number(c.yearGroup));
+    setEditingClassId(c.id);
+    setClassForm({
+      name: c.name,
+      yearGroup: Number(c.yearGroup ?? 1),
+      classTeacherId: mysgGk?.teacherId || c.classTeacherId || '',
+    });
+    setShowClassModal(true);
+  };
 
   const saveClass = async () => {
-    if (!classForm.name) {
-      alert('Sila masukkan nama kelas.');
+    if (!classForm.name || !classForm.name.trim()) {
+      setClassSyncMessage({ type: 'error', text: 'Sila masukkan nama kelas.' });
       return;
     }
     setLoading(true);
     try {
+      const normalizedName = classForm.name.trim().toUpperCase();
       const classTeacher = personnel.find(p => p.id === classForm.classTeacherId);
       const classId = scopedDocId(
         activeSchoolCode,
-        `${selectedAcademicYear.replace(/\//g, '-')}_${classForm.name.toUpperCase().trim()}`
+        `${selectedAcademicYear.replace(/\//g, '-')}_${normalizedName}`
       );
       
       const payload: ClassConfig = {
         id: classId,
         schoolCode: activeSchoolCode,
-        name: classForm.name.trim().toUpperCase(),
+        name: normalizedName,
         academicYear: selectedAcademicYear,
-        yearGroup: Number(classForm.yearGroup || 1),
+        yearGroup: Number(classForm.yearGroup ?? 1),
         classTeacherId: classTeacher?.id || '',
         classTeacherName: classTeacher?.name || ''
       };
 
       await setDoc(doc(db, 'classes', classId), deepSanitizeFirestore(payload), { merge: true });
-      await logAuditTrail('CREATE', 3, classId, `Daftar kelas baharu: ${payload.name} (Tahun ${payload.yearGroup}) dengan Guru Kelas: ${payload.classTeacherName || 'Tiada'}`);
+      if (editingClassId && editingClassId !== classId) {
+        await deleteDoc(doc(db, 'classes', editingClassId));
+      }
+      await logAuditTrail(
+        editingClassId ? 'UPDATE' : 'CREATE',
+        3,
+        classId,
+        `${editingClassId ? 'Kemas kini' : 'Daftar'} kelas: ${payload.name} (${payload.yearGroup === 0 ? 'Prasekolah' : `Tahun ${payload.yearGroup}`}) dengan Guru Kelas: ${payload.classTeacherName || 'Tiada'}`
+      );
       
       setShowClassModal(false);
+      setEditingClassId(null);
       await fetchClasses(selectedAcademicYear);
     } catch (e) {
       handleFirestoreError(e, OperationType.WRITE, `classes/${classForm.name}`);
@@ -3536,53 +3838,215 @@ export default function MasterDataDashboard({
             {/* SUB-TAB 4: CLASS CONFIGURATION */}
             {/* ======================================================== */}
             {activeSubTab === 'classes' && (
-              <div className="bg-white p-8 rounded-3xl border border-slate-200 shadow-md">
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
+              <div className="bg-white p-8 rounded-3xl border border-slate-200 shadow-md space-y-6">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                   <div>
                     <h3 className="text-xl font-black italic uppercase tracking-tight text-slate-800">
                       Daftar Kelas Sesi {selectedAcademicYear}
                     </h3>
                     <p className="text-xs text-slate-400 mt-1">
-                      Konfigurasi nama kelas mengikut Sesi Akademik. Hubungkan Guru Kelas tanpa nama kelas berkod keras.
+                      Disegerakkan secara automatik bersama data murid APDM ({activeEnrollments.length} murid aktif) dan Guru Kelas daripada Lantikan MySG.
                     </p>
                   </div>
-                  <button
-                    onClick={() => {
-                      setClassForm({ name: '', yearGroup: 4, classTeacherId: '' });
-                      setShowClassModal(true);
-                    }}
-                    className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs uppercase px-4 py-2.5 rounded-xl shadow-md transition-all self-start"
-                  >
-                    <Plus size={14} /> Tambah Kelas Baharu
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2.5 self-start">
+                    <button
+                      onClick={handleAutoSyncClassesFromStudentsAndMySG}
+                      disabled={isSyncingClasses}
+                      className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-extrabold text-xs uppercase px-4 py-2.5 rounded-xl shadow-md transition-all cursor-pointer"
+                    >
+                      <RefreshCw size={14} className={isSyncingClasses ? 'animate-spin' : ''} />
+                      {isSyncingClasses ? 'Menyegerak...' : 'Auto-Segerak (Murid & MySG)'}
+                    </button>
+                    <button
+                      onClick={() => {
+                        setEditingClassId(null);
+                        setClassForm({ name: '', yearGroup: 4, classTeacherId: '' });
+                        setShowClassModal(true);
+                      }}
+                      className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs uppercase px-4 py-2.5 rounded-xl shadow-md transition-all cursor-pointer"
+                    >
+                      <Plus size={14} /> Tambah Kelas Baharu
+                    </button>
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {classes.map(c => (
-                    <div key={c.id} className="bg-slate-50 border border-slate-200 rounded-3xl p-6 relative group hover:shadow-md transition-all">
-                      <div className="flex justify-between items-start mb-4">
-                        <div>
-                          <span className="text-[10px] font-black uppercase text-blue-600 bg-blue-50 border border-blue-100 px-2 py-0.5 rounded-lg">Tahun {c.yearGroup}</span>
-                          <h4 className="text-xl font-black text-slate-800 uppercase mt-1">{c.name}</h4>
-                        </div>
-                        <button
-                          onClick={() => deleteClass(c)}
-                          className="text-rose-500 hover:text-rose-700"
-                        >
-                          <Trash2 size={16} />
-                        </button>
-                      </div>
-                      
-                      <div className="bg-white p-4 rounded-2xl border border-slate-100 text-xs">
-                        <span className="block text-[8px] font-black text-slate-400 uppercase tracking-widest mb-1">Guru Kelas (Tanggungjawab Utama)</span>
-                        <p className="font-extrabold text-slate-700 uppercase">{c.classTeacherName || 'Belum Diisi'}</p>
-                      </div>
+                {classSyncMessage && (
+                  <div
+                    className={`flex items-start justify-between gap-3 px-4 py-3 rounded-2xl border text-xs font-bold ${
+                      classSyncMessage.type === 'success'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : classSyncMessage.type === 'error'
+                        ? 'bg-rose-50 border-rose-200 text-rose-800'
+                        : 'bg-sky-50 border-sky-200 text-sky-800'
+                    }`}
+                  >
+                    <span>{classSyncMessage.text}</span>
+                    <button
+                      onClick={() => setClassSyncMessage(null)}
+                      className="opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                )}
+
+                {(classStudentStats.missingClassesCount > 0 || classStudentStats.needsMySGTeacherSync > 0) && (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4 rounded-2xl bg-indigo-50 border border-indigo-200">
+                    <div className="text-xs text-indigo-900 font-semibold leading-relaxed">
+                      <span className="font-black uppercase tracking-wide block mb-0.5">
+                        Pengesanan Automatik Tersedia
+                      </span>
+                      {classStudentStats.missingClassesCount > 0 && (
+                        <span>
+                          Ditemui <strong>{classStudentStats.missingClassesCount} kelas</strong> daripada data murid APDM yang belum didaftarkan di sini (
+                          {classStudentStats.detectedStudentClasses
+                            .filter((d) => !d.alreadyExists)
+                            .map((d) => `${d.name}: ${d.count}`)
+                            .join(', ')}
+                          ).{' '}
+                        </span>
+                      )}
+                      {classStudentStats.needsMySGTeacherSync > 0 && (
+                        <span>
+                          <strong>{classStudentStats.needsMySGTeacherSync} Guru Kelas</strong> sedia dikemas kini daripada Lantikan MySG.
+                        </span>
+                      )}
                     </div>
-                  ))}
+                    <button
+                      onClick={handleAutoSyncClassesFromStudentsAndMySG}
+                      disabled={isSyncingClasses}
+                      className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-black text-[11px] uppercase px-4 py-2 rounded-xl shadow-sm shrink-0 cursor-pointer"
+                    >
+                      Segerak Sekarang
+                    </button>
+                  </div>
+                )}
+
+                {activeEnrollments.length === 0 && studentMasters.length > 0 && (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4 rounded-2xl bg-amber-50 border border-amber-200">
+                    <div className="text-xs text-amber-900 font-semibold">
+                      <span className="font-black uppercase tracking-wide block mb-0.5">
+                        Data Murid Ditemui Dalam Direktori Induk ({studentMasters.length} Murid)
+                      </span>
+                      {classStudentStats.unlinkedMastersForSession.length > 0 ? (
+                        <span>
+                          Terdapat <strong>{classStudentStats.unlinkedMastersForSession.length} murid</strong> bertanda Sesi {selectedAcademicYear} yang belum dihubungkan ke jadual kelas sesi ini. Klik <strong>Auto-Segerak</strong> di atas untuk pautan automatik.
+                        </span>
+                      ) : classStudentStats.otherSessionYears.length > 0 ? (
+                        <span>
+                          Tiada murid berdaftar untuk Sesi {selectedAcademicYear}. Data APDM yang diimport tersimpan di bawah Sesi <strong>{classStudentStats.otherSessionYears.join(', ')}</strong>. Sila tukar Sesi Aktif di bahagian atas.
+                        </span>
+                      ) : (
+                        <span>
+                          Murid dalam Direktori Induk belum ditempatkan ke kelas bagi Sesi {selectedAcademicYear}.
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      onClick={() => setActiveSubTab('students')}
+                      className="bg-amber-600 hover:bg-amber-700 text-white font-black text-[11px] uppercase px-4 py-2 rounded-xl shrink-0 cursor-pointer"
+                    >
+                      Buka Data Murid
+                    </button>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                  {[...classes]
+                    .sort((a, b) => Number(a.yearGroup ?? 0) - Number(b.yearGroup ?? 0) || a.name.localeCompare(b.name))
+                    .map(c => {
+                      const normName = String(c.name || '').trim().toUpperCase();
+                      const exactStudents = classStudentStats.enrollmentsByClassName.get(normName) || [];
+                      const yearStudents = classStudentStats.enrollmentsByYear.get(Number(c.yearGroup)) || [];
+                      const mysgGk = mysgGuruKelasByYear.get(Number(c.yearGroup));
+                      const displayTeacherName = mysgGk?.teacherName || c.classTeacherName || '';
+                      const isSyncedFromMysg = Boolean(mysgGk?.teacherName);
+                      const hasDifferentNameStudents = exactStudents.length === 0 && yearStudents.length > 0;
+
+                      return (
+                        <div key={c.id} className="bg-slate-50 border border-slate-200 rounded-3xl p-6 relative group hover:shadow-md transition-all flex flex-col justify-between gap-4">
+                          <div className="flex justify-between items-start gap-2">
+                            <div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[10px] font-black uppercase text-blue-600 bg-blue-50 border border-blue-100 px-2 py-0.5 rounded-lg">
+                                  {Number(c.yearGroup) === 0 ? 'Prasekolah' : `Tahun ${c.yearGroup}`}
+                                </span>
+                                <span
+                                  className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-lg border ${
+                                    exactStudents.length > 0
+                                      ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                                      : 'text-slate-500 bg-white border-slate-200'
+                                  }`}
+                                >
+                                  {exactStudents.length} Murid
+                                </span>
+                              </div>
+                              <h4 className="text-xl font-black text-slate-800 uppercase mt-2">{c.name}</h4>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                onClick={() => openEditClassModal(c)}
+                                title="Edit Kelas"
+                                className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
+                              >
+                                <Edit3 size={15} />
+                              </button>
+                              <button
+                                onClick={() => deleteClass(c)}
+                                title="Padam Kelas"
+                                className="p-1.5 text-rose-400 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                              >
+                                <Trash2 size={15} />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="space-y-2.5">
+                            <div className="bg-white p-4 rounded-2xl border border-slate-100 text-xs">
+                              <div className="flex items-center justify-between gap-2 mb-1">
+                                <span className="block text-[8px] font-black text-slate-400 uppercase tracking-widest">
+                                  Guru Kelas (Tanggungjawab Utama)
+                                </span>
+                                {isSyncedFromMysg && (
+                                  <span className="text-[9px] font-black uppercase text-emerald-700 bg-emerald-50 border border-emerald-100 px-1.5 py-0.5 rounded">
+                                    Segerak MySG
+                                  </span>
+                                )}
+                              </div>
+                              <p className={`font-extrabold uppercase ${displayTeacherName ? 'text-slate-800' : 'text-slate-400 italic'}`}>
+                                {displayTeacherName || 'Belum Diisi (Semak Lantikan MySG)'}
+                              </p>
+                            </div>
+
+                            {hasDifferentNameStudents && (
+                              <p className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+                                Ditemui {yearStudents.length} murid Tahun {c.yearGroup} di bawah nama kelas APDM:{' '}
+                                <strong>
+                                  {Array.from(new Set(yearStudents.map((s) => s.class))).join(', ')}
+                                </strong>
+                                . Klik Auto-Segerak untuk menjana kelas tersebut.
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
                   {classes.length === 0 && (
-                    <div className="col-span-full py-16 text-center text-slate-400">
-                      <AlertCircle size={40} className="mx-auto mb-3 opacity-20" />
-                      <p className="font-bold italic text-sm">Tiada kelas didaftarkan untuk Sesi Akademik ini.</p>
+                    <div className="col-span-full py-14 text-center text-slate-400 space-y-3">
+                      <AlertCircle size={40} className="mx-auto opacity-25" />
+                      <p className="font-bold italic text-sm">
+                        Tiada kelas didaftarkan untuk Sesi Akademik {selectedAcademicYear}.
+                      </p>
+                      {classStudentStats.detectedStudentClasses.length > 0 && (
+                        <button
+                          onClick={handleAutoSyncClassesFromStudentsAndMySG}
+                          disabled={isSyncingClasses}
+                          className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs uppercase px-5 py-2.5 rounded-xl shadow-md cursor-pointer"
+                        >
+                          <RefreshCw size={14} className={isSyncingClasses ? 'animate-spin' : ''} />
+                          Auto-Jana {classStudentStats.detectedStudentClasses.length} Kelas dari Data Murid
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -5712,8 +6176,18 @@ export default function MasterDataDashboard({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
           <div className="bg-white rounded-3xl border border-slate-200 max-w-sm w-full shadow-2xl p-8">
             <div className="flex justify-between items-center mb-6 border-b border-slate-100 pb-4">
-              <h4 className="text-sm font-black uppercase text-slate-800">Daftar Kelas Baharu</h4>
-              <button onClick={() => setShowClassModal(false)} className="text-slate-400 hover:text-slate-600"><X size={20} /></button>
+              <h4 className="text-sm font-black uppercase text-slate-800">
+                {editingClassId ? 'Kemas Kini Kelas' : 'Daftar Kelas Baharu'}
+              </h4>
+              <button
+                onClick={() => {
+                  setShowClassModal(false);
+                  setEditingClassId(null);
+                }}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X size={20} />
+              </button>
             </div>
 
             <div className="space-y-4">
@@ -5721,7 +6195,7 @@ export default function MasterDataDashboard({
                 <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">Nama Kelas</label>
                 <input
                   type="text"
-                  placeholder="Contoh: UTAMA, BESTARI"
+                  placeholder="Contoh: TAHUN 4, 4 ASPIRASI"
                   value={classForm.name || ''}
                   onChange={(e) => setClassForm({ ...classForm, name: e.target.value })}
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs font-bold text-slate-800 focus:outline-none"
@@ -5731,10 +6205,19 @@ export default function MasterDataDashboard({
               <div>
                 <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">Tahun Aliran</label>
                 <select
-                  value={classForm.yearGroup || 4}
-                  onChange={(e) => setClassForm({ ...classForm, yearGroup: Number(e.target.value) })}
+                  value={classForm.yearGroup ?? 4}
+                  onChange={(e) => {
+                    const nextYg = Number(e.target.value);
+                    const mysgGk = mysgGuruKelasByYear.get(nextYg);
+                    setClassForm({
+                      ...classForm,
+                      yearGroup: nextYg,
+                      classTeacherId: mysgGk?.teacherId || classForm.classTeacherId || '',
+                    });
+                  }}
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs font-bold text-slate-800 focus:outline-none"
                 >
+                  <option value={0}>Prasekolah</option>
                   {[1, 2, 3, 4, 5, 6].map(v => (
                     <option key={v} value={v}>Tahun {v}</option>
                   ))}
@@ -5742,7 +6225,12 @@ export default function MasterDataDashboard({
               </div>
 
               <div>
-                <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">Pilih Guru Kelas</label>
+                <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">
+                  Pilih Guru Kelas
+                  {mysgGuruKelasByYear.has(Number(classForm.yearGroup)) && (
+                    <span className="ml-1.5 text-emerald-600 font-black">(Disyorkan dari MySG)</span>
+                  )}
+                </label>
                 <select
                   value={classForm.classTeacherId || ''}
                   onChange={(e) => setClassForm({ ...classForm, classTeacherId: e.target.value })}
@@ -5757,9 +6245,9 @@ export default function MasterDataDashboard({
 
               <button
                 onClick={saveClass}
-                className="w-full bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs uppercase py-3 rounded-xl transition-all shadow-md"
+                className="w-full bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs uppercase py-3 rounded-xl transition-all shadow-md cursor-pointer"
               >
-                Daftarkan Kelas
+                {editingClassId ? 'Simpan Kemas Kini Kelas' : 'Daftarkan Kelas'}
               </button>
             </div>
           </div>

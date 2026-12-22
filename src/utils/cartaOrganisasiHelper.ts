@@ -418,7 +418,7 @@ function isPpmMysgItem(item: MySGJawatankuasaItem): boolean {
   );
 }
 
-function isGuruKelasItem(item: MySGJawatankuasaItem): boolean {
+export function isGuruKelasItem(item: MySGJawatankuasaItem): boolean {
   const kod = String(item.kodMySG || '').toUpperCase();
   const title = String(item.jawatanRasmi || '').toUpperCase();
   return (
@@ -428,7 +428,7 @@ function isGuruKelasItem(item: MySGJawatankuasaItem): boolean {
   );
 }
 
-function extractGuruKelasYearLevel(item: MySGJawatankuasaItem): number | null {
+export function extractGuruKelasYearLevel(item: MySGJawatankuasaItem): number | null {
   const title = String(item.jawatanRasmi || '').toUpperCase();
   const mTahun = title.match(/TAHUN\s*([1-6])/);
   if (mTahun) return Number(mTahun[1]);

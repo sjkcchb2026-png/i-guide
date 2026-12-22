@@ -4324,6 +4324,7 @@ async function startServer() {
       );
 
       let committedCount = 0;
+      const importedClassesMap = new Map<string, { name: string; yearGroup: number }>();
       let batch = targetCoreDb.batch();
       let opCount = 0;
 
@@ -4345,6 +4346,14 @@ async function startServer() {
             finalYear = 0;
             finalClass = 'PRASEKOLAH';
           }
+        }
+
+        const normalizedClassName = String(finalClass || '').trim().toUpperCase();
+        if (normalizedClassName) {
+          importedClassesMap.set(normalizedClassName, {
+            name: normalizedClassName,
+            yearGroup: Number.isFinite(Number(finalYear)) ? Number(finalYear) : 0,
+          });
         }
 
         const masterRef = targetCoreDb.doc(`student_master/${studentId}`);
@@ -4448,6 +4457,39 @@ async function startServer() {
 
       if (opCount > 0) {
         await batch.commit();
+      }
+
+      // Auto-register missing classes in 'classes' collection so Daftar Kelas links immediately
+      if (importedClassesMap.size > 0) {
+        const classBatch = targetCoreDb.batch();
+        let classOps = 0;
+        const aySlug = academicYear.replace(/\//g, '-');
+        for (const clsEntry of importedClassesMap.values()) {
+          const classId = scopedDocId(schoolCode, `${aySlug}_${clsEntry.name}`);
+          const classRef = targetCoreDb.doc(`classes/${classId}`);
+          const classSnap = await classRef.get();
+          if (!classSnap.exists) {
+            classBatch.set(
+              classRef,
+              deepSanitizeFirestore({
+                id: classId,
+                schoolCode,
+                name: clsEntry.name,
+                academicYear,
+                yearGroup: clsEntry.yearGroup,
+                classTeacherId: '',
+                classTeacherName: '',
+                autoCreatedFromApdm: true,
+                updatedAt: FieldValue.serverTimestamp(),
+              }),
+              { merge: true }
+            );
+            classOps++;
+          }
+        }
+        if (classOps > 0) {
+          await classBatch.commit();
+        }
       }
 
       // Update session status
