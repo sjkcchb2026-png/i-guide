@@ -32,7 +32,6 @@ import {
   readLocalMatrixBackup,
   readLocalScheduleBackup,
 } from '../../utils/timetablePersistence';
-import { getDefaultClassTeachers } from '../../constants/defaultCurriculumMatrix';
 import { CartaIndukRingkasView } from './CartaIndukRingkasView';
 import { CartaIndukLengkapView } from './CartaIndukLengkapView';
 import {
@@ -339,11 +338,26 @@ export const CartaOrganisasiCenter: React.FC<CartaOrganisasiCenterProps> = ({
             getDoc(doc(db, 'school_governance', govDocId)).catch(() => null),
           ]);
           if (cancelled) return;
-          const pick =
+          let pick =
             (cSnap?.exists() ? cSnap.data()?.items : null) ||
             (dgSnap?.exists() ? dgSnap.data()?.items : null) ||
             (gSnap?.exists() ? gSnap.data()?.items : null) ||
             null;
+          if ((!Array.isArray(pick) || pick.length === 0) && aySlug === '2026') {
+            const [altPrimary, altConfig, altDirectGov, altGov] = await Promise.all([
+              getDoc(doc(db, 'mysg_catalog', `${activeSchoolCode}_2026-2027`)).catch(() => null),
+              getDoc(doc(db, 'school_config', `mysg_catalog_${activeSchoolCode}_2026-2027`)).catch(() => null),
+              getDoc(doc(db, 'school_governance', 'mysg_jawatankuasa_2026-2027')).catch(() => null),
+              getDoc(doc(db, 'school_governance', scopedDocId(activeSchoolCode, 'mysg_jawatankuasa_2026-2027'))).catch(() => null),
+            ]);
+            if (cancelled) return;
+            pick =
+              (altPrimary?.exists() ? altPrimary.data()?.items : null) ||
+              (altConfig?.exists() ? altConfig.data()?.items : null) ||
+              (altDirectGov?.exists() ? altDirectGov.data()?.items : null) ||
+              (altGov?.exists() ? altGov.data()?.items : null) ||
+              null;
+          }
           setLiveMysgItems(mergeMySGCatalogWithSaved(Array.isArray(pick) ? pick : null));
         } catch {
           if (!cancelled) setLiveMysgItems(mergeMySGCatalogWithSaved(null));
@@ -388,8 +402,6 @@ export const CartaOrganisasiCenter: React.FC<CartaOrganisasiCenterProps> = ({
       setTimetableClassTeachers(localSched.classTeachers);
     } else if (localMat?.classTeachers && Object.values(localMat.classTeachers).some(Boolean)) {
       setTimetableClassTeachers(localMat.classTeachers);
-    } else if (isLegacyDefaultSchool(activeSchoolCode) && selectedYear === '2027') {
-      setTimetableClassTeachers(getDefaultClassTeachers(true));
     } else {
       setTimetableClassTeachers({});
     }

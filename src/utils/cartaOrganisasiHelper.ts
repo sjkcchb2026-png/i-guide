@@ -1,6 +1,9 @@
 import { toPng } from 'html-to-image';
 import { ClassConfig, PersonnelProfile } from '../types';
-import { MySGJawatankuasaItem } from './mysgJawatankuasaCatalog';
+import {
+  MySGJawatankuasaItem,
+  resolveMySGItemsWithPersonnel,
+} from './mysgJawatankuasaCatalog';
 import { OFFICIAL_TEACHERS, generateTeacherShortCode } from '../constants/officialRoster';
 import { isLegacyDefaultSchool } from './schoolTenant';
 import {
@@ -350,14 +353,7 @@ function resolveAkpStaff(
 
   // Also check MySG PPM slot (JR20) if assigned and not already in AKP list
   for (const item of mysgItems || []) {
-    const idStr = String(item.id || '').toUpperCase();
-    const kodStr = String(item.kodMySG || '').toUpperCase();
-    const titleStr = String(item.jawatanRasmi || '').toUpperCase();
-    if (
-      idStr.includes('PEMBANTU PRASEKOLAH') ||
-      kodStr.includes('JR20') ||
-      titleStr.includes('PEMBANTU PRASEKOLAH (PPM)')
-    ) {
+    if (isPpmMysgItem(item)) {
       const name = cleanStaffName(item.assignedTeacherName);
       if (name && !seenNames.has(name)) {
         seenNames.add(name);
@@ -410,6 +406,41 @@ function resolveTeacherNameFromShortCode(
   return upper;
 }
 
+function isPpmMysgItem(item: MySGJawatankuasaItem): boolean {
+  const idStr = String(item.id || '').toUpperCase();
+  const kodStr = String(item.kodMySG || '').toUpperCase();
+  const titleStr = String(item.jawatanRasmi || '').toUpperCase();
+  return (
+    idStr.includes('PEMBANTU PRASEKOLAH') ||
+    kodStr.includes('JR20') ||
+    titleStr.includes('PEMBANTU PRASEKOLAH') ||
+    titleStr.includes('PEMBANTU PENGURUSAN MURID')
+  );
+}
+
+function isGuruKelasItem(item: MySGJawatankuasaItem): boolean {
+  const kod = String(item.kodMySG || '').toUpperCase();
+  const title = String(item.jawatanRasmi || '').toUpperCase();
+  return (
+    kod.includes('GK01') ||
+    /GURU\s+KELAS/.test(title) ||
+    /\bGK\s*(?:TAHUN|T)?\s*[1-6]\b/.test(title)
+  );
+}
+
+function extractGuruKelasYearLevel(item: MySGJawatankuasaItem): number | null {
+  const title = String(item.jawatanRasmi || '').toUpperCase();
+  const mTahun = title.match(/TAHUN\s*([1-6])/);
+  if (mTahun) return Number(mTahun[1]);
+  const mT = title.match(/\bT\s*([1-6])\b/);
+  if (mT) return Number(mT[1]);
+  const mKelas = title.match(/KELAS\s*([1-6])\b/);
+  if (mKelas) return Number(mKelas[1]);
+  const mAny = title.match(/\b([1-6])[A-Z]?\b/);
+  if (mAny) return Number(mAny[1]);
+  return null;
+}
+
 function resolveClassTeachers(
   mysgItems: MySGJawatankuasaItem[],
   classes: ClassConfig[],
@@ -417,56 +448,55 @@ function resolveClassTeachers(
   staffPool: any[]
 ): CartaClassTeacherItem[] {
   const byGrade = new Map<number, CartaClassTeacherItem>();
+  const hasMysgGuruKelasSlots = (mysgItems || []).some(isGuruKelasItem);
 
-  // Priority 1: MySG Jawatankuasa (Guru Kelas Tahun 1..6)
+  // Single Source of Truth: MySG Jawatankuasa (Guru Kelas Tahun 1..6)
   for (const item of mysgItems || []) {
-    const title = String(item.jawatanRasmi || '');
-    const kod = String(item.kodMySG || '').toUpperCase();
-    if (kod.includes('GK01') || /GURU\s+KELAS\s+TAHUN\s*[1-6]/i.test(title)) {
-      const m = title.match(/TAHUN\s*([1-6])/i);
-      if (m) {
-        const grade = Number(m[1]);
-        const teacherName = cleanStaffName(item.assignedTeacherName);
-        if (teacherName && !byGrade.has(grade)) {
+    if (!isGuruKelasItem(item)) continue;
+    const grade = extractGuruKelasYearLevel(item);
+    if (!grade || grade < 1 || grade > 6) continue;
+    const teacherName = cleanStaffName(item.assignedTeacherName);
+    if (teacherName && !byGrade.has(grade)) {
+      byGrade.set(grade, {
+        yearLevel: grade,
+        classLabel: `Tahun ${grade}`,
+        teacherName,
+      });
+    }
+  }
+
+  // Only fall back to Classes / Timetable when MySG catalog has ZERO Guru Kelas slots at all.
+  // When MySG defines GK01 slots, an unassigned slot in MySG MUST stay unassigned in Carta Organisasi
+  // so it never contradicts Lantikan MySG or Surat Lantikan.
+  if (!hasMysgGuruKelasSlots) {
+    for (const cls of classes || []) {
+      const grade =
+        Number(cls.yearGroup) ||
+        Number(String(cls.name || '').replace(/\D/g, ''));
+      if (grade >= 1 && grade <= 6 && !byGrade.has(grade)) {
+        const teacherName = cleanStaffName(cls.classTeacherName);
+        if (teacherName) {
           byGrade.set(grade, {
             yearLevel: grade,
-            classLabel: `Tahun ${grade}`,
+            classLabel: cls.name ? `${cls.name}` : `Tahun ${grade}`,
             teacherName,
           });
         }
       }
     }
-  }
 
-  // Priority 2: Master Data Classes collection
-  for (const cls of classes || []) {
-    const grade =
-      Number(cls.yearGroup) ||
-      Number(String(cls.name || '').replace(/\D/g, ''));
-    if (grade >= 1 && grade <= 6 && !byGrade.has(grade)) {
-      const teacherName = cleanStaffName(cls.classTeacherName);
-      if (teacherName) {
-        byGrade.set(grade, {
-          yearLevel: grade,
-          classLabel: cls.name ? `${cls.name}` : `Tahun ${grade}`,
-          teacherName,
-        });
-      }
-    }
-  }
-
-  // Priority 3: Timetable classTeachers map (1..6 -> shortCode or name)
-  for (let grade = 1; grade <= 6; grade++) {
-    if (byGrade.has(grade)) continue;
-    const rawVal = timetableClassTeachers?.[grade];
-    if (isValidStaffName(rawVal)) {
-      const resolvedName = resolveTeacherNameFromShortCode(rawVal, staffPool);
-      if (isValidStaffName(resolvedName)) {
-        byGrade.set(grade, {
-          yearLevel: grade,
-          classLabel: `Tahun ${grade}`,
-          teacherName: resolvedName,
-        });
+    for (let grade = 1; grade <= 6; grade++) {
+      if (byGrade.has(grade)) continue;
+      const rawVal = timetableClassTeachers?.[grade];
+      if (isValidStaffName(rawVal)) {
+        const resolvedName = resolveTeacherNameFromShortCode(rawVal, staffPool);
+        if (isValidStaffName(resolvedName)) {
+          byGrade.set(grade, {
+            yearLevel: grade,
+            classLabel: `Tahun ${grade}`,
+            teacherName: resolvedName,
+          });
+        }
       }
     }
   }
@@ -492,7 +522,7 @@ function toRoleNode(item: MySGJawatankuasaItem, index: number): CartaOrgRoleNode
   const ahliNames = (item.ahliList || [])
     .map((a) => cleanStaffName(a.teacherName))
     .filter(Boolean);
-  const unitName = String(item.kokoUnitName || '').trim();
+  const unitName = String(extractKokoUnitNameFromItem(item) || '').trim();
   const baseShort = extractShortRoleTitle(item.jawatanRasmi);
   const displayTitle = unitName && !baseShort.toUpperCase().includes(unitName.toUpperCase())
     ? `${item.jawatanRasmi} — ${unitName}`
@@ -536,6 +566,7 @@ export function buildCartaOrganisasiData(params: {
   } = params;
 
   const staffPool = getMergedStaffPool(personnel, usersList, schoolCode);
+  const canonicalMysgItems = resolveMySGItemsWithPersonnel(mysgItems || [], staffPool);
 
   const gb = resolveLeader(staffPool, 'GB', 'GURU BESAR', 'Guru Besar', schoolCode);
   const pkp = resolveLeader(
@@ -560,16 +591,16 @@ export function buildCartaOrganisasiData(params: {
     schoolCode
   );
 
-  const akpStaff = resolveAkpStaff(staffPool, mysgItems);
+  const akpStaff = resolveAkpStaff(staffPool, canonicalMysgItems);
   const guruKelas = resolveClassTeachers(
-    mysgItems,
+    canonicalMysgItems,
     classes,
     timetableClassTeachers,
     staffPool
   );
 
   // Strictly keep ONLY filled MySG items (Sparse Rendering)
-  const filledItems = (mysgItems || []).filter(
+  const filledItems = canonicalMysgItems.filter(
     (item) =>
       isValidStaffName(item.assignedTeacherName) ||
       (Array.isArray(item.kokoPenasihatBersama) &&
@@ -612,7 +643,7 @@ export function buildCartaOrganisasiData(params: {
     String(val || '').replace(/\s+/g, ' ').trim().toUpperCase();
 
   const syncedAhliKeysByInduk = new Map<string, Set<string>>();
-  (mysgItems || []).forEach((it) => {
+  canonicalMysgItems.forEach((it) => {
     if (it.pillar !== 'KOKURIKULUM') return;
     const indukKey = normUpper(it.jawatankuasaInduk);
     if (!indukKey) return;
@@ -737,29 +768,11 @@ export function buildCartaOrganisasiData(params: {
     let unitCoAdvisors: string[] = [];
     if (matchedUnit) {
       matchedUnit.matchedInMysg = true;
-      unitCoAdvisors =
-        mysgCoAdvisors !== null
-          ? mysgCoAdvisors
-          : matchedUnit.coAdvisors.filter((n) => n !== node.holderName);
-    } else if (mysgCoAdvisors !== null) {
+    }
+    // Strictly align coAdvisors with Lantikan MySG (`kokoPenasihatBersama`) so Carta Organisasi
+    // matches Surat Lantikan & Lantikan MySG identically.
+    if (mysgCoAdvisors !== null) {
       unitCoAdvisors = mysgCoAdvisors;
-    } else if (itemGroupIdU || itemUnitU) {
-      const directRec = resolveKokoCommitteeRecord(
-        kokoCommittees,
-        schoolCode,
-        item.kokoGroupId || extractKokoUnitNameFromItem(item),
-        extractKokoUnitNameFromItem(item),
-        academicYear
-      );
-      if (directRec && Array.isArray(directRec.guruPenasihat)) {
-        unitCoAdvisors = Array.from(
-          new Set(
-            directRec.guruPenasihat
-              .map((n) => cleanStaffName(n))
-              .filter((n) => Boolean(n) && n !== node.holderName)
-          )
-        );
-      }
     }
 
     const indukSynced = syncedAhliKeysByInduk.get(normUpper(item.jawatankuasaInduk)) || new Set<string>();
@@ -796,11 +809,7 @@ export function buildCartaOrganisasiData(params: {
 
     if (item.pillar === 'PENTADBIRAN') {
       // Skip PPM in Pentadbiran JR list if already shown in AKP bar & AKP boxes to prevent duplicate boxes
-      if (
-        idU.includes('PEMBANTU PRASEKOLAH') ||
-        kodU.includes('JR20') ||
-        titleU.includes('PEMBANTU PRASEKOLAH (PPM)')
-      ) {
+      if (isPpmMysgItem(item)) {
         return;
       }
       if (
@@ -878,7 +887,7 @@ export function buildCartaOrganisasiData(params: {
 
     if (item.pillar === 'HEM') {
       // Skip Guru Kelas rows here since Guru Kelas 1..6 are consolidated cleanly via resolveClassTeachers
-      if (kodU.includes('GK01') || /GURU\s+KELAS\s+TAHUN\s*[1-6]/i.test(titleU)) {
+      if (isGuruKelasItem(item)) {
         return;
       }
       if (titleU.includes('SETIAUSAHA HAL EHWAL MURID') || titleU === 'SETIAUSAHA HEM') {
@@ -956,48 +965,9 @@ export function buildCartaOrganisasiData(params: {
     }
   });
 
-  // Include active Kokurikulum unit committees for this academicYear even if not yet synced to MySG
-  let extraKokoNodesCount = 0;
-  const appendUnmatchedKokoUnits = (
-    category: KokoUnitCategory,
-    targetList: CartaOrgRoleNode[],
-    kodMySG: string,
-    titlePrefix: string
-  ) => {
-    resolvedUnitsByCat[category].forEach((u, idx) => {
-      if (u.matchedInMysg) return;
-      if (!u.ketuaName && u.coAdvisors.length === 0) return;
-      targetList.push({
-        id: `koko_unit_${category}_${u.groupId || idx}`,
-        kodMySG,
-        title: `${titlePrefix} — ${u.unitName}`,
-        shortTitle: `${titlePrefix} (${u.unitName})`,
-        holderName: u.ketuaName,
-        ahliNames: [],
-        ...(u.coAdvisors.length > 0 ? { coAdvisors: u.coAdvisors } : {}),
-      });
-      extraKokoNodesCount += 1;
-    });
-  };
-
-  appendUnmatchedKokoUnits(
-    'uniform',
-    badanBeruniform,
-    'PM02 [UNIT BERUNIFORM]',
-    'Penyelaras Unit Badan Beruniform'
-  );
-  appendUnmatchedKokoUnits(
-    'club',
-    kelabPersatuan,
-    'PM03 [KELAB & PERSATUAN]',
-    'Penyelaras Unit Kelab dan Persatuan'
-  );
-  appendUnmatchedKokoUnits(
-    'sport',
-    sukanPermainan,
-    'PM04 [SUKAN & PERMAINAN]',
-    'Penyelaras Unit Sukan dan Permainan (1M1S)'
-  );
+  // Do NOT inject unmatched Kokurikulum units absent from Lantikan MySG,
+  // ensuring 100% 1-to-1 consistency across Lantikan MySG, Surat Lantikan, and Carta Organisasi.
+  const extraKokoNodesCount = 0;
 
   // Deduplicate cross-linked nodes if Kokurikulum already has RIMUP or Kurikulum already has GPM
   const dedupeByHolderAndTitle = (nodes: CartaOrgRoleNode[]): CartaOrgRoleNode[] => {

@@ -11,6 +11,7 @@ import {
   mergeMySGCatalogWithSaved,
   computeTeacherWorkloadRadar,
   normalizeJawatankuasaIndukKey,
+  resolveMySGItemsWithPersonnel,
 } from '../../utils/mysgJawatankuasaCatalog';
 import { belongsToSchool, scopedDocId } from '../../utils/schoolTenant';
 import { triggerSmartPrint, downloadStandalonePrintHtml } from '../../utils/oprPrintHelper';
@@ -169,6 +170,21 @@ export const ModuleSuratLantikan: React.FC<Props> = ({
           setItems(mergeMySGCatalogWithSaved(directGovSnap.data().items));
         } else if (govSnap?.exists() && Array.isArray(govSnap.data()?.items)) {
           setItems(mergeMySGCatalogWithSaved(govSnap.data().items));
+        } else if (aySlug === '2026') {
+          const [altPrimary, altConfig, altDirectGov, altGov] = await Promise.all([
+            getDoc(doc(db, 'mysg_catalog', `${resolvedSchoolCode}_2026-2027`)).catch(() => null),
+            getDoc(doc(db, 'school_config', `mysg_catalog_${resolvedSchoolCode}_2026-2027`)).catch(() => null),
+            getDoc(doc(db, 'school_governance', 'mysg_jawatankuasa_2026-2027')).catch(() => null),
+            getDoc(doc(db, 'school_governance', scopedDocId(resolvedSchoolCode, 'mysg_jawatankuasa_2026-2027'))).catch(() => null),
+          ]);
+          if (unsubscribed) return;
+          const altPick =
+            (altPrimary?.exists() ? altPrimary.data()?.items : null) ||
+            (altConfig?.exists() ? altConfig.data()?.items : null) ||
+            (altDirectGov?.exists() ? altDirectGov.data()?.items : null) ||
+            (altGov?.exists() ? altGov.data()?.items : null) ||
+            null;
+          setItems(mergeMySGCatalogWithSaved(Array.isArray(altPick) ? altPick : null));
         } else {
           setItems(mergeMySGCatalogWithSaved(null));
         }
@@ -201,14 +217,19 @@ export const ModuleSuratLantikan: React.FC<Props> = ({
     };
   }, [schoolCode, effectiveYear, academicYear, propItems, usePropItems]);
 
-  const radarList = useMemo(
-    () => computeTeacherWorkloadRadar(items, personnel),
+  const resolvedItems = useMemo(
+    () => resolveMySGItemsWithPersonnel(items, personnel),
     [items, personnel]
   );
 
+  const radarList = useMemo(
+    () => computeTeacherWorkloadRadar(resolvedItems, personnel),
+    [resolvedItems, personnel]
+  );
+
   const groupedCommittees = useMemo(
-    () => buildGroupedJKCommittees(items),
-    [items]
+    () => buildGroupedJKCommittees(resolvedItems, personnel),
+    [resolvedItems, personnel]
   );
 
   const appointedTeachersList = useMemo(() => {
@@ -399,7 +420,7 @@ export const ModuleSuratLantikan: React.FC<Props> = ({
             (tNameUpper && (co.teacherName || '').trim().toUpperCase() === tNameUpper);
 
           const coUnitsByInduk = new Map<string, string[]>();
-          items.forEach((it) => {
+          resolvedItems.forEach((it) => {
             if (!Array.isArray(it.kokoPenasihatBersama) || it.kokoPenasihatBersama.length === 0) {
               return;
             }
@@ -418,7 +439,7 @@ export const ModuleSuratLantikan: React.FC<Props> = ({
               normalizeJawatankuasaIndukKey(p.jawatankuasaInduk)
             )
           );
-          const extraCoOnlyRows = items.filter((it) => {
+          const extraCoOnlyRows = resolvedItems.filter((it) => {
             if (!Array.isArray(it.kokoPenasihatBersama) || !it.kokoPenasihatBersama.some(matchesTeacher)) {
               return false;
             }
@@ -660,7 +681,7 @@ export const ModuleSuratLantikan: React.FC<Props> = ({
               try {
                 const res = await downloadAllSuratPelantikanWord({
                   teachers: appointedTeachersList,
-                  items,
+                  items: resolvedItems,
                   schoolCode,
                   schoolName,
                   schoolLogoUrl: explicitSchoolLogo,
@@ -692,7 +713,7 @@ export const ModuleSuratLantikan: React.FC<Props> = ({
               try {
                 const res = await downloadAllSuratPelantikanZip({
                   teachers: appointedTeachersList,
-                  items,
+                  items: resolvedItems,
                   schoolCode,
                   schoolName,
                   schoolLogoUrl: explicitSchoolLogo,

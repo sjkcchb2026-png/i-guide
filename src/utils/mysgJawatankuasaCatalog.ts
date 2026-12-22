@@ -1605,12 +1605,76 @@ export function validateMySGCatalogAssignments(items: MySGJawatankuasaItem[]): {
   };
 }
 
+export function resolveCanonicalMySGTeacherName(
+  teacherId?: string | null,
+  teacherName?: string | null,
+  personnel: Array<{ id?: string; name?: string }> = []
+): string {
+  const tId = String(teacherId || '').trim();
+  const rawName = String(teacherName || '').replace(/\s+/g, ' ').trim();
+  if (tId && Array.isArray(personnel) && personnel.length > 0) {
+    const byId = personnel.find((p) => String(p?.id || '').trim() === tId);
+    const matchedName = String(byId?.name || '').replace(/\s+/g, ' ').trim();
+    if (matchedName) return matchedName.toUpperCase();
+  }
+  if (rawName && Array.isArray(personnel) && personnel.length > 0) {
+    const upper = rawName.toUpperCase();
+    const byName = personnel.find(
+      (p) => String(p?.name || '').replace(/\s+/g, ' ').trim().toUpperCase() === upper
+    );
+    if (byName?.name) {
+      return String(byName.name).replace(/\s+/g, ' ').trim().toUpperCase();
+    }
+  }
+  return rawName.toUpperCase();
+}
+
+export function resolveMySGItemsWithPersonnel(
+  items: MySGJawatankuasaItem[],
+  personnel: Array<{ id?: string; name?: string }> = []
+): MySGJawatankuasaItem[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  if (!Array.isArray(personnel) || personnel.length === 0) return items;
+  return items.map((item) => {
+    const resolvedHolder = resolveCanonicalMySGTeacherName(
+      item.assignedTeacherId,
+      item.assignedTeacherName,
+      personnel
+    );
+    const resolvedAhli = Array.isArray(item.ahliList)
+      ? item.ahliList.map((a) => ({
+          ...a,
+          teacherName: resolveCanonicalMySGTeacherName(a.teacherId, a.teacherName, personnel),
+        }))
+      : item.ahliList;
+    const resolvedCo = Array.isArray(item.kokoPenasihatBersama)
+      ? item.kokoPenasihatBersama.map((co) => ({
+          ...co,
+          teacherName: resolveCanonicalMySGTeacherName(co.teacherId, co.teacherName, personnel),
+        }))
+      : item.kokoPenasihatBersama;
+
+    return {
+      ...item,
+      assignedTeacherName:
+        item.assignedTeacherId || item.assignedTeacherName ? resolvedHolder : '',
+      ...(resolvedAhli !== undefined ? { ahliList: resolvedAhli } : {}),
+      ...(resolvedCo !== undefined ? { kokoPenasihatBersama: resolvedCo } : {}),
+    };
+  });
+}
+
 export function buildGroupedJKCommittees(
-  items: MySGJawatankuasaItem[]
+  items: MySGJawatankuasaItem[],
+  personnel?: Array<{ id?: string; name?: string }>
 ): GroupedJKIndukCommittee[] {
   const map = new Map<string, GroupedJKIndukCommittee>();
+  const sourceItems =
+    Array.isArray(personnel) && personnel.length > 0
+      ? resolveMySGItemsWithPersonnel(items, personnel)
+      : items;
 
-  items.forEach((item, idx) => {
+  sourceItems.forEach((item, idx) => {
     const indukKey = normalizeJawatankuasaIndukKey(item.jawatankuasaInduk);
     const canonicalTitle = getCanonicalJawatankuasaIndukTitle(item.jawatankuasaInduk);
     const itemId = getMySGItemId(item, idx);
@@ -2978,6 +3042,7 @@ export function computeTeacherWorkloadRadar(
   items: MySGJawatankuasaItem[],
   personnel: PersonnelProfile[]
 ): TeacherWorkloadRadarItem[] {
+  const resolvedItems = resolveMySGItemsWithPersonnel(items, personnel);
   const map = new Map<string, TeacherWorkloadRadarItem>();
 
   const findOrCreateEntry = (tIdRaw: string, tNameRaw: string): TeacherWorkloadRadarItem | null => {
@@ -3034,7 +3099,7 @@ export function computeTeacherWorkloadRadar(
   });
 
   // 1. JR Positions: Jawatan Rasmi & Penyelaras (Berat=3m, Sederhana=2m, Ringan=1m)
-  items.forEach((item) => {
+  resolvedItems.forEach((item) => {
     const entry = findOrCreateEntry(item.assignedTeacherId || '', item.assignedTeacherName || '');
     if (entry) {
       const mata =
@@ -3051,7 +3116,7 @@ export function computeTeacherWorkloadRadar(
   });
 
   // 2. JK Pure Committee Member Points (1m / unique Jawatankuasa Induk, excluding JR holders of that committee)
-  const groupedJK = buildGroupedJKCommittees(items);
+  const groupedJK = buildGroupedJKCommittees(resolvedItems, personnel);
   groupedJK.forEach((group) => {
     const representativeItem: MySGJawatankuasaItem = group.jrPositions[0] || {
       kodMySG: group.primaryKodMySG,

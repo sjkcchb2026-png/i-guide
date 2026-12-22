@@ -63,6 +63,7 @@ import {
   normalizeJawatankuasaIndukKey,
   normalizeMySGItemsJKAhli,
   parseMySGWorkbook,
+  resolveMySGItemsWithPersonnel,
 } from '../../utils/mysgJawatankuasaCatalog';
 import { belongsToSchool, scopedDocId } from '../../utils/schoolTenant';
 import { deepSanitizeFirestore } from '../../utils/sanitizeFirestore';
@@ -361,8 +362,8 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
 
   // Grouped & Deduplicated JK Induk committees
   const groupedJKCommittees = useMemo(
-    () => buildGroupedJKCommittees(items),
-    [items]
+    () => buildGroupedJKCommittees(items, personnel),
+    [items, personnel]
   );
 
   // Unified Teacher Workload Radar: JR points (3/2/1m) + JK Pure AJK points (1m/JK)
@@ -995,8 +996,11 @@ export const MySGJawatankuasaTab: React.FC<Props> = ({
       const govDocId = scopedDocId(resolvedSchoolCode, `mysg_jawatankuasa_${aySlug}`);
       const nowIso = new Date().toISOString();
 
-      // 0. Lock latest normalized form state in parent memory immediately
-      const normalizedItems = normalizeMySGItemsJKAhli(items);
+      // 0. Lock latest normalized form state in parent memory immediately with canonical personnel names
+      const normalizedItems = resolveMySGItemsWithPersonnel(
+        normalizeMySGItemsJKAhli(items),
+        personnel
+      );
       onItemsChange(normalizedItems);
 
       const payload = deepSanitizeFirestore({
