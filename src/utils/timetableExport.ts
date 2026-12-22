@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import JSZip from 'jszip';
 import { SubjectAllocationRow } from '../components/Timetable/SchoolTimetableMatrix';
 import {
   DayOfWeek,
@@ -41,11 +42,7 @@ function sanitizeWorksheetName(rawName: string, usedNames: Set<string>): string 
   return candidate;
 }
 
-function triggerBrowserDownload(buffer: ArrayBuffer | Uint8Array, fileName: string) {
-  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
-  const blob = new Blob([bytes.buffer as ArrayBuffer], {
-    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  });
+function triggerBlobDownload(blob: Blob, fileName: string) {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
@@ -54,6 +51,22 @@ function triggerBrowserDownload(buffer: ArrayBuffer | Uint8Array, fileName: stri
   anchor.click();
   document.body.removeChild(anchor);
   setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+function triggerBrowserDownload(buffer: ArrayBuffer | Uint8Array, fileName: string) {
+  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  const blob = new Blob([bytes.buffer as ArrayBuffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  triggerBlobDownload(blob, fileName);
+}
+
+function sanitizeFileSegment(raw: string, maxLen = 40): string {
+  return (raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, maxLen);
 }
 
 function applyGridOuterDoubleBorders(
@@ -1095,4 +1108,56 @@ export async function exportAllTimetablesToExcel(
     buffer,
     `Semua_Jadual_Waktu_Induk_Kelas_Guru_Sesi_${params.academicYear}.xlsx`
   );
+}
+
+export async function exportAllTeachersTimetablesZip(
+  params: ExportCommonParams & {
+    teachers?: TeacherDirectoryEntry[];
+    onProgress?: (current: number, total: number) => void;
+  }
+): Promise<{ count: number; fileName: string; message: string }> {
+  const list = params.teachers ?? params.teacherMapping.list;
+  if (!list || list.length === 0) {
+    return {
+      count: 0,
+      fileName: '',
+      message: 'Tiada rekod guru untuk dimuat turun.',
+    };
+  }
+
+  const safeYear = sanitizeFileSegment(params.academicYear, 16) || 'Sesi';
+  const zip = new JSZip();
+  const usedNames = new Set<string>();
+
+  for (let i = 0; i < list.length; i++) {
+    const teacher = list[i];
+    const wb = await buildSingleTeacherWorkbook(teacher, params);
+    const buffer = await wb.xlsx.writeBuffer();
+
+    const numPrefix = String(teacher.num || i + 1).padStart(2, '0');
+    const safeCode = sanitizeFileSegment(teacher.code, 12) || `G${i + 1}`;
+    const safeName = sanitizeFileSegment(teacher.name, 36) || 'Guru';
+    const baseName = `${numPrefix}_Lampiran_B_${safeCode}_${safeName}_Sesi_${safeYear}`;
+
+    let fileName = `${baseName}.xlsx`;
+    let suffix = 2;
+    while (usedNames.has(fileName.toLowerCase())) {
+      fileName = `${baseName}_${suffix}.xlsx`;
+      suffix++;
+    }
+    usedNames.add(fileName.toLowerCase());
+
+    zip.file(fileName, buffer);
+    params.onProgress?.(i + 1, list.length);
+  }
+
+  const zipBlob = await zip.generateAsync({ type: 'blob' });
+  const zipFileName = `Semua_Jadual_Peribadi_Guru_Sesi_${safeYear}.zip`;
+  triggerBlobDownload(zipBlob, zipFileName);
+
+  return {
+    count: list.length,
+    fileName: zipFileName,
+    message: `Arkib ZIP "${zipFileName}" berjaya dimuat turun (${list.length} fail Excel jadual peribadi guru berasingan).`,
+  };
 }

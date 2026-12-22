@@ -18,8 +18,23 @@ import {
   PrasekolahTimeBlock,
   PrasekolahTimetableDoc,
 } from '../../utils/prasekolahTimetable';
-import { exportSingleTeacherToExcel } from '../../utils/timetableExport';
-import { Printer, FileSpreadsheet, Download, Search } from 'lucide-react';
+import {
+  exportSingleTeacherToExcel,
+  exportAllTeachersTimetablesZip,
+} from '../../utils/timetableExport';
+import {
+  downloadStandalonePrintHtml,
+  triggerSmartPrint,
+} from '../../utils/oprPrintHelper';
+import {
+  Printer,
+  FileSpreadsheet,
+  Download,
+  Search,
+  Archive,
+  CheckCircle2,
+  X,
+} from 'lucide-react';
 import { useSchoolTenant } from '../../contexts/SchoolTenantContext';
 
 interface TeacherPrasekolahSummary {
@@ -154,6 +169,7 @@ interface LampiranBPrintableSheetProps {
   prasekolahDoc?: PrasekolahTimetableDoc | null;
   kemaskiniDate?: string;
   pageBreakClass?: string;
+  sheetId?: string;
 }
 
 export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = ({
@@ -165,6 +181,7 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
   prasekolahDoc = null,
   kemaskiniDate = formatKemaskiniDate(),
   pageBreakClass = '',
+  sheetId,
 }) => {
   const bundle = useMemo(
     () => buildTeacherOptionAMatrix(schedule, teacher.code, academicYear, guruPemulihanCode, teacher),
@@ -189,6 +206,7 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
 
   return (
     <div
+      id={sheetId}
       className={`bg-white text-black rounded-3xl p-6 sm:p-8 border border-slate-200 shadow-xl print:p-0 print:border-none print:shadow-none print:rounded-none print-color-exact ${pageBreakClass}`}
     >
       {/* Top Meta Row: Kemaskini (Left) & Lampiran B (Right Bold Blue) */}
@@ -683,6 +701,10 @@ export const TeacherTimetableView: React.FC<TeacherTimetableViewProps> = ({
   const [teacherSearchQuery, setTeacherSearchQuery] = useState<string>('');
   const hasManualSelectionRef = useRef<boolean>(false);
   const [isExporting, setIsExporting] = useState(false);
+  const [isZippingAll, setIsZippingAll] = useState(false);
+  const [zipProgress, setZipProgress] = useState<{ current: number; total: number } | null>(null);
+  const [isExportingAllHtml, setIsExportingAllHtml] = useState(false);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (lockedTeacherCode) {
@@ -780,10 +802,83 @@ export const TeacherTimetableView: React.FC<TeacherTimetableViewProps> = ({
         teacherMapping,
         displayMode,
       });
+      setExportNotice(
+        `Fail Excel jadual peribadi ${selectedTeacher.name} (${selectedTeacher.code}) telah dimuat turun.`
+      );
     } finally {
       setIsExporting(false);
     }
   };
+
+  const handleDownloadSingleHtml = () => {
+    if (!selectedTeacher) return;
+    const res = downloadStandalonePrintHtml({
+      elementId: 'lampiran-b-single-teacher-sheet',
+      title: `Jadual_Peribadi_${selectedTeacher.code}_${selectedTeacher.name}_Sesi_${academicYear}`,
+      orientation: 'landscape',
+    });
+    setExportNotice(res.message);
+  };
+
+  const handleDownloadAllZip = async () => {
+    if (teacherMapping.list.length === 0) return;
+    try {
+      setIsZippingAll(true);
+      setZipProgress({ current: 0, total: teacherMapping.list.length });
+      const res = await exportAllTeachersTimetablesZip({
+        schedule,
+        academicYear,
+        schoolName,
+        schoolCode,
+        classTeachers,
+        matrixData,
+        teacherMapping,
+        displayMode,
+        teachers: teacherMapping.list,
+        onProgress: (current, total) => setZipProgress({ current, total }),
+      });
+      setExportNotice(res.message);
+    } finally {
+      setIsZippingAll(false);
+      setZipProgress(null);
+    }
+  };
+
+  const handlePrintSingleTeacher = () => {
+    if (!selectedTeacher) return;
+    const res = triggerSmartPrint({
+      elementId: 'lampiran-b-single-teacher-sheet',
+      title: `Jadual_Peribadi_${selectedTeacher.code}_${selectedTeacher.name}_Sesi_${academicYear}`,
+      orientation: 'landscape',
+      onNotice: (msg) => setExportNotice(msg),
+    });
+    if (res.mode === 'error') {
+      setExportNotice(res.message);
+    }
+  };
+
+  useEffect(() => {
+    if (!isExportingAllHtml) return;
+    let cancelled = false;
+    let timerId: number | undefined;
+    const rafId = window.requestAnimationFrame(() => {
+      timerId = window.setTimeout(() => {
+        if (cancelled) return;
+        const res = downloadStandalonePrintHtml({
+          elementId: 'lampiran-b-all-teachers-sheet',
+          title: `Semua_Jadual_Peribadi_Guru_Sesi_${academicYear}`,
+          orientation: 'landscape',
+        });
+        setExportNotice(res.message);
+        setIsExportingAllHtml(false);
+      }, 120);
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+      if (timerId !== undefined) window.clearTimeout(timerId);
+    };
+  }, [isExportingAllHtml, academicYear]);
 
   return (
     <div className="space-y-6">
@@ -917,6 +1012,7 @@ export const TeacherTimetableView: React.FC<TeacherTimetableViewProps> = ({
             type="button"
             disabled={isExporting || !selectedTeacher}
             onClick={handleDownloadSingleExcel}
+            title="Muat turun jadual peribadi guru ini dalam format Excel (.xlsx)"
             className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition shadow-lg shadow-emerald-600/30 cursor-pointer"
           >
             <FileSpreadsheet className="w-4 h-4" />
@@ -925,12 +1021,54 @@ export const TeacherTimetableView: React.FC<TeacherTimetableViewProps> = ({
 
           <button
             type="button"
-            onClick={() => window.print()}
-            className="flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition shadow-lg shadow-blue-600/30 cursor-pointer"
+            disabled={!selectedTeacher}
+            onClick={handleDownloadSingleHtml}
+            title="Muat turun jadual peribadi guru ini sebagai fail HTML A4 Landskap siap cetak (buka & Simpan sebagai PDF)"
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-teal-300 border border-teal-700/50 rounded-xl text-xs font-bold uppercase tracking-wider transition cursor-pointer"
+          >
+            <Download className="w-4 h-4" />
+            <span>Muat Turun (.html)</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!selectedTeacher}
+            onClick={handlePrintSingleTeacher}
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition shadow-lg shadow-blue-600/30 cursor-pointer"
           >
             <Printer className="w-4 h-4" />
             <span>Cetak / PDF A4</span>
           </button>
+
+          {!lockedTeacherCode && teacherMapping.list.length > 0 && (
+            <button
+              type="button"
+              disabled={isZippingAll}
+              onClick={handleDownloadAllZip}
+              title={`Muat turun arkib ZIP mengandungi fail Excel (.xlsx) berasingan bagi setiap guru (${teacherMapping.list.length} guru)`}
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition shadow-lg shadow-teal-600/20 cursor-pointer"
+            >
+              <Archive className="w-4 h-4" />
+              <span>
+                {isZippingAll
+                  ? `Menjana ZIP${zipProgress ? ` (${zipProgress.current}/${zipProgress.total})` : '...'}`
+                  : `Muat Turun ZIP (${teacherMapping.list.length} Guru)`}
+              </span>
+            </button>
+          )}
+
+          {!lockedTeacherCode && teacherMapping.list.length > 0 && (
+            <button
+              type="button"
+              disabled={isExportingAllHtml}
+              onClick={() => setIsExportingAllHtml(true)}
+              title="Muat turun fail HTML A4 Landskap siap cetak untuk semua jadual peribadi guru (buka & Simpan sebagai PDF)"
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-cyan-300 border border-cyan-700/50 rounded-xl text-xs font-bold uppercase tracking-wider transition cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              <span>{isExportingAllHtml ? 'Menjana...' : 'Semua (PDF/Cetak .html)'}</span>
+            </button>
+          )}
 
           {!lockedTeacherCode && onExportAllExcel && (
             <button
@@ -958,9 +1096,27 @@ export const TeacherTimetableView: React.FC<TeacherTimetableViewProps> = ({
         </div>
       </div>
 
+      {exportNotice && (
+        <div className="flex items-start justify-between gap-3 px-4 py-3 rounded-2xl bg-emerald-950/60 border border-emerald-500/40 text-emerald-200 text-xs font-semibold print:hidden">
+          <div className="flex items-start gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+            <span>{exportNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setExportNotice(null)}
+            className="text-emerald-300 hover:text-white transition cursor-pointer shrink-0"
+            aria-label="Tutup notis"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Printable Lampiran B Option A Sheet */}
       {selectedTeacher && (
         <LampiranBPrintableSheet
+          sheetId="lampiran-b-single-teacher-sheet"
           schedule={schedule}
           academicYear={academicYear}
           teacher={selectedTeacher}
@@ -968,6 +1124,29 @@ export const TeacherTimetableView: React.FC<TeacherTimetableViewProps> = ({
           guruPemulihanCode={guruPemulihanCode}
           prasekolahDoc={prasekolahDoc}
         />
+      )}
+
+      {/* Offscreen Batch Printable HTML Container for All Teachers (active briefly during export) */}
+      {isExportingAllHtml && !lockedTeacherCode && (
+        <div
+          className="fixed -left-[99999px] top-0 w-[277mm] bg-white pointer-events-none"
+          aria-hidden="true"
+        >
+          <div id="lampiran-b-all-teachers-sheet" className="bg-white text-black">
+            {teacherMapping.list.map((teacher, idx) => (
+              <LampiranBPrintableSheet
+                key={`export_html_teacher_${teacher.id}_${idx}`}
+                schedule={schedule}
+                academicYear={academicYear}
+                teacher={teacher}
+                schoolName={schoolName}
+                guruPemulihanCode={guruPemulihanCode}
+                prasekolahDoc={prasekolahDoc}
+                pageBreakClass={idx < teacherMapping.list.length - 1 ? 'print-page-break' : ''}
+              />
+            ))}
+          </div>
+        </div>
       )}
     </div>
   );
