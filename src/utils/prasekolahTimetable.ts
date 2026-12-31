@@ -11,8 +11,10 @@ export interface PrasekolahTimeBlock {
   endMinutes: number;
   activityName: string; // e.g. 'Perbualan Awal & Rutin Pagi'
   learningArea: string; // e.g. 'Tunjang Komunikasi / Sosioemosi'
-  teacherCode: string;  // e.g. 'SW'
+  teacherCode: string;  // e.g. 'SW' or 'SW / MFA' for PI/PM
   teacherName?: string;
+  piTeacherCode?: string; // e.g. 'MFA' (Muhammad Fahim) for PI/PM
+  piTeacherName?: string;
   ppmName?: string;
   isRecess?: boolean;
   requiresRelief?: boolean; // true for teaching blocks, false for recess
@@ -26,12 +28,132 @@ export interface PrasekolahTimetableDoc {
   className: string; // e.g. 'Prasekolah Ceria'
   guruPrasekolahCode: string; // e.g. 'SW'
   guruPrasekolahName: string; // e.g. 'STEPHANIE WONG ENG HEE'
+  piTeacherCode?: string; // e.g. 'MFA' (default Islamic teacher for PI/PM)
+  piTeacherName?: string;
   ppmName: string; // e.g. 'PPM Prasekolah'
   sessionStart: string; // '07:30'
   sessionEnd: string;   // '11:30'
   blocks: Record<DayOfWeek, PrasekolahTimeBlock[]>;
   updatedAt: string;
   updatedByUid?: string;
+}
+
+export function isPiPmBlock(block: {
+  slotCode?: string;
+  activityName?: string;
+  learningArea?: string;
+}): boolean {
+  const code = (block.slotCode || '').trim().toUpperCase().replace(/\s+/g, '');
+  const activity = (block.activityName || '').trim().toUpperCase();
+  const area = (block.learningArea || '').trim().toUpperCase();
+  if (code === 'PI/PM' || code === 'PM/PI' || code === 'PI' || code === 'PIPM') return true;
+  if (/PI\s*\/\s*PM|PM\s*\/\s*PI|PENDIDIKAN ISLAM|伊斯兰/.test(activity)) return true;
+  if (/\(PI\/PM\)|\(PI\)/.test(area)) return true;
+  return false;
+}
+
+export function findIslamicTeacher<
+  T extends {
+    code: string;
+    name: string;
+    position?: string;
+    role?: string;
+    majorOption?: string;
+  }
+>(teacherList: T[]): T | null {
+  if (!Array.isArray(teacherList) || teacherList.length === 0) return null;
+  // Priority 1: Explicitly named Muhammad Fahim / Fahim
+  const fahim = teacherList.find((t) => (t.name || '').toUpperCase().includes('FAHIM'));
+  if (fahim) return fahim;
+  // Priority 2: Any GPI / PAI / Pendidikan Islam / Ustaz teacher
+  const gpi = teacherList.find((t) => {
+    const combined = `${t.name || ''} ${t.position || ''} ${t.role || ''} ${t.majorOption || ''}`.toUpperCase();
+    return /\bGPI\b|\bPAI\b|PENDIDIKAN ISLAM|GURU AGAMA|USTAZ|USTAZAH/.test(combined);
+  });
+  return gpi || null;
+}
+
+/**
+ * Ensures every PI/PM block in the Prasekolah timetable includes the designated
+ * Islamic Studies teacher (e.g. Muhammad Fahim) in `teacherCode` so PI periods
+ * appear automatically on his personal timetable (Lampiran B) and relief engine.
+ */
+export function linkPiTeacherToPrasekolahDoc(
+  doc: PrasekolahTimetableDoc,
+  piTeacher: { code: string; name: string } | null | undefined
+): PrasekolahTimetableDoc {
+  const piCode = (piTeacher?.code || '').trim().toUpperCase();
+  const piName = (piTeacher?.name || '').trim();
+  if (!piCode) return doc;
+
+  const prevDocPiCode = (doc.piTeacherCode || '').trim().toUpperCase();
+  const mainCode = (doc.guruPrasekolahCode || '').trim().toUpperCase();
+  const mainName = (doc.guruPrasekolahName || '').trim();
+
+  const updatedBlocks: Record<DayOfWeek, PrasekolahTimeBlock[]> = {
+    ISNIN: [],
+    SELASA: [],
+    RABU: [],
+    KHAMIS: [],
+    JUMAAT: [],
+  };
+
+  let changed = doc.piTeacherCode !== piCode || doc.piTeacherName !== piName;
+
+  DAYS_OF_WEEK.forEach((day) => {
+    const list = doc.blocks?.[day] || [];
+    updatedBlocks[day] = list.map((b) => {
+      if (b.isRecess || !isPiPmBlock(b)) return b;
+
+      const existingCodes = (b.teacherCode || mainCode)
+        .split(/[/,&+]/)
+        .map((c) => c.trim().toUpperCase())
+        .filter(Boolean);
+
+      // Replace previous linked PI code cleanly if reassigned
+      const filteredCodes = existingCodes.filter(
+        (c) => !prevDocPiCode || prevDocPiCode === mainCode || c !== prevDocPiCode
+      );
+      if (mainCode && !filteredCodes.includes(mainCode)) {
+        filteredCodes.unshift(mainCode);
+      }
+      if (!filteredCodes.includes(piCode)) {
+        filteredCodes.push(piCode);
+      }
+
+      const nextTeacherCode = filteredCodes.join(' / ');
+      const nextTeacherName =
+        mainCode && piCode !== mainCode && piName
+          ? `${mainName || mainCode} / ${piName}`
+          : piName || b.teacherName || mainName;
+
+      if (
+        b.teacherCode !== nextTeacherCode ||
+        b.teacherName !== nextTeacherName ||
+        b.piTeacherCode !== piCode ||
+        b.piTeacherName !== piName
+      ) {
+        changed = true;
+      }
+
+      return {
+        ...b,
+        teacherCode: nextTeacherCode,
+        teacherName: nextTeacherName,
+        piTeacherCode: piCode,
+        piTeacherName: piName,
+      };
+    });
+  });
+
+  if (!changed) return doc;
+
+  return {
+    ...doc,
+    piTeacherCode: piCode,
+    piTeacherName: piName,
+    blocks: updatedBlocks,
+  };
 }
 
 export function parseTimeStringToMinutes(timeStr: string, fallback = 450): number {
@@ -407,9 +529,15 @@ export function normalizePrasekolahTimetableDoc(
   const base = createDefaultPrasekolahTimetable(fallback);
   if (!raw || typeof raw !== 'object') return base;
 
+  const sanitizePersonMeta = (val: string): string =>
+    val
+      .split(/Nama\s+Guru|Nama\s+PPM|Komunikasi\s+(?:BM|BI|BC|Cina)|\s*\|\s*/i)[0]
+      .replace(/\s+/g, ' ')
+      .trim();
+
   const guruCode = (raw.guruPrasekolahCode || base.guruPrasekolahCode).trim().toUpperCase();
-  const guruName = (raw.guruPrasekolahName || base.guruPrasekolahName).trim();
-  const ppmName = (raw.ppmName || base.ppmName).trim();
+  const guruName = sanitizePersonMeta(raw.guruPrasekolahName || base.guruPrasekolahName) || base.guruPrasekolahName;
+  const ppmName = sanitizePersonMeta(raw.ppmName || base.ppmName) || base.ppmName;
 
   const normalizedBlocks: Record<DayOfWeek, PrasekolahTimeBlock[]> = {
     ISNIN: [],
@@ -449,6 +577,8 @@ export function normalizePrasekolahTimetableDoc(
             learningArea: (b.learningArea || 'Modul Prasekolah').trim(),
             teacherCode: tCode,
             teacherName: b.teacherName || guruName,
+            piTeacherCode: b.piTeacherCode,
+            piTeacherName: b.piTeacherName,
             ppmName: b.ppmName || ppmName,
             isRecess,
             requiresRelief: b.requiresRelief !== undefined ? Boolean(b.requiresRelief) : !isRecess,
@@ -476,6 +606,8 @@ export function normalizePrasekolahTimetableDoc(
     className: raw.className || base.className,
     guruPrasekolahCode: guruCode,
     guruPrasekolahName: guruName,
+    piTeacherCode: raw.piTeacherCode,
+    piTeacherName: raw.piTeacherName,
     ppmName,
     sessionStart: raw.sessionStart || '07:30',
     sessionEnd: raw.sessionEnd || '11:30',

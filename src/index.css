@@ -55,6 +55,27 @@
     page-break-after: auto;
     break-after: auto;
   }
+
+  body.pra-matrix-printing * {
+    visibility: hidden !important;
+  }
+
+  body.pra-matrix-printing .pra-matrix-print-sheet,
+  body.pra-matrix-printing .pra-matrix-print-sheet * {
+    visibility: visible !important;
+  }
+
+  body.pra-matrix-printing .pra-matrix-print-sheet {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    z-index: 99999 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+  }
 }
 
 .kpm-double-table {

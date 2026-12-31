@@ -14,19 +14,29 @@ import {
   Copy,
   CheckCircle2,
   Sparkles,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { DayOfWeek, DAYS_OF_WEEK } from './types';
 import { TeacherDirectoryEntry } from '../../utils/lampiranData';
+import { PrasekolahImportConverter } from './PrasekolahImportConverter';
 import {
   PrasekolahTimetableDoc,
   PrasekolahTimeBlock,
   computeBlockPeriodEquivalent,
   createDefaultPrasekolahTimetable,
   downloadPrasekolahTemplateExcel,
+  findIslamicTeacher,
   formatMinutesToTime,
+  isPiPmBlock,
+  linkPiTeacherToPrasekolahDoc,
   parsePrasekolahUploadFile,
   parseTimeStringToMinutes,
 } from '../../utils/prasekolahTimetable';
+import {
+  PrasekolahMatrixData,
+  convertMatrixToPrasekolahDoc,
+  parsePrasekolahMatrixFile,
+} from '../../utils/prasekolahImporter';
 
 interface PrasekolahTimetableViewProps {
   prasekolahDoc: PrasekolahTimetableDoc;
@@ -53,7 +63,22 @@ export const PrasekolahTimetableView: React.FC<PrasekolahTimetableViewProps> = (
     type: 'success' | 'error' | 'info';
     text: string;
   } | null>(null);
+  const [showConverter, setShowConverter] = useState(false);
+  const [preloadedMatrix, setPreloadedMatrix] = useState<PrasekolahMatrixData | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const detectedPiTeacher = React.useMemo(() => findIslamicTeacher(teacherList), [teacherList]);
+  const activePiTeacher = React.useMemo(() => {
+    const savedCode = (draftDoc.piTeacherCode || '').trim().toUpperCase();
+    if (savedCode) {
+      const matched = teacherList.find((t) => t.code.toUpperCase() === savedCode);
+      if (matched) return { code: matched.code, name: matched.name };
+      return { code: savedCode, name: draftDoc.piTeacherName || savedCode };
+    }
+    return detectedPiTeacher
+      ? { code: detectedPiTeacher.code, name: detectedPiTeacher.name }
+      : null;
+  }, [draftDoc.piTeacherCode, draftDoc.piTeacherName, teacherList, detectedPiTeacher]);
 
   // Sync draft when prop doc updates externally (e.g. year/school switch)
   React.useEffect(() => {
@@ -77,11 +102,28 @@ export const PrasekolahTimetableView: React.FC<PrasekolahTimetableViewProps> = (
         teacherName: newName,
       }));
     });
-    setDraftDoc({
+    const baseNext: PrasekolahTimetableDoc = {
       ...draftDoc,
       guruPrasekolahCode: newCode,
       guruPrasekolahName: newName,
       blocks: updatedBlocks,
+    };
+    setDraftDoc(
+      activePiTeacher ? linkPiTeacherToPrasekolahDoc(baseNext, activePiTeacher) : baseNext
+    );
+  };
+
+  const handlePiTeacherChange = (newPiCode: string) => {
+    const teacherObj = teacherList.find((t) => t.code === newPiCode);
+    const nextPi = teacherObj
+      ? { code: teacherObj.code, name: teacherObj.name }
+      : null;
+    if (!nextPi) return;
+    const nextDoc = linkPiTeacherToPrasekolahDoc(draftDoc, nextPi);
+    setDraftDoc(nextDoc);
+    setStatusBanner({
+      type: 'info',
+      text: `Guru Pendidikan Islam (PI) Prasekolah telah dipautkan kepada ${nextPi.name} (${nextPi.code}). Semua slot PI/PM akan dimasukkan ke jadual peribadi beliau selepas disimpan.`,
     });
   };
 
@@ -124,7 +166,7 @@ export const PrasekolahTimetableView: React.FC<PrasekolahTimetableViewProps> = (
           ? parseTimeStringToMinutes(patch.endTime, b.endMinutes)
           : merged.endMinutes;
       const isRecess = Boolean(merged.isRecess);
-      return {
+      const nextBlock: PrasekolahTimeBlock = {
         ...merged,
         startMinutes,
         endMinutes,
@@ -132,6 +174,19 @@ export const PrasekolahTimetableView: React.FC<PrasekolahTimetableViewProps> = (
         requiresRelief: !isRecess,
         periodEquivalent: computeBlockPeriodEquivalent(startMinutes, endMinutes, isRecess),
       };
+      if (!isRecess && isPiPmBlock(nextBlock) && activePiTeacher) {
+        const mainCode = (draftDoc.guruPrasekolahCode || '').trim().toUpperCase();
+        const piCode = activePiTeacher.code.trim().toUpperCase();
+        const codes = Array.from(new Set([mainCode, piCode].filter(Boolean)));
+        nextBlock.teacherCode = codes.join(' / ');
+        nextBlock.teacherName =
+          mainCode && piCode !== mainCode
+            ? `${draftDoc.guruPrasekolahName} / ${activePiTeacher.name}`
+            : activePiTeacher.name;
+        nextBlock.piTeacherCode = piCode;
+        nextBlock.piTeacherName = activePiTeacher.name;
+      }
+      return nextBlock;
     });
     setDraftDoc({
       ...draftDoc,
@@ -239,11 +294,33 @@ export const PrasekolahTimetableView: React.FC<PrasekolahTimetableViewProps> = (
       });
 
       if (importedCount === 0) {
-        setStatusBanner({
-          type: 'error',
-          text: 'Tiada baris jadual sah ditemui dalam fail tersebut. Pastikan lajur mengandungi Hari (ISNIN-JUMAAT), Masa Mula (cth: 07:30), Masa Tamat (cth: 08:10), dan Aktiviti.',
-        });
-        return;
+        // Automatic fallback: parse 2027 PRAINS horizontal 3-column-per-day matrix format
+        try {
+          const matrix = await parsePrasekolahMatrixFile(file);
+          const nextDoc = convertMatrixToPrasekolahDoc(matrix, draftDoc, activePiTeacher);
+          setDraftDoc(nextDoc);
+          setPreloadedMatrix(matrix);
+          setShowConverter(true);
+          await onSaveDoc(nextDoc);
+          const piNote = activePiTeacher
+            ? ` 宗教师 (${activePiTeacher.name}) 的 PI 节数已自动同步！`
+            : '';
+          setStatusBanner({
+            type: 'success',
+            text: `已自动按「${matrix.sheetName}」横向时间表格式解析并保存「${file.name}」（过滤 Minum Pagi ${matrix.filteredOutCount} 行，展开合并单元格 ${matrix.mergedCellsFilledCount} 处）。${piNote}`,
+          });
+          return;
+        } catch (matrixErr) {
+          console.warn('Matrix fallback parse failed:', matrixErr);
+          const detail = matrixErr instanceof Error ? matrixErr.message : '';
+          setStatusBanner({
+            type: 'error',
+            text:
+              detail ||
+              'Tiada baris jadual sah ditemui dalam fail tersebut. Pastikan fail sama ada dalam format jadual baris (Hari/Masa/Aktiviti) atau format 2027 PRAINS (ISNIN–JUMAAT lajur A–O).',
+          });
+          return;
+        }
       }
 
       const mergedBlocks: Record<DayOfWeek, PrasekolahTimeBlock[]> = { ...draftDoc.blocks };
@@ -253,11 +330,14 @@ export const PrasekolahTimetableView: React.FC<PrasekolahTimetableViewProps> = (
         }
       });
 
-      const nextDoc: PrasekolahTimetableDoc = {
+      const baseNext: PrasekolahTimetableDoc = {
         ...draftDoc,
         blocks: mergedBlocks,
         updatedAt: new Date().toISOString(),
       };
+      const nextDoc = activePiTeacher
+        ? linkPiTeacherToPrasekolahDoc(baseNext, activePiTeacher)
+        : baseNext;
       setDraftDoc(nextDoc);
       await onSaveDoc(nextDoc);
       setStatusBanner({
@@ -268,7 +348,7 @@ export const PrasekolahTimetableView: React.FC<PrasekolahTimetableViewProps> = (
       console.error('Failed to parse Prasekolah file:', err);
       setStatusBanner({
         type: 'error',
-        text: 'Gagal membaca fail Excel/CSV. Sila gunakan templat .xlsx yang disediakan.',
+        text: 'Gagal membaca fail Excel/CSV. Sila pastikan fail .xlsx/.csv sah dan tidak rosak.',
       });
     } finally {
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -276,14 +356,20 @@ export const PrasekolahTimetableView: React.FC<PrasekolahTimetableViewProps> = (
   };
 
   const handleSaveClick = async () => {
-    const nextDoc: PrasekolahTimetableDoc = {
+    const baseNext: PrasekolahTimetableDoc = {
       ...draftDoc,
       updatedAt: new Date().toISOString(),
     };
+    const nextDoc = activePiTeacher
+      ? linkPiTeacherToPrasekolahDoc(baseNext, activePiTeacher)
+      : baseNext;
+    setDraftDoc(nextDoc);
     await onSaveDoc(nextDoc);
     setStatusBanner({
       type: 'success',
-      text: 'Jadual Prasekolah (Terpisah) telah berjaya disimpan ke pangkalan data sekolah.',
+      text: activePiTeacher
+        ? `Jadual Prasekolah telah disimpan. Slot PI/PM turut dipautkan ke jadual peribadi ${activePiTeacher.name} (${activePiTeacher.code}).`
+        : 'Jadual Prasekolah (Terpisah) telah berjaya disimpan ke pangkalan data sekolah.',
     });
   };
 
@@ -329,6 +415,18 @@ export const PrasekolahTimetableView: React.FC<PrasekolahTimetableViewProps> = (
               onChange={handleFileUpload}
               className="hidden"
             />
+            <button
+              type="button"
+              onClick={() => setShowConverter((prev) => !prev)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 border transition-all cursor-pointer ${
+                showConverter
+                  ? 'bg-cyan-600 text-white border-cyan-400 shadow-lg shadow-cyan-600/25'
+                  : 'bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-200 border-cyan-500/40'
+              }`}
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>导入并转换 (2027 PRAINS)</span>
+            </button>
             {isAdmin && (
               <>
                 <button
@@ -395,7 +493,7 @@ export const PrasekolahTimetableView: React.FC<PrasekolahTimetableViewProps> = (
         )}
 
         {/* Prasekolah Class Profile Controls */}
-        <div className="mt-5 pt-4 border-t border-slate-800/80 grid grid-cols-1 md:grid-cols-4 gap-3">
+        <div className="mt-5 pt-4 border-t border-slate-800/80 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3">
           <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-3">
             <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
               Nama Kelas Prasekolah
@@ -428,6 +526,25 @@ export const PrasekolahTimetableView: React.FC<PrasekolahTimetableViewProps> = (
             </select>
           </div>
 
+          <div className="bg-slate-900/90 border border-emerald-500/30 rounded-xl p-3">
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-emerald-300 mb-1">
+              Guru PI / 宗教师 (自动同步 PI/PM)
+            </label>
+            <select
+              disabled={!isAdmin}
+              value={activePiTeacher?.code || ''}
+              onChange={(e) => handlePiTeacherChange(e.target.value)}
+              className="w-full bg-slate-950 border border-emerald-700/60 rounded-lg px-2.5 py-1.5 text-xs font-bold text-emerald-300 focus:outline-none focus:border-emerald-400"
+            >
+              {!activePiTeacher && <option value="">— 未选择宗教师 —</option>}
+              {teacherList.map((t, idx) => (
+                <option key={`pi_${t.id || t.code}_${idx}`} value={t.code}>
+                  {t.code} — {t.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
           <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-3">
             <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
               Pembantu Pengurusan Murid (PPM)
@@ -445,19 +562,44 @@ export const PrasekolahTimetableView: React.FC<PrasekolahTimetableViewProps> = (
           <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-3 flex items-center justify-between">
             <div>
               <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                Waktu Sesi & Blok Relief
+                Waktu Sesi &amp; Blok Relief
               </div>
               <div className="text-sm font-black text-white mt-0.5">
-                07:30 – 11:30 ({activeReliefBlocksCount} Blok PdP/Hari)
+                {draftDoc.sessionStart || '07:30'} – {draftDoc.sessionEnd || '11:30'} ({activeReliefBlocksCount} Blok)
               </div>
               <div className="text-[10px] text-teal-400 font-semibold">
-                Tiada Tukar Waktu · Tiada Tarikh Pulang Balik
+                PI/PM 自动同步宗教师时间表
               </div>
             </div>
             <UserCheck className="w-7 h-7 text-teal-400/70 shrink-0" />
           </div>
         </div>
       </div>
+
+      {/* Import & Convert Prasekolah (2027 PRAINS) Panel */}
+      {showConverter && (
+        <PrasekolahImportConverter
+          baseDoc={draftDoc}
+          isAdmin={isAdmin}
+          isSaving={isSaving}
+          initialMatrix={preloadedMatrix}
+          piTeacher={activePiTeacher}
+          onClose={() => setShowConverter(false)}
+          onSaveConvertedDoc={async (nextDoc) => {
+            const linked = activePiTeacher
+              ? linkPiTeacherToPrasekolahDoc(nextDoc, activePiTeacher)
+              : nextDoc;
+            setDraftDoc(linked);
+            await onSaveDoc(linked);
+            setStatusBanner({
+              type: 'success',
+              text: activePiTeacher
+                ? `已成功将 2027 PRAINS 标准时间表保存至系统数据库，PI/PM 的 PI 节数已自动同步至 ${activePiTeacher.name} (${activePiTeacher.code})。`
+                : '已成功将转换后的 2027 PRAINS 标准时间表保存至系统数据库，并已同步至下方课程列表与代课模块。',
+            });
+          }}
+        />
+      )}
 
       {/* Day Selector & Quick Actions */}
       <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-4">
@@ -604,6 +746,11 @@ export const PrasekolahTimetableView: React.FC<PrasekolahTimetableViewProps> = (
                     <div className="text-[11px] font-bold text-teal-300">
                       {block.teacherCode || draftDoc.guruPrasekolahCode}
                     </div>
+                    {isPiPmBlock(block) && activePiTeacher && (
+                      <div className="text-[9.5px] font-bold text-emerald-300 mt-0.5">
+                        PI → {activePiTeacher.code}
+                      </div>
+                    )}
                     <div className="text-[10px] text-slate-400 truncate">
                       PPM: {block.ppmName || draftDoc.ppmName}
                     </div>

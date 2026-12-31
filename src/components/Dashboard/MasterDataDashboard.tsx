@@ -1568,6 +1568,12 @@ export default function MasterDataDashboard({
     type: 'success' | 'info' | 'error';
     text: string;
   } | null>(null);
+  const [selectedRosterClassKey, setSelectedRosterClassKey] = useState<string | null>(null);
+  const [rosterSearch, setRosterSearch] = useState('');
+  const [rosterSelectedIds, setRosterSelectedIds] = useState<string[]>([]);
+  const [rosterTargetSession, setRosterTargetSession] = useState('');
+  const [rosterTargetClass, setRosterTargetClass] = useState('');
+  const [isPromotingFromRoster, setIsPromotingFromRoster] = useState(false);
 
   const inferYearGroupFromClassName = (rawName: string, explicitYear?: number): number => {
     const num = Number(explicitYear);
@@ -1601,6 +1607,29 @@ export default function MasterDataDashboard({
           teacherId: matchedStaff?.id || item.assignedTeacherId || '',
           teacherName: cleanName,
         });
+      }
+    }
+
+    // Also resolve Guru Prasekolah (yearGroup = 0) from personnel / MySG if present
+    if (!map.has(0)) {
+      const praItem = resolved.find((item) => {
+        const text = `${item.jawatanRasmi || ''} ${item.jawatankuasaInduk || ''}`.toUpperCase();
+        return text.includes('GURU PRASEKOLAH') && !text.includes('PENYELARAS');
+      });
+      if (praItem?.assignedTeacherName) {
+        const cleanPra = String(praItem.assignedTeacherName).replace(/\s+/g, ' ').trim().toUpperCase();
+        if (cleanPra && cleanPra !== '-' && cleanPra !== 'TIADA' && cleanPra !== 'BELUM DIISI') {
+          map.set(0, { teacherId: praItem.assignedTeacherId || '', teacherName: cleanPra });
+        }
+      }
+      if (!map.has(0)) {
+        const praStaff = personnel.find((p) => {
+          const pos = `${p.position || ''} ${p.majorOption || ''}`.toUpperCase();
+          return pos.includes('GURU PRASEKOLAH') || pos.includes('PRASEKOLAH');
+        });
+        if (praStaff?.name) {
+          map.set(0, { teacherId: praStaff.id, teacherName: String(praStaff.name).trim().toUpperCase() });
+        }
       }
     }
     return map;
@@ -2036,6 +2065,231 @@ export default function MasterDataDashboard({
     };
     await setDoc(doc(db, 'classes', classId), deepSanitizeFirestore(payload), { merge: true });
     return payload;
+  };
+
+  // Combined class cards for Daftar Kelas: always includes Prasekolah card even before any student is added
+  const daftarKelasCards = useMemo(() => {
+    const sorted = [...classes].sort(
+      (a, b) => Number(a.yearGroup ?? 0) - Number(b.yearGroup ?? 0) || a.name.localeCompare(b.name)
+    );
+    const hasPrasekolah = sorted.some(
+      (c) => Number(c.yearGroup) === 0 || String(c.name || '').trim().toUpperCase().includes('PRA')
+    );
+    if (!hasPrasekolah) {
+      const praTeacher = mysgGuruKelasByYear.get(0);
+      sorted.unshift({
+        id: '__PRASEKOLAH__',
+        schoolCode: activeSchoolCode,
+        name: 'PRASEKOLAH',
+        academicYear: selectedAcademicYear,
+        yearGroup: 0,
+        classTeacherId: praTeacher?.teacherId || '',
+        classTeacherName: praTeacher?.teacherName || '',
+      });
+    }
+    return sorted;
+  }, [classes, mysgGuruKelasByYear, activeSchoolCode, selectedAcademicYear]);
+
+  const selectedRosterClass = useMemo(
+    () => daftarKelasCards.find((c) => c.id === selectedRosterClassKey) || null,
+    [daftarKelasCards, selectedRosterClassKey]
+  );
+
+  const selectedRosterStudents = useMemo(() => {
+    if (!selectedRosterClass) return [];
+    const normName = String(selectedRosterClass.name || '').trim().toUpperCase();
+    const exact = classStudentStats.enrollmentsByClassName.get(normName) || [];
+    if (exact.length > 0) {
+      return [...exact].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+    }
+    if (Number(selectedRosterClass.yearGroup) === 0) {
+      const praList = classStudentStats.enrollmentsByYear.get(0) || [];
+      return [...praList].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+    }
+    return [];
+  }, [selectedRosterClass, classStudentStats]);
+
+  const filteredRosterStudents = useMemo(() => {
+    const q = rosterSearch.trim().toUpperCase();
+    if (!q) return selectedRosterStudents;
+    return selectedRosterStudents.filter((s) =>
+      `${s.name || ''} ${s.student_id || ''} ${s.icNumber || ''} ${s.guardianPhone || ''}`
+        .toUpperCase()
+        .includes(q)
+    );
+  }, [selectedRosterStudents, rosterSearch]);
+
+  const selectRosterClassCard = (cls: ClassConfig) => {
+    if (selectedRosterClassKey === cls.id) {
+      setSelectedRosterClassKey(null);
+      setRosterSelectedIds([]);
+      setRosterSearch('');
+      return;
+    }
+    setSelectedRosterClassKey(cls.id);
+    setRosterSelectedIds([]);
+    setRosterSearch('');
+    const curSessionNum = parseInt(String(selectedAcademicYear || ''), 10);
+    setRosterTargetSession(Number.isFinite(curSessionNum) ? String(curSessionNum + 1) : selectedAcademicYear);
+    const yg = inferYearGroupFromClassName(cls.name, cls.yearGroup);
+    if (yg === 0) setRosterTargetClass('TAHUN 1');
+    else if (yg >= 1 && yg <= 5) setRosterTargetClass(`TAHUN ${yg + 1}`);
+    else setRosterTargetClass('__ALUMNI__');
+  };
+
+  const handleRosterPromoteStudents = async () => {
+    if (!selectedRosterClass || rosterSelectedIds.length === 0) {
+      setClassSyncMessage({ type: 'error', text: 'Sila pilih sekurang-kurangnya seorang murid untuk naik kelas.' });
+      return;
+    }
+    const targetSession = rosterTargetSession.trim() || selectedAcademicYear;
+    const targetClassRaw = rosterTargetClass.trim().toUpperCase();
+    if (!targetClassRaw) {
+      setClassSyncMessage({ type: 'error', text: 'Sila pilih kelas sasaran.' });
+      return;
+    }
+
+    const isAlumni = targetClassRaw === '__ALUMNI__';
+    const isSameSession = targetSession === selectedAcademicYear;
+    const targetYearGroup = isAlumni ? 6 : inferYearGroupFromClassName(targetClassRaw);
+    const dstSlug = targetSession.replace(/\//g, '-');
+
+    const chosenStudents = selectedRosterStudents.filter((s) =>
+      rosterSelectedIds.includes(s.student_id)
+    );
+    if (chosenStudents.length === 0) return;
+
+    setIsPromotingFromRoster(true);
+    setClassSyncMessage(null);
+    try {
+      // Ensure target academic year exists if promoting cross-session
+      if (!isAlumni && !isSameSession && !academicYears.some((y) => y.year === targetSession)) {
+        const ayId = scopedDocId(activeSchoolCode, dstSlug);
+        await setDoc(
+          doc(db, 'academic_years', ayId),
+          deepSanitizeFirestore({
+            id: ayId,
+            schoolCode: activeSchoolCode,
+            year: targetSession,
+            startDate: `${targetSession}-01-01`,
+            endDate: `${targetSession}-12-31`,
+            status: 'ACTIVE',
+          }),
+          { merge: true }
+        );
+      }
+
+      // Ensure target class exists in Firestore
+      if (!isAlumni) {
+        const classDocId = scopedDocId(activeSchoolCode, `${dstSlug}_${targetClassRaw}`);
+        const classSnap = await getDoc(doc(db, 'classes', classDocId));
+        if (!classSnap.exists()) {
+          await setDoc(
+            doc(db, 'classes', classDocId),
+            deepSanitizeFirestore({
+              id: classDocId,
+              schoolCode: activeSchoolCode,
+              name: targetClassRaw,
+              academicYear: targetSession,
+              yearGroup: targetYearGroup,
+              classTeacherId: '',
+              classTeacherName: '',
+            }),
+            { merge: true }
+          );
+        }
+      }
+
+      let batch = writeBatch(db);
+      let opCount = 0;
+
+      for (const st of chosenStudents) {
+        if (isAlumni) {
+          batch.set(
+            doc(db, 'student_master', st.student_id),
+            deepSanitizeFirestore({
+              currentClass: 'TAMAT SEKOLAH (ALUMNI)',
+              currentYear: 6,
+              status: 'ALUMNI',
+            }),
+            { merge: true }
+          );
+          opCount += 1;
+        } else {
+          const enrollDocId = isSameSession
+            ? st.id
+            : scopedDocId(activeSchoolCode, `${st.student_id}_${dstSlug}`);
+          batch.set(
+            doc(db, 'students', enrollDocId),
+            deepSanitizeFirestore({
+              id: enrollDocId,
+              schoolCode: activeSchoolCode,
+              student_id: st.student_id,
+              apdmId: st.apdmId || '',
+              name: st.name,
+              gender: st.gender || 'L',
+              race: st.race || 'Melayu',
+              icNumber: st.icNumber || '',
+              maskedIc: st.maskedIc || '',
+              birthDate: st.birthDate || '',
+              birthYear: st.birthYear || 0,
+              age: st.age || 0,
+              guardianPhone: st.guardianPhone || '',
+              guardianName: st.guardianName || '',
+              class: targetClassRaw,
+              year: targetYearGroup,
+              academic_year: targetSession,
+            }),
+            { merge: true }
+          );
+          batch.set(
+            doc(db, 'student_master', st.student_id),
+            deepSanitizeFirestore({
+              currentClass: targetClassRaw,
+              currentYear: targetYearGroup,
+              academicYear: targetSession,
+            }),
+            { merge: true }
+          );
+          opCount += 2;
+        }
+
+        if (opCount >= 380) {
+          await batch.commit();
+          batch = writeBatch(db);
+          opCount = 0;
+        }
+      }
+
+      if (opCount > 0) {
+        await batch.commit();
+      }
+
+      await logAuditTrail(
+        'STATE_CHANGE',
+        3,
+        selectedAcademicYear,
+        isAlumni
+          ? `Tamatkan persekolahan ${chosenStudents.length} murid dari ${selectedRosterClass.name} (${selectedAcademicYear}).`
+          : `${isSameSession ? 'Pindah kelas' : 'Naik kelas'} ${chosenStudents.length} murid dari ${selectedRosterClass.name} (${selectedAcademicYear}) → ${targetClassRaw} (${targetSession}).`
+      );
+
+      setRosterSelectedIds([]);
+      setClassSyncMessage({
+        type: 'success',
+        text: isAlumni
+          ? `Berjaya menandakan ${chosenStudents.length} murid ${selectedRosterClass.name} sebagai Tamat Sekolah (Alumni). Rekod sesi ${selectedAcademicYear} kekal terpelihara.`
+          : `Berjaya ${isSameSession ? 'memindahkan' : 'menaikkan'} ${chosenStudents.length} murid dari ${selectedRosterClass.name} ke ${targetClassRaw} (Sesi ${targetSession}).`,
+      });
+    } catch (err: any) {
+      console.error('Roster promotion error:', err);
+      setClassSyncMessage({
+        type: 'error',
+        text: `Gagal memproses naik kelas: ${err?.message || 'Ralat tidak diketahui.'}`,
+      });
+    } finally {
+      setIsPromotingFromRoster(false);
+    }
   };
 
   const openStudentModal = (student: StudentMaster | null, presetClass: string = '') => {
@@ -4269,10 +4523,10 @@ export default function MasterDataDashboard({
                       {isSyncingClasses ? 'Menyegerak...' : 'Auto-Segerak (Murid & MySG)'}
                     </button>
                     <button
-                      onClick={() => setActiveSubTab('students')}
+                      onClick={() => openAutoPromoteModal()}
                       className="flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-xs uppercase px-4 py-2.5 rounded-xl shadow-md transition-all cursor-pointer"
                     >
-                      <ArrowRight size={14} /> Naik Kelas / Tambah Murid
+                      <Sparkles size={14} /> Auto-Naik Kelas Pintar
                     </button>
                     <button
                       onClick={() => {
@@ -4369,53 +4623,93 @@ export default function MasterDataDashboard({
                 )}
 
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {[...classes]
-                    .sort((a, b) => Number(a.yearGroup ?? 0) - Number(b.yearGroup ?? 0) || a.name.localeCompare(b.name))
-                    .map(c => {
+                  {daftarKelasCards.map((c) => {
                       const normName = String(c.name || '').trim().toUpperCase();
+                      const isVirtualPra = c.id === '__PRASEKOLAH__';
                       const exactStudents = classStudentStats.enrollmentsByClassName.get(normName) || [];
                       const yearStudents = classStudentStats.enrollmentsByYear.get(Number(c.yearGroup)) || [];
+                      const displayStudentList =
+                        exactStudents.length > 0
+                          ? exactStudents
+                          : Number(c.yearGroup) === 0
+                          ? yearStudents
+                          : [];
                       const mysgGk = mysgGuruKelasByYear.get(Number(c.yearGroup));
                       const displayTeacherName = mysgGk?.teacherName || c.classTeacherName || '';
                       const isSyncedFromMysg = Boolean(mysgGk?.teacherName);
-                      const hasDifferentNameStudents = exactStudents.length === 0 && yearStudents.length > 0;
+                      const hasDifferentNameStudents =
+                        Number(c.yearGroup) !== 0 && exactStudents.length === 0 && yearStudents.length > 0;
+                      const isSelected = selectedRosterClassKey === c.id;
+                      const isPrasekolah = Number(c.yearGroup) === 0;
 
                       return (
-                        <div key={c.id} className="bg-slate-50 border border-slate-200 rounded-3xl p-6 relative group hover:shadow-md transition-all flex flex-col justify-between gap-4">
+                        <div
+                          key={c.id}
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => selectRosterClassCard(c)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              selectRosterClassCard(c);
+                            }
+                          }}
+                          className={`border rounded-3xl p-6 relative group transition-all flex flex-col justify-between gap-4 cursor-pointer text-left ${
+                            isSelected
+                              ? 'bg-blue-50/70 border-blue-500 ring-2 ring-blue-500/20 shadow-lg'
+                              : isPrasekolah
+                              ? 'bg-teal-50/40 border-teal-200 hover:border-teal-400 hover:shadow-md'
+                              : 'bg-slate-50 border-slate-200 hover:border-blue-300 hover:shadow-md'
+                          }`}
+                        >
                           <div className="flex justify-between items-start gap-2">
                             <div>
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="text-[10px] font-black uppercase text-blue-600 bg-blue-50 border border-blue-100 px-2 py-0.5 rounded-lg">
-                                  {Number(c.yearGroup) === 0 ? 'Prasekolah' : `Tahun ${c.yearGroup}`}
+                                <span
+                                  className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-lg border ${
+                                    isPrasekolah
+                                      ? 'text-teal-700 bg-teal-50 border-teal-200'
+                                      : 'text-blue-600 bg-blue-50 border-blue-100'
+                                  }`}
+                                >
+                                  {isPrasekolah ? 'Prasekolah' : `Tahun ${c.yearGroup}`}
                                 </span>
                                 <span
                                   className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-lg border ${
-                                    exactStudents.length > 0
+                                    displayStudentList.length > 0
                                       ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
                                       : 'text-slate-500 bg-white border-slate-200'
                                   }`}
                                 >
-                                  {exactStudents.length} Murid
+                                  {displayStudentList.length} Murid
                                 </span>
                               </div>
                               <h4 className="text-xl font-black text-slate-800 uppercase mt-2">{c.name}</h4>
                             </div>
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                onClick={() => openEditClassModal(c)}
-                                title="Edit Kelas"
-                                className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
-                              >
-                                <Edit3 size={15} />
-                              </button>
-                              <button
-                                onClick={() => deleteClass(c)}
-                                title="Padam Kelas"
-                                className="p-1.5 text-rose-400 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
-                              >
-                                <Trash2 size={15} />
-                              </button>
-                            </div>
+                            {!isVirtualPra && (
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openEditClassModal(c);
+                                  }}
+                                  title="Edit Kelas"
+                                  className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
+                                >
+                                  <Edit3 size={15} />
+                                </button>
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    deleteClass(c);
+                                  }}
+                                  title="Padam Kelas"
+                                  className="p-1.5 text-rose-400 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                                >
+                                  <Trash2 size={15} />
+                                </button>
+                              </div>
+                            )}
                           </div>
 
                           <div className="space-y-2.5">
@@ -4444,29 +4738,348 @@ export default function MasterDataDashboard({
                                 . Klik Auto-Segerak untuk menjana kelas tersebut.
                               </p>
                             )}
+
+                            <div className="flex items-center justify-between pt-1 text-[11px] font-bold">
+                              <span className={isSelected ? 'text-blue-700' : isPrasekolah ? 'text-teal-700' : 'text-slate-500 group-hover:text-blue-600'}>
+                                {isSelected ? '▼ Senarai murid sedang dibuka' : 'Klik untuk lihat senarai & naik kelas →'}
+                              </span>
+                            </div>
                           </div>
                         </div>
                       );
                     })}
-                  {classes.length === 0 && (
-                    <div className="col-span-full py-14 text-center text-slate-400 space-y-3">
-                      <AlertCircle size={40} className="mx-auto opacity-25" />
-                      <p className="font-bold italic text-sm">
-                        Tiada kelas didaftarkan untuk Sesi Akademik {selectedAcademicYear}.
-                      </p>
-                      {classStudentStats.detectedStudentClasses.length > 0 && (
-                        <button
-                          onClick={handleAutoSyncClassesFromStudentsAndMySG}
-                          disabled={isSyncingClasses}
-                          className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs uppercase px-5 py-2.5 rounded-xl shadow-md cursor-pointer"
-                        >
-                          <RefreshCw size={14} className={isSyncingClasses ? 'animate-spin' : ''} />
-                          Auto-Jana {classStudentStats.detectedStudentClasses.length} Kelas dari Data Murid
-                        </button>
-                      )}
-                    </div>
-                  )}
                 </div>
+
+                {/* INLINE STUDENT ROSTER & NAIK KELAS PANEL */}
+                {selectedRosterClass && (
+                  <div className="mt-6 bg-slate-50 border-2 border-blue-200 rounded-3xl p-6 space-y-5 shadow-inner">
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-200 pb-4">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`text-[10px] font-black uppercase px-2.5 py-1 rounded-lg border ${
+                              Number(selectedRosterClass.yearGroup) === 0
+                                ? 'bg-teal-100 text-teal-800 border-teal-300'
+                                : 'bg-blue-100 text-blue-800 border-blue-300'
+                            }`}
+                          >
+                            {Number(selectedRosterClass.yearGroup) === 0
+                              ? 'Prasekolah'
+                              : `Tahun ${selectedRosterClass.yearGroup}`}
+                          </span>
+                          <h4 className="text-lg font-black uppercase text-slate-900">
+                            Senarai Murid {selectedRosterClass.name} · Sesi {selectedAcademicYear}
+                          </h4>
+                          <span className="text-xs font-extrabold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-lg">
+                            {selectedRosterStudents.length} Murid
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 font-semibold mt-1">
+                          Lelaki: <strong>{selectedRosterStudents.filter((s) => String(s.gender || '').toUpperCase().startsWith('L')).length}</strong> ·{' '}
+                          Perempuan: <strong>{selectedRosterStudents.filter((s) => String(s.gender || '').toUpperCase().startsWith('P')).length}</strong>
+                          {(mysgGuruKelasByYear.get(Number(selectedRosterClass.yearGroup))?.teacherName || selectedRosterClass.classTeacherName) && (
+                            <>
+                              {' '}· Guru Kelas:{' '}
+                              <strong className="uppercase text-slate-700">
+                                {mysgGuruKelasByYear.get(Number(selectedRosterClass.yearGroup))?.teacherName ||
+                                  selectedRosterClass.classTeacherName}
+                              </strong>
+                            </>
+                          )}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openStudentModal(
+                              null,
+                              Number(selectedRosterClass.yearGroup) === 0
+                                ? '__PRASEKOLAH__'
+                                : selectedRosterClass.id
+                            )
+                          }
+                          className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs uppercase px-3.5 py-2 rounded-xl shadow-sm cursor-pointer"
+                        >
+                          <Plus size={14} /> Daftar Murid Ke {selectedRosterClass.name}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openAutoPromoteModal()}
+                          className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs uppercase px-3.5 py-2 rounded-xl shadow-sm cursor-pointer"
+                        >
+                          <Sparkles size={14} /> Naik Kelas Semua Aliran
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedRosterClassKey(null);
+                            setRosterSelectedIds([]);
+                            setRosterSearch('');
+                          }}
+                          className="p-2 bg-white hover:bg-slate-200 text-slate-500 border border-slate-200 rounded-xl cursor-pointer"
+                          title="Tutup Senarai"
+                        >
+                          <X size={16} />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Search + Inline Naik Kelas Control Bar */}
+                    {selectedRosterStudents.length > 0 && (
+                      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 bg-white border border-slate-200 rounded-2xl p-4">
+                        <div className="flex flex-wrap items-center gap-2.5 flex-1">
+                          <div className="relative flex-1 min-w-[200px] max-w-sm">
+                            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                            <input
+                              type="text"
+                              value={rosterSearch}
+                              onChange={(e) => setRosterSearch(e.target.value)}
+                              placeholder="Cari nama / ID murid..."
+                              className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:border-blue-500"
+                            />
+                          </div>
+                          <span className="text-xs font-extrabold text-slate-600">
+                            {rosterSelectedIds.length} / {selectedRosterStudents.length} dipilih
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[10px] font-black uppercase text-slate-400">
+                            Naik / Pindah Ke:
+                          </span>
+                          <input
+                            type="text"
+                            value={rosterTargetSession}
+                            onChange={(e) => setRosterTargetSession(e.target.value)}
+                            placeholder="Sesi (cth: 2028)"
+                            className="w-24 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 text-xs font-black text-slate-800 text-center focus:outline-none focus:border-blue-500"
+                          />
+                          <select
+                            value={rosterTargetClass}
+                            onChange={(e) => setRosterTargetClass(e.target.value)}
+                            className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-black text-slate-800 focus:outline-none focus:border-blue-500 cursor-pointer"
+                          >
+                            <option value="PRASEKOLAH">PRASEKOLAH</option>
+                            <option value="TAHUN 1">TAHUN 1</option>
+                            <option value="TAHUN 2">TAHUN 2</option>
+                            <option value="TAHUN 3">TAHUN 3</option>
+                            <option value="TAHUN 4">TAHUN 4</option>
+                            <option value="TAHUN 5">TAHUN 5</option>
+                            <option value="TAHUN 6">TAHUN 6</option>
+                            {Array.from(
+                              new Set(
+                                classes
+                                  .map((c) => String(c.name || '').trim().toUpperCase())
+                                  .filter(
+                                    (n) =>
+                                      n &&
+                                      ![
+                                        'PRASEKOLAH',
+                                        'TAHUN 1',
+                                        'TAHUN 2',
+                                        'TAHUN 3',
+                                        'TAHUN 4',
+                                        'TAHUN 5',
+                                        'TAHUN 6',
+                                      ].includes(n)
+                                  )
+                              )
+                            ).map((name) => (
+                              <option key={name} value={name}>
+                                {name}
+                              </option>
+                            ))}
+                            <option value="__ALUMNI__">TAMAT SEKOLAH (ALUMNI)</option>
+                          </select>
+                          <button
+                            type="button"
+                            disabled={isPromotingFromRoster || rosterSelectedIds.length === 0}
+                            onClick={handleRosterPromoteStudents}
+                            className="flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-white font-black text-xs uppercase px-4 py-2 rounded-xl shadow-sm transition-all cursor-pointer"
+                          >
+                            {isPromotingFromRoster ? (
+                              <RefreshCw size={13} className="animate-spin" />
+                            ) : (
+                              <ArrowRight size={13} />
+                            )}
+                            <span>
+                              {rosterTargetClass === '__ALUMNI__'
+                                ? `Tamatkan (${rosterSelectedIds.length})`
+                                : rosterTargetSession === selectedAcademicYear
+                                ? `Pindah Kelas (${rosterSelectedIds.length})`
+                                : `Naik Kelas (${rosterSelectedIds.length})`}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Student List Table */}
+                    {selectedRosterStudents.length === 0 ? (
+                      <div className="bg-white border border-dashed border-slate-300 rounded-2xl py-10 px-6 text-center space-y-3">
+                        <Users size={34} className="mx-auto text-slate-300" />
+                        <p className="text-sm font-bold text-slate-600">
+                          Belum ada murid didaftarkan dalam {selectedRosterClass.name} bagi Sesi {selectedAcademicYear}.
+                        </p>
+                        <div className="flex flex-wrap items-center justify-center gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openStudentModal(
+                                null,
+                                Number(selectedRosterClass.yearGroup) === 0
+                                  ? '__PRASEKOLAH__'
+                                  : selectedRosterClass.id
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs uppercase px-4 py-2.5 rounded-xl shadow-sm cursor-pointer"
+                          >
+                            <Plus size={14} /> Daftar Murid Baharu ({selectedRosterClass.name})
+                          </button>
+                          {Number(selectedRosterClass.yearGroup) === 0 && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await ensurePrasekolahClassDoc(selectedAcademicYear);
+                                setClassSyncMessage({
+                                  type: 'success',
+                                  text: `Kelas PRASEKOLAH Sesi ${selectedAcademicYear} telah diaktifkan dalam sistem.`,
+                                });
+                              }}
+                              className="inline-flex items-center gap-1.5 bg-teal-600 hover:bg-teal-700 text-white font-extrabold text-xs uppercase px-4 py-2.5 rounded-xl shadow-sm cursor-pointer"
+                            >
+                              <CheckCircle2 size={14} /> Aktifkan Kelas Prasekolah
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto bg-white border border-slate-200 rounded-2xl">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead>
+                            <tr className="bg-slate-100 text-[10px] font-black uppercase text-slate-500 border-b border-slate-200">
+                              <th className="py-3 px-3 w-10 text-center">
+                                <input
+                                  type="checkbox"
+                                  checked={
+                                    filteredRosterStudents.length > 0 &&
+                                    filteredRosterStudents.every((s) =>
+                                      rosterSelectedIds.includes(s.student_id)
+                                    )
+                                  }
+                                  onChange={(e) => {
+                                    if (e.target.checked) {
+                                      setRosterSelectedIds(
+                                        Array.from(
+                                          new Set([
+                                            ...rosterSelectedIds,
+                                            ...filteredRosterStudents.map((s) => s.student_id),
+                                          ])
+                                        )
+                                      );
+                                    } else {
+                                      const visibleIds = new Set(
+                                        filteredRosterStudents.map((s) => s.student_id)
+                                      );
+                                      setRosterSelectedIds((prev) =>
+                                        prev.filter((id) => !visibleIds.has(id))
+                                      );
+                                    }
+                                  }}
+                                  className="rounded cursor-pointer"
+                                />
+                              </th>
+                              <th className="py-3 px-3 w-12 text-center">Bil</th>
+                              <th className="py-3 px-3 w-32">ID Murid</th>
+                              <th className="py-3 px-3">Nama Murid</th>
+                              <th className="py-3 px-3 w-24 text-center">Jantina</th>
+                              <th className="py-3 px-3 w-36">Kaum</th>
+                              <th className="py-3 px-3 w-36">Tel. Waris</th>
+                              <th className="py-3 px-3 w-20 text-center">Edit</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {filteredRosterStudents.map((st, idx) => {
+                              const checked = rosterSelectedIds.includes(st.student_id);
+                              const master = studentMasters.find(
+                                (m) => m.student_id === st.student_id
+                              );
+                              const isMale = String(st.gender || master?.gender || '')
+                                .toUpperCase()
+                                .startsWith('L');
+                              return (
+                                <tr
+                                  key={st.id || st.student_id}
+                                  onClick={() =>
+                                    setRosterSelectedIds((prev) =>
+                                      prev.includes(st.student_id)
+                                        ? prev.filter((id) => id !== st.student_id)
+                                        : [...prev, st.student_id]
+                                    )
+                                  }
+                                  className={`cursor-pointer transition-colors ${
+                                    checked ? 'bg-blue-50/80' : 'hover:bg-slate-50'
+                                  }`}
+                                >
+                                  <td className="py-2.5 px-3 text-center">
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => {}}
+                                      className="rounded cursor-pointer"
+                                    />
+                                  </td>
+                                  <td className="py-2.5 px-3 text-center font-bold text-slate-400">
+                                    {idx + 1}
+                                  </td>
+                                  <td className="py-2.5 px-3 font-mono font-bold text-slate-500">
+                                    {st.student_id}
+                                  </td>
+                                  <td className="py-2.5 px-3 font-black uppercase text-slate-800">
+                                    {st.name}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-center">
+                                    <span
+                                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                        isMale
+                                          ? 'bg-sky-50 text-sky-700 border border-sky-200'
+                                          : 'bg-pink-50 text-pink-700 border border-pink-200'
+                                      }`}
+                                    >
+                                      {isMale ? 'Lelaki' : 'Perempuan'}
+                                    </span>
+                                  </td>
+                                  <td className="py-2.5 px-3 font-semibold text-slate-600 uppercase">
+                                    {st.race || master?.race || '-'}
+                                  </td>
+                                  <td className="py-2.5 px-3 font-mono text-slate-600">
+                                    {st.guardianPhone || master?.phone || '-'}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-center">
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        if (master) openStudentModal(master, '');
+                                      }}
+                                      disabled={!master}
+                                      title="Edit Profil Murid"
+                                      className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 disabled:opacity-30 rounded-lg cursor-pointer"
+                                    >
+                                      <Edit3 size={14} />
+                                    </button>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 

@@ -17,6 +17,8 @@ import {
 import {
   PrasekolahTimeBlock,
   PrasekolahTimetableDoc,
+  isPiPmBlock,
+  parseTimeStringToMinutes,
 } from '../../utils/prasekolahTimetable';
 import {
   exportSingleTeacherToExcel,
@@ -113,7 +115,27 @@ function buildTeacherPrasekolahSummary(
       const effectiveTeacher = (block.teacherCode || prasekolahDoc.guruPrasekolahCode || '').trim();
       if (!doesPraTeacherMatch(effectiveTeacher, targetUpper)) return;
       hasBlocks = true;
-      emptyDays[day].push(block);
+
+      // Show PI for the Islamic teacher (Muhammad Fahim) and PM for the Prasekolah homeroom teacher
+      const isSplitPiPm = isPiPmBlock(block);
+      const hasCoTeacher = effectiveTeacher.includes('/') || Boolean(block.piTeacherCode);
+      const isPiRole = isSplitPiPm && !isDesignatedPraTeacher;
+      const isPmRole = isSplitPiPm && isDesignatedPraTeacher && hasCoTeacher;
+      const displayBlock: PrasekolahTimeBlock = isPiRole
+        ? {
+            ...block,
+            activityName: 'Pendidikan Islam (PI)',
+            learningArea: 'Tunjang Kerohanian · Prasekolah (PI)',
+          }
+        : isPmRole
+        ? {
+            ...block,
+            activityName: 'Pendidikan Moral (PM)',
+            learningArea: 'Tunjang Kerohanian · Prasekolah (PM)',
+          }
+        : block;
+
+      emptyDays[day].push(displayBlock);
 
       if (!block.isRecess && block.requiresRelief !== false) {
         const w = block.periodEquivalent ?? 1;
@@ -122,15 +144,15 @@ function buildTeacherPrasekolahSummary(
         totalWaktu += w;
         totalMinit += mins;
 
-        const key = `${block.learningArea}__${block.activityName}`;
+        const key = `${displayBlock.learningArea}__${displayBlock.activityName}`;
         const prev = grouped.get(key);
         if (prev) {
           prev.bilWaktu += w;
           prev.minit += mins;
         } else {
           grouped.set(key, {
-            activityName: block.activityName,
-            learningArea: block.learningArea || 'Tunjang Prasekolah',
+            activityName: displayBlock.activityName,
+            learningArea: displayBlock.learningArea || 'Tunjang Prasekolah',
             bilWaktu: w,
             minit: mins,
           });
@@ -193,16 +215,106 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
     [prasekolahDoc, teacher.code]
   );
 
+  const nonAssemblyMainstreamRows = useMemo(
+    () =>
+      bundle.analysisRows.filter((row) => {
+        const code = (row.subjectCode || '').trim().toUpperCase();
+        return code !== 'PN' && code !== 'PERHIMPUNAN' && code !== 'MEMBACA';
+      }),
+    [bundle.analysisRows]
+  );
+
+  const isPurePrasekolahTeacher =
+    praSummary.isDesignatedPraTeacher && nonAssemblyMainstreamRows.length === 0;
+
+  const showMainstreamGrid =
+    !praSummary.hasBlocks || (!isPurePrasekolahTeacher && bundle.totalWaktu > 0);
+
+  // Map Prasekolah blocks directly into the main Option A columns for dual-role teachers (e.g. Muhammad Fahim)
+  const inlinePraByDayAndSlot = useMemo(() => {
+    const map: Record<DayOfWeek, Record<string, PrasekolahTimeBlock[]>> = {
+      ISNIN: {},
+      SELASA: {},
+      RABU: {},
+      KHAMIS: {},
+      JUMAAT: {},
+    };
+    if (!showMainstreamGrid || !praSummary.hasBlocks) return map;
+
+    const teachableCols = OPTION_A_COLUMNS.filter(
+      (col) => !col.isRecess && !col.isMorningFixed && !col.isTasmikColumn
+    ).map((col) => {
+      const [sStr, eStr] = col.t2To6Time.split('-');
+      return {
+        slotId: col.slotId,
+        startMin: parseTimeStringToMinutes(sStr, 0),
+        endMin: parseTimeStringToMinutes(eStr, 0),
+      };
+    });
+
+    DAYS_OF_WEEK.forEach((day) => {
+      const blocks = praSummary.blocksByDay[day] || [];
+      blocks.forEach((blk) => {
+        if (blk.isRecess) return;
+        const bStart =
+          typeof blk.startMinutes === 'number' && blk.startMinutes > 0
+            ? blk.startMinutes
+            : parseTimeStringToMinutes(blk.startTime, 0);
+        const bEnd =
+          typeof blk.endMinutes === 'number' && blk.endMinutes > 0
+            ? blk.endMinutes
+            : parseTimeStringToMinutes(blk.endTime, 0);
+        if (bEnd <= bStart) return;
+
+        const matchedSlotIds: string[] = [];
+        let bestSlotId = '';
+        let bestOverlap = 0;
+
+        teachableCols.forEach((c) => {
+          const overlap = Math.min(bEnd, c.endMin) - Math.max(bStart, c.startMin);
+          if (overlap > bestOverlap) {
+            bestOverlap = overlap;
+            bestSlotId = c.slotId;
+          }
+          if (overlap >= 15) {
+            matchedSlotIds.push(c.slotId);
+          }
+        });
+
+        const targets =
+          matchedSlotIds.length > 0 ? matchedSlotIds : bestSlotId ? [bestSlotId] : [];
+        targets.forEach((slotId) => {
+          if (!map[day][slotId]) map[day][slotId] = [];
+          map[day][slotId].push(blk);
+        });
+      });
+    });
+
+    return map;
+  }, [showMainstreamGrid, praSummary]);
+
+  const visibleMainstreamAnalysisRows = isPurePrasekolahTeacher ? [] : bundle.analysisRows;
+  const displayMainstreamTotalWaktu = isPurePrasekolahTeacher ? 0 : bundle.totalWaktu;
+  const displayMainstreamTotalMinit = isPurePrasekolahTeacher ? 0 : bundle.totalMinit;
+
+  const cleanPpmDisplay = useMemo(() => {
+    const raw = (praSummary.ppmName || '').trim();
+    if (!raw) return '';
+    return raw
+      .split(/Nama\s+Guru|Nama\s+PPM|Komunikasi\s+(?:BM|BI|BC|Cina)|\s*\|\s*/i)[0]
+      .replace(/\s+/g, ' ')
+      .trim();
+  }, [praSummary.ppmName]);
+
   const combinedTaughtGradesLabel = useMemo(() => {
     if (!praSummary.hasBlocks) return bundle.taughtGradesLabel;
+    if (isPurePrasekolahTeacher) return praSummary.className;
     const base = (bundle.taughtGradesLabel || '').trim();
     if (!base || base === '-' || base.toLowerCase() === 'tiada') {
       return praSummary.className;
     }
     return `${base}, ${praSummary.className}`;
-  }, [bundle.taughtGradesLabel, praSummary]);
-
-  const showMainstreamGrid = !praSummary.hasBlocks || bundle.totalWaktu > 0;
+  }, [bundle.taughtGradesLabel, praSummary, isPurePrasekolahTeacher]);
 
   return (
     <div
@@ -327,8 +439,40 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
                     day === 'JUMAAT' && ['W9', 'W10', 'W11', 'TASMIK'].includes(col.slotId);
 
                   const entry = bundle.grid[day]?.[col.slotId];
+                  const inlinePraBlocks = inlinePraByDayAndSlot[day]?.[col.slotId] || [];
+
+                  const getShortPraCode = (blk: PrasekolahTimeBlock): string => {
+                    if (/Pendidikan Islam\s*\(PI\)/i.test(blk.activityName)) return 'PI';
+                    if (/Pendidikan Moral\s*\(PM\)/i.test(blk.activityName)) return 'PM';
+                    return (blk.slotCode || 'PRA').trim();
+                  };
 
                   if (!entry) {
+                    if (inlinePraBlocks.length > 0) {
+                      return (
+                        <td
+                          key={col.slotId}
+                          className="p-0.5 align-middle"
+                          style={{ backgroundColor: '#CCFBF1' }}
+                        >
+                          <div className="space-y-0.5">
+                            {inlinePraBlocks.map((blk) => (
+                              <div key={blk.id} className="leading-tight">
+                                <div className="font-black text-[11px] text-teal-950">
+                                  {getShortPraCode(blk)}
+                                </div>
+                                <div className="font-bold text-[8.5px] text-teal-900">
+                                  PRA
+                                </div>
+                                <div className="text-[7px] font-bold text-teal-800">
+                                  {blk.startTime}–{blk.endTime}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </td>
+                      );
+                    }
                     return (
                       <td
                         key={col.slotId}
@@ -446,6 +590,15 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
                           )}
                         </>
                       )}
+                      {inlinePraBlocks.length > 0 && (
+                        <div className="mt-1 pt-0.5 border-t border-teal-400/60 bg-[#CCFBF1] rounded-sm px-0.5">
+                          {inlinePraBlocks.map((blk) => (
+                            <div key={`ov_${blk.id}`} className="text-[7.5px] font-black text-teal-950 leading-tight">
+                              {getShortPraCode(blk)} · PRA ({blk.startTime}–{blk.endTime})
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </td>
                   );
                 })}
@@ -453,6 +606,20 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
             ))}
             </tbody>
           </table>
+          {showMainstreamGrid && praSummary.hasBlocks && (
+            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[9px] font-bold text-slate-700">
+              <div className="flex items-center gap-1.5">
+                <span
+                  className="inline-block w-3 h-2.5 border border-teal-700 print-color-exact"
+                  style={{ backgroundColor: '#CCFBF1' }}
+                />
+                <span>
+                  Slot {praSummary.className} disepadukan terus ke dalam jadual utama di atas (cth. PI = Pendidikan Islam Prasekolah)
+                </span>
+              </div>
+              {cleanPpmDisplay && <span>PPM: {cleanPpmDisplay}</span>}
+            </div>
+          )}
         </div>
       )}
 
@@ -475,8 +642,8 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
         </div>
       )}
 
-      {/* Dedicated Prasekolah Timetable Section (07:30 - 11:30) when teacher has Prasekolah blocks */}
-      {praSummary.hasBlocks && (
+      {/* Standalone Prasekolah Timetable ONLY for pure Prasekolah teachers (when mainstream grid is hidden) */}
+      {praSummary.hasBlocks && !showMainstreamGrid && (
         <div className="mt-4">
           <div className="flex items-center justify-between mb-1.5">
             <h3
@@ -485,9 +652,9 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
             >
               JADUAL WAKTU PRASEKOLAH ({praSummary.className.toUpperCase()} · {prasekolahDoc?.sessionStart || '07:30'} – {prasekolahDoc?.sessionEnd || '11:30'})
             </h3>
-            {praSummary.ppmName && (
+            {cleanPpmDisplay && (
               <span className="text-[10px] font-bold text-slate-700">
-                PPM: {praSummary.ppmName}
+                PPM: {cleanPpmDisplay}
               </span>
             )}
           </div>
@@ -591,7 +758,7 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
               </tr>
             </thead>
             <tbody>
-              {bundle.analysisRows.length === 0 && praSummary.analysisRows.length === 0 ? (
+              {visibleMainstreamAnalysisRows.length === 0 && praSummary.analysisRows.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="py-3 text-center text-slate-500 italic">
                     Tiada waktu mengajar dijadualkan untuk guru ini.
@@ -599,7 +766,7 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
                 </tr>
               ) : (
                 <>
-                  {bundle.analysisRows.map((row) => (
+                  {visibleMainstreamAnalysisRows.map((row) => (
                     <tr key={`${row.grade}_${row.subjectCode}`}>
                       <td className="py-1 px-2 text-center font-bold">{row.bil}</td>
                       <td className="py-1 px-2 text-left font-bold">{row.mataPelajaranLabel}</td>
@@ -611,7 +778,7 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
                   {praSummary.analysisRows.map((row, idx) => (
                     <tr key={`pra_ana_${idx}`} style={{ backgroundColor: '#F0FDFA' }}>
                       <td className="py-1 px-2 text-center font-bold">
-                        {bundle.analysisRows.length + row.bil}
+                        {visibleMainstreamAnalysisRows.length + row.bil}
                       </td>
                       <td className="py-1 px-2 text-left font-bold">
                         {row.activityName} ({row.learningArea})
@@ -630,10 +797,10 @@ export const LampiranBPrintableSheet: React.FC<LampiranBPrintableSheetProps> = (
                   JUMLAH
                 </td>
                 <td className="py-1.5 px-2 text-center font-black text-black">
-                  {Math.round((bundle.totalWaktu + praSummary.totalWaktu) * 10) / 10}
+                  {Math.round((displayMainstreamTotalWaktu + praSummary.totalWaktu) * 10) / 10}
                 </td>
                 <td className="py-1.5 px-2 text-center font-black text-black">
-                  {bundle.totalMinit + praSummary.totalMinit}
+                  {displayMainstreamTotalMinit + praSummary.totalMinit}
                 </td>
               </tr>
             </tfoot>
@@ -996,11 +1163,16 @@ export const TeacherTimetableView: React.FC<TeacherTimetableViewProps> = ({
                     prasekolahDoc?.guruPrasekolahCode &&
                       t.code.toUpperCase() === prasekolahDoc.guruPrasekolahCode.trim().toUpperCase()
                   );
+                  const isPraPiTeacher = Boolean(
+                    !isPraTeacher &&
+                      prasekolahDoc?.piTeacherCode &&
+                      t.code.toUpperCase() === prasekolahDoc.piTeacherCode.trim().toUpperCase()
+                  );
                   return (
                     <option key={`${t.code}_${t.id}_${idx}`} value={t.code}>
                       [{t.num}] {t.code} - {t.name}
                       {t.position ? ` (${t.position})` : ''}
-                      {isPraTeacher ? ' · [Prasekolah]' : ''}
+                      {isPraTeacher ? ' · [Prasekolah]' : isPraPiTeacher ? ' · [PI Prasekolah]' : ''}
                     </option>
                   );
                 })}

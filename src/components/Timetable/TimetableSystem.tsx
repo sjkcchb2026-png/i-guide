@@ -21,6 +21,8 @@ import { BilikGuruReliefView } from './BilikGuruReliefView';
 import { PrasekolahTimetableView } from './PrasekolahTimetableView';
 import {
   PrasekolahTimetableDoc,
+  findIslamicTeacher,
+  linkPiTeacherToPrasekolahDoc,
   normalizePrasekolahTimetableDoc,
 } from '../../utils/prasekolahTimetable';
 import { TeacherTimetableView, LampiranBPrintableSheet } from './TeacherTimetableView';
@@ -861,6 +863,19 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
 
     return { list: dedupedList };
   }, [personnelList, isLegacySchool, prasekolahDoc]);
+
+  // Auto-link PI/PM blocks in Prasekolah timetable to the Islamic Studies teacher (e.g. Muhammad Fahim)
+  const effectivePrasekolahDoc = useMemo(() => {
+    const savedPiCode = (prasekolahDoc.piTeacherCode || '').trim().toUpperCase();
+    const explicitPi = savedPiCode
+      ? teacherMapping.list.find((t) => t.code.toUpperCase() === savedPiCode) || {
+          code: savedPiCode,
+          name: prasekolahDoc.piTeacherName || savedPiCode,
+        }
+      : null;
+    const resolvedPi = explicitPi || findIslamicTeacher(teacherMapping.list);
+    return resolvedPi ? linkPiTeacherToPrasekolahDoc(prasekolahDoc, resolvedPi) : prasekolahDoc;
+  }, [prasekolahDoc, teacherMapping.list]);
 
   const guruPemulihanCode = useMemo(
     () => getDesignatedPemulihanTeacherCode(teacherMapping.list),
@@ -2029,7 +2044,7 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
 
         {isAcademicAdmin && activeTab === 'PRASEKOLAH' && (
           <PrasekolahTimetableView
-            prasekolahDoc={prasekolahDoc}
+            prasekolahDoc={effectivePrasekolahDoc}
             teacherList={teacherMapping.list}
             isAdmin={true}
             isSaving={isSavingPrasekolah}
@@ -2047,7 +2062,7 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
             displayMode={displayMode}
             schoolCode={activeSchoolCode}
             schoolName={activeSchoolName}
-            prasekolahTimetable={prasekolahDoc}
+            prasekolahTimetable={effectivePrasekolahDoc}
           />
         )}
 
@@ -2067,7 +2082,7 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
             lockedTeacherCode={isAcademicAdmin ? undefined : accessProfile.teacherShortCode}
             classTeachers={classTeachers}
             matrixData={matrixData}
-            prasekolahDoc={prasekolahDoc}
+            prasekolahDoc={effectivePrasekolahDoc}
             onExportAllExcel={isAcademicAdmin ? handleExportAllExcel : undefined}
             onBulkPrintPdf={isAcademicAdmin ? handleBulkPrintPdf : undefined}
           />
@@ -2111,7 +2126,7 @@ export const TimetableSystem: React.FC<TimetableSystemProps> = ({
               teacher={teacher}
               schoolName={activeSchoolName}
               guruPemulihanCode={guruPemulihanCode}
-              prasekolahDoc={prasekolahDoc}
+              prasekolahDoc={effectivePrasekolahDoc}
               pageBreakClass="print-landscape-page"
             />
           ))}
