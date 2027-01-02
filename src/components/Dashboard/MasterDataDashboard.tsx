@@ -1961,6 +1961,28 @@ export default function MasterDataDashboard({
     return `Tahun ${n}`;
   };
 
+  const formatStudentIcDisplay = (
+    record: { icNumber?: string; maskedIc?: string; student_id?: string },
+    master?: { icNumber?: string; maskedIc?: string; student_id?: string }
+  ): string => {
+    const raw = String(
+      record.icNumber || master?.icNumber || record.maskedIc || master?.maskedIc || ''
+    ).trim();
+    if (raw) {
+      const digits = raw.replace(/\D/g, '');
+      if (digits.length === 12) {
+        return `${digits.slice(0, 6)}-${digits.slice(6, 8)}-${digits.slice(8)}`;
+      }
+      return raw;
+    }
+    const fallbackId = String(record.student_id || master?.student_id || '').trim();
+    const idDigits = fallbackId.replace(/\D/g, '');
+    if (idDigits.length === 12 && !fallbackId.toUpperCase().startsWith('APDM')) {
+      return `${idDigits.slice(0, 6)}-${idDigits.slice(6, 8)}-${idDigits.slice(8)}`;
+    }
+    return fallbackId ? `Tiada IC` : '-';
+  };
+
   useEffect(() => {
     // Pick sensible default target year (e.g., 2026 -> 2027) instead of falling back to an older year
     const currentNum = parseInt(String(selectedAcademicYear || ''), 10);
@@ -2112,12 +2134,15 @@ export default function MasterDataDashboard({
   const filteredRosterStudents = useMemo(() => {
     const q = rosterSearch.trim().toUpperCase();
     if (!q) return selectedRosterStudents;
-    return selectedRosterStudents.filter((s) =>
-      `${s.name || ''} ${s.student_id || ''} ${s.icNumber || ''} ${s.guardianPhone || ''}`
-        .toUpperCase()
-        .includes(q)
-    );
-  }, [selectedRosterStudents, rosterSearch]);
+    const qDigits = q.replace(/\D/g, '');
+    return selectedRosterStudents.filter((s) => {
+      const master = studentMasters.find((m) => m.student_id === s.student_id);
+      const icText = formatStudentIcDisplay(s, master);
+      const icDigits = icText.replace(/\D/g, '');
+      const rawHaystack = `${s.name || ''} ${icText} ${s.icNumber || ''} ${master?.icNumber || ''} ${s.student_id || ''} ${s.guardianPhone || ''}`.toUpperCase();
+      return rawHaystack.includes(q) || (qDigits.length >= 3 && icDigits.includes(qDigits));
+    });
+  }, [selectedRosterStudents, rosterSearch, studentMasters]);
 
   const selectRosterClassCard = (cls: ClassConfig) => {
     if (selectedRosterClassKey === cls.id) {
@@ -4836,7 +4861,7 @@ export default function MasterDataDashboard({
                               type="text"
                               value={rosterSearch}
                               onChange={(e) => setRosterSearch(e.target.value)}
-                              placeholder="Cari nama / ID murid..."
+                              placeholder="Cari nama / No. KP (IC)..."
                               className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:border-blue-500"
                             />
                           </div>
@@ -4992,7 +5017,7 @@ export default function MasterDataDashboard({
                                 />
                               </th>
                               <th className="py-3 px-3 w-12 text-center">Bil</th>
-                              <th className="py-3 px-3 w-32">ID Murid</th>
+                              <th className="py-3 px-3 w-40">No. KP / IC</th>
                               <th className="py-3 px-3">Nama Murid</th>
                               <th className="py-3 px-3 w-24 text-center">Jantina</th>
                               <th className="py-3 px-3 w-36">Kaum</th>
@@ -5009,6 +5034,7 @@ export default function MasterDataDashboard({
                               const isMale = String(st.gender || master?.gender || '')
                                 .toUpperCase()
                                 .startsWith('L');
+                              const icDisplay = formatStudentIcDisplay(st, master);
                               return (
                                 <tr
                                   key={st.id || st.student_id}
@@ -5034,8 +5060,8 @@ export default function MasterDataDashboard({
                                   <td className="py-2.5 px-3 text-center font-bold text-slate-400">
                                     {idx + 1}
                                   </td>
-                                  <td className="py-2.5 px-3 font-mono font-bold text-slate-500">
-                                    {st.student_id}
+                                  <td className="py-2.5 px-3 font-mono font-bold text-slate-600 whitespace-nowrap">
+                                    {icDisplay}
                                   </td>
                                   <td className="py-2.5 px-3 font-black uppercase text-slate-800">
                                     {st.name}
@@ -5267,7 +5293,7 @@ export default function MasterDataDashboard({
                     <table className="w-full text-left border-collapse">
                       <thead>
                         <tr className="bg-slate-50 text-slate-400 text-[10px] font-black uppercase tracking-wider border-b border-slate-100">
-                          <th className="px-6 py-4">ID Murid</th>
+                          <th className="px-6 py-4">No. KP / IC</th>
                           <th className="px-6 py-4">Nama Murid</th>
                           <th className="px-6 py-4">Kelas ({selectedAcademicYear})</th>
                           <th className="px-6 py-4">Jantina</th>
@@ -5280,7 +5306,9 @@ export default function MasterDataDashboard({
                           const curEnroll = enrollmentByStudentId.get(s.student_id);
                           return (
                             <tr key={s.student_id} className="hover:bg-slate-50/50 transition-colors">
-                              <td className="px-6 py-4 font-mono text-slate-500">{s.student_id}</td>
+                              <td className="px-6 py-4 font-mono text-slate-600 whitespace-nowrap">
+                                {formatStudentIcDisplay(s, curEnroll)}
+                              </td>
                               <td className="px-6 py-4 text-slate-900 uppercase">
                                 <button
                                   type="button"
@@ -5429,14 +5457,16 @@ export default function MasterDataDashboard({
                                   }
                                 />
                               </th>
-                              <th className="px-6 py-4">ID Murid</th>
+                              <th className="px-6 py-4">No. KP / IC</th>
                               <th className="px-6 py-4">Nama</th>
                               <th className="px-6 py-4">Kelas Semasa</th>
                               <th className="px-6 py-4">Tahun / Aliran</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100 text-xs font-bold text-slate-700">
-                            {filteredPromoEnrollments.map(ae => (
+                            {filteredPromoEnrollments.map(ae => {
+                              const master = studentMasters.find(m => m.student_id === ae.student_id);
+                              return (
                               <tr key={ae.id} className="hover:bg-slate-50/50 transition-colors">
                                 <td className="px-4 py-4">
                                   <input
@@ -5448,7 +5478,9 @@ export default function MasterDataDashboard({
                                     }}
                                   />
                                 </td>
-                                <td className="px-6 py-4 font-mono text-slate-500">{ae.student_id}</td>
+                                <td className="px-6 py-4 font-mono text-slate-600 whitespace-nowrap">
+                                  {formatStudentIcDisplay(ae, master)}
+                                </td>
                                 <td className="px-6 py-4 text-slate-900 uppercase">
                                   <button
                                     type="button"
@@ -5463,7 +5495,8 @@ export default function MasterDataDashboard({
                                 <td className="px-6 py-4 uppercase text-blue-600">{ae.class}</td>
                                 <td className="px-6 py-4">{formatYearLevelLabel(ae.year)}</td>
                               </tr>
-                            ))}
+                              );
+                            })}
                           </tbody>
                         </table>
                       )}
